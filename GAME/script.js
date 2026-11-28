@@ -561,8 +561,16 @@ const SOUND_NAMES = [
     'attack', 'attack_critical', 'attack_miss', 'enemy_hit',
     'magic', 'heal', 'item', 'act', 'spare', 'defend',
     'attack_start', 'warning', 'graze', 'hurt', 'down',
-    'phase', 'victory', 'gameover'
+    'phase', 'victory', 'gameover',
+    'rude_buster_swing', 'rude_buster_hit'
 ];
+
+// Sounds that fall back to an older sound when they have no file of their own,
+// so mods and base sets made before these existed keep working.
+const SFX_FALLBACKS = {
+    rude_buster_swing: 'magic',     // Susie casts Rude Buster
+    rude_buster_hit:   'enemy_hit'  // the Rude Buster wave lands
+};
 
 const audioPrefs = { muted: false };
 try { audioPrefs.muted = localStorage.getItem('battleMuted') === '1'; } catch (_) {}
@@ -664,6 +672,7 @@ function playSfx(name) {
     if (override === 'none') return;
     const buffer = override || baseSfx.get(name);
     if (buffer) playBuffer(buffer);
+    else if (SFX_FALLBACKS[name]) playSfx(SFX_FALLBACKS[name]);
 }
 
 // One-off sound given by file path (per-attack "sound = ..." setting)
@@ -1985,11 +1994,11 @@ function runSpell(cmd) {
 
     switch (s.kind) {
         case 'damage': {
-            playSfx('magic');
+            playSfx('rude_buster_swing');
             // Scales with Susie's magic stat (default magic=10 gives original 2.5x multiplier)
             const mult = 2.5 + Math.max(0, (m.magic || 0) - 10) * 0.05;
             spawnRudeBusterWave(m, t, hitTarget => {
-                applyDamage(m, hitTarget, mult);
+                applyDamage(m, hitTarget, mult, 'rude_buster_hit');
                 checkVictory();
             });
             break;
@@ -2136,10 +2145,10 @@ function spawnPerfectStars(x, y) {
     }
 }
 
-function applyDamage(attacker, enemy, multiplier) {
+function applyDamage(attacker, enemy, multiplier, hitSound = 'enemy_hit') {
     const finalDamage = Math.max(1, Math.floor(attacker.power * multiplier - enemy.def));
     enemy.hp = Math.max(0, enemy.hp - finalDamage);
-    playSfx('enemy_hit');
+    playSfx(hitSound);
 
     if (enemy.hp <= 0) {
         enemy.spared = true;
