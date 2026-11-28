@@ -1,8 +1,8 @@
 # Battle Engine — Mod & Fight Creation Guide
 
-A canvas-based, turn-based battle engine in the style of Deltarune. A fight is built from **one text file** (`encounter.ini`) plus **image/GIF assets**. You don't need to touch `GAME/script.js` to make a fight.
+A canvas-based, turn-based battle engine in the style of Deltarune. A fight is built from **one text file** (`encounter.ini`) plus **image/GIF assets** and optional **audio files**. You don't need to touch `GAME/script.js` to make a fight.
 
-The player controls **Kris, Susie and Ralsei**. Enemies attack by playing a **GIF (or image) inside the battle box**. Any pixel of the right color in the current frame hurts the player's soul, so you can draw bullet patterns in any animation program. **The battle box automatically resizes to match each attack's GIF**, so the size you draw is the size you fight in.
+The player controls **Kris, Susie and Ralsei**. Enemies attack by playing a **GIF (or image) inside the battle box**. Any pixel of the right color in the current frame hurts the player's soul, so you can draw bullet patterns in any animation program. **The battle box automatically resizes to match each attack's GIF**, so the size you draw is the size you fight in. For bigger ideas, [advanced attacks](#advanced-attacks-full-screen) can cover the whole screen.
 
 ---
 
@@ -14,7 +14,8 @@ The player controls **Kris, Susie and Ralsei**. Enemies attack by playing a **GI
 4. [INI syntax rules](#4-ini-syntax-rules)
 5. [Section reference](#5-section-reference)
    - [`[ARENA]`](#arena)
-   - [`[BATTLE]`](#battle)
+   - [`[BATTLE]`](#battle) (text and background)
+   - [`[AUDIO]`](#audio)
    - [`[PARTY_*]`](#party_name)
    - [`[ENEMY]` / `[BOSS]`](#enemy--boss)
    - [`[ENEMY_ANIM:name]`](#enemy_animname)
@@ -22,15 +23,16 @@ The player controls **Kris, Susie and Ralsei**. Enemies attack by playing a **GI
    - [`[PHASE_n]`](#phase_n)
    - [`[ATTACKS]` and `[PHASE_n_ATTACKS]`](#attacks-and-phase_n_attacks)
    - [`[ATTACK:name]` / `[GIF:name]`](#attackname--gifname)
-6. [Making attack GIFs](#6-making-attack-gifs)
-7. [Making enemy sprites](#7-making-enemy-sprites)
-8. [Phases and dialogue](#8-phases-and-dialogue)
-9. [Combat rules cheat-sheet](#9-combat-rules-cheat-sheet)
-10. [Full example encounter](#10-full-example-encounter)
-    - [Audio](#audio)
-11. [Testing and debugging](#11-testing-and-debugging)
-12. [Troubleshooting](#12-troubleshooting)
-13. [Limits and what's hard-coded](#13-limits-and-whats-hard-coded)
+6. [Making attack GIFs](#6-making-attack-gifs) (including [advanced attacks](#advanced-attacks-full-screen))
+7. [Audio](#7-audio)
+8. [Backgrounds](#8-backgrounds)
+9. [Making enemy sprites](#9-making-enemy-sprites)
+10. [Phases and dialogue](#10-phases-and-dialogue)
+11. [Combat rules cheat-sheet](#11-combat-rules-cheat-sheet)
+12. [Full example encounter](#12-full-example-encounter)
+13. [Testing and debugging](#13-testing-and-debugging)
+14. [Troubleshooting](#14-troubleshooting)
+15. [Limits and what's hard-coded](#15-limits-and-whats-hard-coded)
 
 ---
 
@@ -42,6 +44,7 @@ The player controls **Kris, Susie and Ralsei**. Enemies attack by playing a **GI
 root/
 ├─ index.html
 ├─ README.md
+├─ MOD.zip                  <- optional: a zipped mod, used when MOD/encounter.ini is missing
 ├─ editor/
 │  └─ index.html            <- the web fight editor (thebenator.github.io/editor)
 ├─ GAME/                    <- the engine (you don't edit this to make a fight)
@@ -50,14 +53,20 @@ root/
 │     ├─ kris-sheet.jpg
 │     ├─ rals-sheet.png
 │     ├─ susie-sheet.png
+│     ├─ background.gif     <- default battle background
+│     ├─ music.ogg          <- optional base battle music (.wav / .ogg / .mp3)
+│     ├─ menu_move.wav      <- optional base sound effects (see Audio)
+│     ├─ ...
 │     └─ fonts/             <- optional font files (e.g. Determination.ttf)
 └─ MOD/                     <- the fight (the only folder you change)
    ├─ encounter.ini
    ├─ ENEMY/                <- enemy sprites
-   └─ ATTACKS/              <- attack GIFs and _stripN.png files
+   ├─ ATTACKS/              <- attack GIFs and _stripN.png files
+   ├─ BG/                   <- optional battle backgrounds
+   └─ AUDIO/                <- music and sound effects for this fight
 ```
 
-- **`GAME/`** is the engine and its base assets. It contains the party sprite sheets and fonts, which mods cannot replace.
+- **`GAME/`** is the engine and its base assets. It contains the party sprite sheets, fonts, the default background and the default sounds and music. A mod can't replace the files on disk, but it can override the background, the music and any sound from its own INI.
 - **`MOD/`** is your fight. To make a new fight you only ever edit or replace this folder.
 
 ### Host page
@@ -94,35 +103,51 @@ The party sprite sheets (`kris-sheet.jpg`, `rals-sheet.png`, `susie-sheet.png`) 
 
 The engine uses the font `Determination` and falls back to `monospace`. For the real look, add the font file under `GAME/ASSETS/fonts/` and enable the `@font-face` block above.
 
-### Three ways to load a fight
+### Ways to load a fight
 
 | Method | How |
 |---|---|
 | **Auto-load** | Put `encounter.ini` (or `encounter.txt`) in the `MOD` folder and serve the site. It is loaded at startup. This is how you publish a fight. |
+| **Auto-load a ZIP** | If there is no `MOD/encounter.ini`, the engine looks for a **`MOD.zip`** next to `index.html` and loads the fight from it. |
 | **LOAD MOD button** | Click the small `LOAD MOD` button (top-right) and pick a mod folder (the folder that **contains** `encounter.ini`, such as `MOD`). |
-| **Drag and drop** | Drag a mod folder onto the game window. |
+| **LOAD ZIP button** | Click `LOAD ZIP` (top-right) and pick a zipped mod. |
+| **Drag and drop** | Drag a mod folder, or a `.zip`, onto the game window. |
 
-The top-right corner has three small buttons: **README** (opens this guide on GitHub in a new tab), **EDITOR** (opens the [fight editor](#fight-editor) in a new tab) and **LOAD MOD**. **If a mod is auto-loaded, all three buttons are hidden**, so a published fight shows only the game. Drag-and-drop still works either way, which is handy for testing a different mod over a published one.
+The top-right corner has four small buttons: **README** (opens this guide on GitHub in a new tab), **EDITOR** (opens the [fight editor](#fight-editor) in a new tab), **LOAD ZIP** and **LOAD MOD**. **If a mod is auto-loaded (from `MOD/` or from `MOD.zip`), all four buttons are hidden**, so a published fight shows only the game. Drag-and-drop still works either way, which is handy for testing a different mod over a published one.
 
-**Browsers block `fetch` and pixel reads on `file://` pages.** Opening `index.html` by double-clicking won't auto-load `MOD/`, and attack-GIF collision will fail (the canvas becomes tainted). Either use LOAD MOD or drag-and-drop (these always work), or run a local server from the project root:
+**Browsers block `fetch` and pixel reads on `file://` pages.** Opening `index.html` by double-clicking won't auto-load `MOD/`, and attack-GIF collision will fail (the canvas becomes tainted). Either use LOAD MOD / LOAD ZIP or drag-and-drop (these always work), or run a local server from the project root:
 
 ```bash
 python3 -m http.server 8000
 # then open http://localhost:8000
 ```
 
+### ZIP mods
+
+A zipped mod works exactly like a mod folder: case-insensitive paths, file-name fallback, and the same `ENEMY/`, `ATTACKS/`, `BG/` and `AUDIO/` folders.
+
+- **Where the mod root is:** the engine finds the folder that holds `encounter.ini` (or `encounter.txt`) inside the ZIP and treats it as the mod root. So it doesn't matter whether you zip the `MOD` folder itself or just its contents.
+- **Compression:** both "stored" (no compression) and normal deflate ZIPs are supported. Deflate needs a modern browser (it uses the built-in `DecompressionStream`). If a browser can't unpack it, you get an alert telling you to update or re-save the ZIP with no compression.
+- **Not supported:** ZIP64 archives and other compression methods. Junk files (`__MACOSX/`, `.DS_Store`, `Thumbs.db`) are ignored.
+- A bad or empty ZIP shows an alert: *"Could not read ZIP: …"*.
+
 ### Fight editor
 
-Don't want to write the INI by hand? Use the web editor at **[thebenator.github.io/editor](https://thebenator.github.io/editor)**, or click **EDITOR** in the game's top-right corner. It is one self-contained page (`editor/index.html`) with a form for every section in this guide (enemies, animations, ACTs, phases, attack sequences and attack settings) and a live `encounter.ini` preview.
+Don't want to write the INI by hand? Use the web editor at **[thebenator.github.io/editor](https://thebenator.github.io/editor)**, or click **EDITOR** in the game's top-right corner. It is one self-contained page (`editor/index.html`) with a form for most sections in this guide (enemies, animations, ACTs, phases, attack sequences and attack settings) and a live `encounter.ini` preview.
 
-- **Open folder (edit)** (Chrome / Edge): pick your `MOD` folder (or the project root) and allow access. The editor loads `encounter.ini`, previews your sprites and attack images, and **Save to folder** (or `Ctrl`/`Cmd`+`S`) writes `encounter.ini` straight back. The first save of a session keeps the old file as `encounter.ini.bak`, because the editor rewrites the whole file and drops hand-written comments. There is an optional auto-save.
-- **Load mod folder / Import INI / Download** work in any browser if you'd rather not grant write access.
-- **Checks as you type:** it flags invalid phase triggers, empty attack turns, missing asset files, attack images outside the 48–580 × 48–245 box limits, sprite frames past the end of a sheet, dialogue over about 70 characters and the other pitfalls listed in [Troubleshooting](#12-troubleshooting).
+- **Open folder (edit)** (Chrome / Edge): pick your `MOD` folder (or the project root) and allow access. The editor loads `encounter.ini`, previews your sprites and attack images, and **Save to folder** (or `Ctrl`/`Cmd`+`S`) writes `encounter.ini` straight back. The first save of a session keeps the old file as `encounter.ini.bak`, because the editor rewrites the whole file and drops hand-written comments. There is an optional auto-save, and **Reopen last folder** brings back the previous one.
+- **Load mod folder / Import INI / Download** work in any browser if you'd rather not grant write access. You can also drop an `.ini` / `.txt` file on the page.
+- **Assets tab:** import enemy sprites (into `ENEMY/`) and attack files (into `ATTACKS/`), see previews and file sizes, and spot files that nothing uses. With a folder open, imports are also written straight into it.
+- **Download ZIP:** bundles `encounter.ini` plus the images in `ENEMY/`, `ATTACKS/` and `BG/` as `MOD.zip`, ready to unzip into your project root or to drop on the game. **It only includes images, so add your `AUDIO/` files to the ZIP yourself.**
+- **Checks as you type:** it flags invalid phase triggers, empty attack turns, missing asset files, attack images outside the 48–580 × 48–245 box limits, sprite frames past the end of a sheet, dialogue over about 70 characters and the other pitfalls listed in [Troubleshooting](#14-troubleshooting).
 - Drag an enemy on the preview screen to set its `x` / `y`, and play each named animation before you test in the game.
+- **Example**, **New**, **Copy INI** and a **Reference** tab (hit colors, trigger formats, gotchas) are there too.
 
 The editor does not draw attack GIFs. Make those in your animation program (see [Making attack GIFs](#6-making-attack-gifs)) and the editor will preview them and check their size.
 
-If there is no `MOD/encounter.ini` and you load nothing, the engine runs a built-in demo with two enemies (Rudinn and Hathy) and simple aimed bullets.
+> **What the editor doesn't know yet:** it has no fields for `[AUDIO]`, a phase's `music`, `background`, `bg` and `bgFps` keys, a `background` line in `[BATTLE]`, or an attack's `sound`, `warn`, `mode` and `soul` keys. It only writes the sections and keys it knows, so **saving or downloading from the editor drops those lines**. Add them by hand after your last editor save, or keep a copy of them. The editor also warns that a 640×480 [advanced attack](#advanced-attacks-full-screen) GIF is outside the box limits; for those attacks you can ignore that warning.
+
+If there is no `MOD/encounter.ini` (and no `MOD.zip`) and you load nothing, the engine runs a built-in demo with two enemies (Rudinn and Hathy) and simple aimed bullets.
 
 The shipped `MOD/encounter.ini` is a minimal starter fight (one Test Dummy, no extra assets). Replace it with your own.
 
@@ -130,26 +155,31 @@ The shipped `MOD/encounter.ini` is a minimal starter fight (one Test Dummy, no e
 
 ## 2. Project and mod layout
 
-A mod is the `MOD` folder, laid out like this:
+A mod is the `MOD` folder (or a ZIP of it), laid out like this:
 
 ```
 MOD/
 ├─ encounter.ini          <- required (or encounter.txt)
 ├─ ENEMY/
 │  └─ warden_sheet.png    <- enemy sprite (sheet or GIF)
-└─ ATTACKS/
-   ├─ rain.gif            <- attack animations
-   ├─ sweep.gif
-   ├─ storm.gif
-   └─ spiral_strip8.png   <- strip PNG attack
+├─ ATTACKS/
+│  ├─ rain.gif            <- attack animations
+│  ├─ sweep.gif
+│  ├─ storm.gif
+│  └─ spiral_strip8.png   <- strip PNG attack
+├─ BG/
+│  └─ glitch_bg.gif       <- battle background
+└─ AUDIO/
+   ├─ boss_theme.ogg      <- music
+   └─ crash.wav           <- sound effects
 ```
 
-Enemy sprites go in `ENEMY/` and everything that plays inside the battle box (GIFs, `_stripN.png`, still images) goes in `ATTACKS/`.
+Enemy sprites go in `ENEMY/`, everything that plays inside the battle box (GIFs, `_stripN.png`, still images) goes in `ATTACKS/`, backgrounds go in `BG/`, and music and sound effects go in `AUDIO/`.
 
 ### How the engine finds your config
 
-- **Auto-load:** the engine fetches `MOD/encounter.ini`, then `MOD/encounter.txt`.
-- **LOAD MOD / drag-and-drop:** it uses `encounter.ini` or `encounter.txt` if present. Otherwise it uses the first `.ini` / `.txt` file it finds.
+- **Auto-load:** the engine fetches `MOD/encounter.ini`, then `MOD/encounter.txt`, then falls back to `MOD.zip`.
+- **LOAD MOD / LOAD ZIP / drag-and-drop:** it uses `encounter.ini` or `encounter.txt` if present. Otherwise it uses the first `.ini` / `.txt` file it finds.
 - If a folder you load has no such file, you get an alert: *"No encounter.ini or encounter.txt found…"*
 
 ### How asset paths are resolved
@@ -157,11 +187,13 @@ Enemy sprites go in `ENEMY/` and everything that plays inside the battle box (GI
 Paths in the INI are relative to the **`MOD` folder**:
 
 ```ini
-sprite = ENEMY/warden_sheet.png
-file   = ATTACKS/storm.gif
+sprite     = ENEMY/warden_sheet.png
+file       = ATTACKS/storm.gif
+music      = AUDIO/boss_theme.ogg
+background = BG/glitch_bg.gif
 ```
 
-You can also **leave out the folder name**. A bare file name is looked up in `ENEMY/` for enemy sprites and in `ATTACKS/` for attacks:
+You can also **leave out the folder name**. A bare file name is looked up in `ENEMY/` for enemy sprites, in `ATTACKS/` for attacks, in `BG/` for backgrounds and in `AUDIO/` for music and sounds:
 
 ```ini
 # same as ENEMY/warden_sheet.png
@@ -169,15 +201,21 @@ sprite = warden_sheet.png
 
 # same as ATTACKS/rain.gif
 1 = rain.gif
+
+# same as BG/glitch_bg.gif
+background = glitch_bg.gif
+
+# same as AUDIO/boss_theme.ogg
+music = boss_theme.ogg
 ```
 
-Sub-folders work too (`ATTACKS/phase2/storm.gif`).
+Sub-folders work too (`ATTACKS/phase2/storm.gif`). A full web address (`https://…`) is also accepted and used as is.
 
 Other rules:
 
-- **Folder pick / drag-and-drop:** matching is **case-insensitive** and slash-insensitive. If the full path isn't found, the engine tries the **file name alone**, so `ATTACKS/rain.gif`, `rain.gif` and `RAIN.GIF` all work if there's only one `rain.gif` in the mod.
+- **Folder pick / drag-and-drop / ZIP:** matching is **case-insensitive** and slash-insensitive. If the full path isn't found, the engine tries the **file name alone**, so `ATTACKS/rain.gif`, `rain.gif` and `RAIN.GIF` all work if there's only one `rain.gif` in the mod.
 - Give files **unique names**, because the first file with a given name wins the fallback.
-- **Auto-load over HTTP is case-sensitive on most hosts, including GitHub Pages.** Use the exact folder names `ENEMY` and `ATTACKS` (upper case) and match your file names exactly.
+- **Auto-load over HTTP is case-sensitive on most hosts, including GitHub Pages.** Use the exact folder names `ENEMY`, `ATTACKS`, `BG` and `AUDIO` (upper case) and match your file names exactly.
 
 ---
 
@@ -197,9 +235,11 @@ Each round has two halves.
 1. **Phase check.** The engine checks whether a [phase](#phase_n) should trigger.
 2. **Attack pick.** It picks the attack for this turn from `[ATTACKS]` (or the active phase's attacks).
 3. **Dialogue.** Any phase dialogue, then any attack dialogue, appears in a speech bubble while the battle box resizes.
-4. **Dodge.** The attack GIF plays inside the box for `duration` frames while the player dodges.
+4. **Dodge.** The attack GIF plays inside the box (or across the screen, for an advanced attack) for `duration` frames while the player dodges.
 
 Then the next round begins with a flavor line picked from the current flavor pool.
+
+Music loops for the whole fight, and sound effects play on menu moves, commands, hits, phase changes and so on (see [Audio](#7-audio)).
 
 **Winning:** every enemy is spared or reduced to 0 HP. **Losing:** all three party members are down.
 Press `Z` / `Enter` on the victory or game-over screen to restart.
@@ -211,6 +251,13 @@ Press `Z` / `Enter` on the victory or game-over screen to restart.
 | `Z` / `Enter` | Confirm, advance dialogue, hit the FIGHT bar |
 | `X` / `Shift` | Cancel; skip dialogue typing; **slow the soul to half speed** during attacks |
 | Arrows / `WASD` | Move the menu cursor / move the soul |
+| `M` | Mute or unmute all sound (the choice is remembered in the browser) |
+
+**Touch controls.** On touch devices the game shows on-screen controls automatically:
+
+- A **floating joystick**: touch and drag anywhere in the left 55% of the screen. It gives 8-way movement (with a small dead zone) and works as the arrow keys, for both menus and the soul.
+- **Z**, **X** and **C** buttons at the bottom-right. `Z` confirms and `X` cancels / slows the soul, exactly like the keyboard keys. `C` is shown but currently does nothing.
+- There is no on-screen mute button, so mute is keyboard-only (`M`).
 
 ---
 
@@ -225,7 +272,7 @@ key = value
 ```
 
 - `[Section]` names are **case-insensitive**.
-- Keys are mostly **case-sensitive**. Write them exactly as in this guide (`frameW`, `boss_anim`, `maxHp`). The exceptions are `loop`, `acts` and keys starting with `flavor`, which are case-insensitive.
+- Keys are mostly **case-sensitive**. Write them exactly as in this guide (`frameW`, `boss_anim`, `maxHp`, `bgFps`). The exceptions are `loop`, `acts`, keys starting with `flavor`, and everything in `[AUDIO]`, which are case-insensitive.
 - Values are trimmed. **Don't use quotes.** They would be shown literally.
 - Only the first `=` splits a line, so values may contain `=`.
 - Comments must be on their own line. There are **no inline comments**. `hp = 100 # boss` makes the value the string `100 # boss`.
@@ -234,6 +281,7 @@ key = value
 - Colors need the `#`: `color = #ff00ff`.
 - Unknown sections and keys are silently ignored, so check the console if something has no effect.
 - Sections can appear in any order, **except** that `[ENEMY_ANIM:…]` must come **after** the `[ENEMY]` it belongs to.
+- Lines before the first section header are read as if they were in `[BATTLE]`.
 
 ---
 
@@ -248,7 +296,7 @@ The *fallback* size of the battle box (the green-bordered square where the soul 
 | `w` | `180` | Width in pixels |
 | `h` | `150` | Height in pixels |
 
-You normally never need this. During an attack the box **automatically takes the size of that attack's GIF** (see [Making attack GIFs](#6-making-attack-gifs)). `[ARENA]` is only used when an attack has no image (the built-in fallback bullets, or an image that failed to load).
+You normally never need this. During an attack the box **automatically takes the size of that attack's GIF** (see [Making attack GIFs](#6-making-attack-gifs)). `[ARENA]` is used when an attack has no image (the built-in fallback bullets, or an image that failed to load), and as the box size for [advanced attacks](#advanced-attacks-full-screen), whose GIF is the whole screen.
 
 The box is always centered horizontally on the 640×480 screen and vertically around y = 190.
 
@@ -258,12 +306,55 @@ The box is always centered horizontally on the 640×480 screen and vertically ar
 
 ### `[BATTLE]`
 
+General fight settings. The headers `[BACKGROUND]` and `[BG]` are accepted as aliases, and any line before the first header also lands here.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `victoryText` | `* YOU WON! Got 0 EXP and … D$. (Z to restart)` | Shown on victory |
 | `gameOverText` | `* THE WORLD WAS COVERED IN DARKNESS. (Z to retry)` | Shown on game over |
+| `background` | base game background | Battle background image or GIF (see [Backgrounds](#8-backgrounds)). `bg` works as a short name |
+| `bgFps` | the file's own timing | Force the background's playback speed. `backgroundFps` works as a long name |
 
 Include `(Z to restart)` in custom text so players know how to continue.
+
+```ini
+[BATTLE]
+victoryText = * The Warden powers down. (Z to restart)
+background = BG/glitch_bg.gif
+bgFps = 10
+```
+
+---
+
+### `[AUDIO]`
+
+Optional. Sets the fight's music and overrides sound effects. `[SOUND]` is accepted as an alias. Keys are case-insensitive. Files are looked up in `MOD/AUDIO/` (see [asset paths](#how-asset-paths-are-resolved)).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `music` | base game music | Battle music file, which loops. `none` (also `off` or `false`) means silence |
+| `musicVolume` | `0.45` | Music volume, `0` to `1` |
+| `sfxVolume` | `0.7` | Sound effect volume, `0` to `1` |
+| *sound name* | base game sound | A file that replaces that sound effect, or `none` to silence it. All names are in the [sound effect list](#sound-effect-names) |
+
+```ini
+[AUDIO]
+music = boss_theme.ogg
+musicVolume = 0.5
+sfxVolume = 0.8
+hurt = ouch.wav
+graze = none
+victory = fanfare.ogg
+rude_buster_swing = swing.wav
+rude_buster_hit = boom.wav
+```
+
+Notes:
+
+- Supported formats are whatever the browser can decode, normally `.ogg`, `.mp3` and `.wav`.
+- If a file is missing or fails to decode, the engine logs `Could not load audio: <path>` in the console and falls back to the base game sound (or the base game music).
+- Don't use quotes around file names.
+- Full details, including every sound name, are in [Audio](#7-audio).
 
 ---
 
@@ -302,7 +393,7 @@ Both names are identical. **Repeat the section** to add several enemies. Each de
 | `x`, `y` | `470`, `80` | **Top-left** of the sprite in the 640×480 screen |
 | `scale` | `2` | Sprite scale multiplier |
 | `sprite` | none | Path to a `.gif`, a sprite sheet, or a single image, relative to `MOD/` (a bare file name is looked up in `ENEMY/`) |
-| `frameW`, `frameH` | whole image | Frame size for sprite sheets (see [Enemy sprites](#7-making-enemy-sprites)) |
+| `frameW`, `frameH` | whole image | Frame size for sprite sheets (see [Enemy sprites](#9-making-enemy-sprites)) |
 | `fps` | `8` | Speed of the default idle loop for sheets |
 | `canTire` | `true` | `false` makes this enemy **unable to become TIRED**: low HP no longer tires it and ACTs with `tired = true` have no tiring effect. Ralsei's Pacify then can't spare it, so it must be spared with mercy or beaten |
 | `acts` | `Check, Flatter` | Comma-separated list shown in Kris's ACT menu |
@@ -391,13 +482,16 @@ text = * You mock the Warden. It slumps, exhausted.
 
 ### `[PHASE_n]`
 
-Boss phases. `n` is a whole number. Phase 1 is the starting phase. Higher phases fire from a trigger. Full details are in [Phases and dialogue](#8-phases-and-dialogue).
+Boss phases. `n` is a whole number. Phase 1 is the starting phase. Higher phases fire from a trigger. Full details are in [Phases and dialogue](#10-phases-and-dialogue).
 
 | Key | Meaning |
 |---|---|
 | `trigger` | When the phase starts (see below). Omit for phase 1 |
 | `dialogue` | A line the boss says when the phase starts |
 | `boss_anim` | Enemy animation to play when the phase starts |
+| `music` | Music file for this phase (a file in `AUDIO/`, or `none`). It starts when the phase fires and replaces the current track. On phase 1 it replaces the `[AUDIO]` `music` at the start of the fight |
+| `background` | Background image or GIF to switch to when the phase starts (`bg` also works) |
+| `bgFps` | Playback speed for that background (`backgroundFps` also works) |
 | `flavor` | Repeatable. **Replaces** the enemy's flavor pool while this phase is active |
 
 Trigger formats (case-insensitive):
@@ -410,6 +504,8 @@ Trigger formats (case-insensitive):
 | `turn:4` | Four enemy turns have started |
 
 Each phase fires once.
+
+> **Phase 1 is special.** It is already active when the fight starts, so it never "fires". Its `flavor` pool and `[PHASE_1_ATTACKS]` work, and its `music` plays from the start, but its `dialogue`, `boss_anim`, `background` and the `phase` sound do not play. Use `[BATTLE]` `background` for the starting background.
 
 ---
 
@@ -447,8 +543,12 @@ Optional settings for one attack. Both headers are identical. `name` is exactly 
 | `duration` | `480` | Length in **frames at 60 fps** (480 = 8 seconds) |
 | `fps` | the GIF's own timing | Force a playback speed |
 | `boxW`, `boxH` | the GIF's own size | **Optional override.** Normally leave these out, because the box matches the GIF automatically |
+| `mode` | normal | `advanced` makes the attack a full-screen 640×480 GIF (see [Advanced attacks](#advanced-attacks-full-screen)) |
+| `soul` | `box` | With `mode = advanced`, `screen` lets the soul roam the whole screen with no box |
 | `boss_anim` | none | Enemy animation when the attack begins |
 | `dialogue` | none | A line the boss says before the attack begins |
+| `sound` | none | A sound file (in `AUDIO/`) played once when the attack begins, on top of the built-in `attack_start` sound |
+| `warn` | `true` | Plays the `warning` sound when pure red pixels appear in the GIF (see [Warning sound](#warning-sound-red-pixels)). `false` turns it off for this attack |
 
 An attack **without** an `[ATTACK:]` section still works with the defaults.
 
@@ -459,6 +559,7 @@ damage = 20
 duration = 600
 boss_anim = angry
 dialogue = HOLD STILL!
+sound = crash.wav
 ```
 
 With that, `3 = storm` in an attack list plays `ATTACKS/storm.gif`.
@@ -485,16 +586,6 @@ Limits: the box is clamped to **48–580 wide** and **48–245 tall** (keep heig
 
 If you want to force a different box than the GIF, `[ATTACK:…]` still accepts optional `boxW` / `boxH`, but the GIF is then stretched to that size, so most mods should leave them out.
 
-### Red warning pixels
-
-Pure red `#FF0000` (exactly R 255, G 0, B 0) plays the **warning sound**. It never hurts, so use it to telegraph where an attack is about to land.
-
-- The sound plays when red **appears**. Red held over several frames warns once.
-- To warn again, show at least one frame with no red, then show red again.
-- Red can be anywhere in the frame; a single pixel is enough.
-- Any `#FF0000` in decoration also triggers it. Use another shade (such as `#FE0000`) for silent red, or set `warn = off` on the attack.
-- Turn off dithering and check your export tool keeps the exact color.
-
 ### Hit colors
 
 The soul's hitbox is a circle of radius 6 around the heart's center. The engine checks every pixel of the **current frame** under it.
@@ -504,37 +595,12 @@ The soul's hitbox is a circle of radius 6 around the heart's center. The engine 
 | **White** | Always hurts | R, G, B all above 230 |
 | **Cyan** | Hurts only if the player **is moving** ("stay still") | R < 80, G > 200, B > 220 |
 | **Orange** | Hurts only if the player **is NOT moving** ("keep moving") | R > 220, 100 < G < 190, B < 80 |
+| **Pure red** `#FF0000` | Never hurts, but plays the [warning sound](#warning-sound-red-pixels) when it appears | R = 255, G = 0, B = 0 |
 | *Anything else* | Decoration only, never hurts | |
 
 Recommended exact colors: `#FFFFFF`, `#00FFFF`, `#FF9900`.
 
 Pixels with alpha below 50% are ignored, so transparent GIFs work.
-
-### Advanced attack mode (full screen)
-
-Advanced attacks are drawn over the **whole 640×480 screen**, so they can animate anywhere, not only inside the battle box.
-
-```ini
-[ATTACK:beam]
-file = ATTACKS/beam.gif
-mode = advanced
-soul = box
-boxW = 180
-boxH = 150
-```
-
-| Key | Default | Meaning |
-|---|---|---|
-| `mode` | normal | `advanced` turns this mode on |
-| `soul` | `box` | `box` keeps the soul in the battle box. `screen` hides the box and lets the soul move anywhere |
-| `boxW`, `boxH` | `[ARENA]` size, else 180×150 | Box size. It does not stretch the GIF |
-
-- The file **must be a `.gif` of exactly 640×480**. Otherwise an error is shown on screen and the built-in bullets play instead.
-- 1 GIF pixel = 1 game pixel, and hit colors work everywhere on the screen.
-- The GIF is drawn **on top of** the sprites and UI, so use a **transparent background**.
-- The box is centered on x 320, y 190. At 180×150 its top-left corner is x 230, y 115.
-- The soul starts at the center of the box (or of the screen with `soul = screen`, at x 320, y 240). Keep that spot clear on frame 1.
-- Large GIFs use about 1.2 MB of memory per frame, so aim for under 100 frames.
 
 ### Rules for clean results
 
@@ -557,9 +623,140 @@ GIF frame delays shorter than 20 ms are raised to 20 ms, and a delay of 0 is tre
 
 **Performance:** each GIF frame is stored uncompressed. Keep GIFs at box size (not larger) and under roughly 100–150 frames.
 
+### Advanced attacks (full screen)
+
+A normal attack lives inside the battle box. An **advanced attack** is a GIF the size of the whole screen, so bullets can fly in from anywhere, across the party panel and the boss. Turn it on with `mode = advanced`:
+
+```ini
+[ATTACK:sweep_all]
+file = ATTACKS/sweep_all.gif
+mode = advanced
+damage = 22
+duration = 600
+```
+
+Rules:
+
+- The file must be a **`.gif` that is exactly 640×480**. One pixel of the GIF is one pixel of the screen.
+- The GIF is drawn over the whole screen (on top of the party panel and dialogue area), and **hit detection uses the whole frame**, not just the part inside the box. The [hit colors](#hit-colors) and the red warning pixels work the same as in normal attacks.
+- By default the soul is still kept inside the battle box. The box keeps the `[ARENA]` size (180×150 unless you set `[ARENA]` or `boxW` / `boxH`), because the GIF's size no longer decides it. So bullets outside the box are decoration until they fly into it.
+- Add **`soul = screen`** and the box disappears: the soul starts in the middle of the screen and can move **anywhere** on the 640×480 screen. Make sure your pattern leaves room to dodge everywhere.
+- If the file is missing, isn't a `.gif`, or isn't 640×480, the attack doesn't run. The engine shows a yellow `ADVANCED ATTACK ERROR: …` message, logs the same problem to the console, and plays the built-in aimed bullets instead.
+- Strip PNGs and still images can't be used for advanced attacks.
+
 ---
 
-## 7. Making enemy sprites
+## 7. Audio
+
+The engine has looping music, sound effects and a mute toggle. Every sound is optional: a sound with no file is simply silent, and the game works fine with no audio at all.
+
+### Where sounds come from
+
+Each sound is picked in this order:
+
+1. The file you set in the mod's [`[AUDIO]`](#audio) section (or the `music` / `sound` keys), loaded from `MOD/AUDIO/`.
+2. The base game file `GAME/ASSETS/<name>.wav`, then `.ogg`, then `.mp3`.
+3. Otherwise the sound is silent.
+
+Base music is `GAME/ASSETS/music.wav` / `.ogg` / `.mp3`. It plays when a mod gives no `music`, or when the mod's track can't be loaded.
+
+### Music
+
+- Set the fight's track with `music` in `[AUDIO]`.
+- Change it mid-fight with `music` in a [`[PHASE_n]`](#phase_n) section. A phase track starts when that phase fires and replaces the current one. A phase without `music` keeps whatever is playing.
+- Music loops until the fight ends. It stops on victory and on game over, and restarting the fight restarts it.
+- Use `music = none` for silence.
+
+### Sound effect names
+
+These are the names you can use as keys in `[AUDIO]` and as base files in `GAME/ASSETS/` (for example `GAME/ASSETS/hurt.wav`).
+
+| Name | Plays when |
+|---|---|
+| `menu_move` | The menu cursor moves |
+| `menu_select` | A menu choice is confirmed, or a dialogue line is advanced |
+| `menu_back` | The player backs out of a menu |
+| `menu_denied` | A choice can't be used (not enough TP, no items), or Pacify is used on an enemy that isn't tired |
+| `text` | A speech bubble line is being typed |
+| `attack` | A GOOD hit on the FIGHT bar |
+| `attack_critical` | A PERFECT hit on the FIGHT bar |
+| `attack_miss` | A MISS on the FIGHT bar |
+| `enemy_hit` | An enemy takes damage from a FIGHT hit |
+| `magic` | S-Action or R-Action is used |
+| `rude_buster_swing` | Susie swings to cast Rude Buster. Falls back to `magic` if it has no file |
+| `rude_buster_hit` | The Rude Buster wave lands on the enemy. Falls back to `enemy_hit` if it has no file |
+| `heal` | Heal Prayer is cast |
+| `item` | An item is used |
+| `act` | An ACT is used, or SPARE adds mercy without ending the fight |
+| `spare` | An enemy is spared (SPARE at 100% mercy, or Pacify on a tired enemy) |
+| `defend` | DEFEND is run |
+| `attack_start` | An enemy attack begins |
+| `warning` | Red pixels appear in an attack GIF (see below) |
+| `graze` | The soul starts grazing a bullet |
+| `hurt` | A party member takes damage |
+| `down` | A party member drops to 0 HP |
+| `phase` | A new [phase](#phase_n) starts |
+| `victory` | The fight is won |
+| `gameover` | All party members are down |
+
+`rude_buster_swing` and `rude_buster_hit` are the only sounds with a fallback. If neither your `[AUDIO]` section nor `GAME/ASSETS/` has a file for one, the engine plays the older sound named in the table (`magic` or `enemy_hit`), so fights made before these existed sound the same as before. Setting one to `none` silences it with no fallback.
+
+Sounds only play once the browser has unlocked audio, so nothing is heard until the first key press, click or tap. Audio also pauses while the browser tab is hidden.
+
+### Attack sounds
+
+An attack can play one extra sound when it starts, set with `sound = file` in its [`[ATTACK:name]`](#attackname--gifname) section. It plays alongside the `attack_start` sound.
+
+```ini
+[ATTACK:storm]
+file = ATTACKS/storm.gif
+sound = crash.wav
+```
+
+### Warning sound (red pixels)
+
+If a GIF frame contains pure red (`#FF0000`) pixels (alpha 50% or more), the engine plays the `warning` sound the moment red **appears**. Red kept on screen across several frames sounds once, and it sounds again after the red goes away and comes back. It also works on the very first frame. Red is not a hit color, so it never hurts, which makes it a good telegraph for an incoming bullet.
+
+Use exact `#FF0000`, with no anti-aliasing. Set `warn = false` in `[ATTACK:name]` to turn this off for an attack that uses red as decoration.
+
+### Mute
+
+Press `M` at any time to mute or unmute. A short `SOUND ON (M)` / `SOUND OFF (M)` notice appears at the top of the screen. The choice is saved in the browser (`localStorage`), so it persists between visits. There is no touch button for it.
+
+### Tips
+
+- Use short `.ogg` or `.wav` files for effects and `.ogg` or `.mp3` for music. Large `.wav` files slow the first load.
+- Trim silence from the start of effects so they feel instant.
+- Music restarts from the very beginning of the file when it loops, so trim leading and trailing silence off your track for a clean loop.
+- Mod audio is preloaded when the fight starts, so there is no delay mid-battle.
+
+---
+
+## 8. Backgrounds
+
+The battle is drawn over a full-screen background.
+
+- **Default:** `GAME/ASSETS/background.gif`.
+- **Mod background:** set `background` (or `bg`) in `[BATTLE]`. The file is looked up in `MOD/BG/` (a bare name works) and can be a **GIF**, a **`_stripN.png`** animated strip (80 ms per frame by default) or a **single image**.
+- **Speed:** `bgFps` (or `backgroundFps`) forces the playback speed. Without it, the file's own timing is used.
+- **Switching mid-fight:** a [`[PHASE_n]`](#phase_n) section accepts `background` / `bg` and `bgFps` / `backgroundFps`. The new background appears when that phase fires (not for phase 1).
+- **Size:** the image is stretched to the 640×480 screen, so draw it at 640×480 for crisp results.
+- **Fallback:** if the mod's background can't be loaded, the default one is shown. If that is missing too, the background is plain black.
+- Backgrounds draw **behind** everything. They never hurt the soul.
+
+```ini
+[BATTLE]
+background = BG/glitch_bg.gif
+
+[PHASE_2]
+trigger = hp_below:50%
+background = BG/glitch_bg_red.gif
+bgFps = 15
+```
+
+---
+
+## 9. Making enemy sprites
 
 Three options:
 
@@ -589,7 +786,7 @@ Placement:
 
 ---
 
-## 8. Phases and dialogue
+## 10. Phases and dialogue
 
 ### When phases are checked
 
@@ -598,10 +795,12 @@ Triggers are evaluated once at the **start of each enemy turn** (after the playe
 When a phase fires:
 
 1. The turn counter for attack lists resets to 1.
-2. The phase's `boss_anim` plays.
-3. The phase's `dialogue` is shown.
-4. The phase's `flavor` pool replaces the enemy's.
-5. The phase's `[PHASE_n_ATTACKS]` replaces the global attack list.
+2. The `phase` sound effect plays, and the phase's `music` (if any) starts.
+3. The phase's `boss_anim` plays.
+4. The phase's `background` (if any) replaces the battle background.
+5. The phase's `dialogue` is shown.
+6. The phase's `flavor` pool replaces the enemy's.
+7. The phase's `[PHASE_n_ATTACKS]` replaces the global attack list.
 
 ### Dialogue
 
@@ -612,16 +811,17 @@ Speech appears in a white bubble to the left of the enemy. Phase dialogue comes 
 - The bubble is about 175×86 px. Keep each line to **roughly 70 characters or fewer** (about four lines of ~19 characters). Longer text can overflow the bubble.
 - The bubble sits at `x = max(180, enemy.x − 193)` and `y = max(20, enemy.y)`. Its tail points right near the top of the bubble, so a mouth or head near the top of the sprite looks best.
 - One line per `dialogue` key. For longer speeches, spread lines across several attacks or phases.
+- While a line types out, the `text` sound effect plays.
 
 ### Design tips
 
 - Use **`hp_below`** for dramatic mid-fight changes, and **`mercy_above`** to reward peaceful play with a calmer phase.
-- Set a final low-HP phase (for example `hp_below:25%`) with a faster, harder pattern and a strong line of dialogue.
+- Set a final low-HP phase (for example `hp_below:25%`) with a faster, harder pattern, a strong line of dialogue, a new background and a more intense `music` track.
 - Remember that **reducing an enemy to 0 HP ends the fight just like sparing it**. The two endings share one victory text.
 
 ---
 
-## 9. Combat rules cheat-sheet
+## 11. Combat rules cheat-sheet
 
 ### Commands
 
@@ -661,12 +861,13 @@ Damage is rounded down with a minimum of 1.
 - **Mercy** caps at 100%. At 100% the name turns yellow, and SPARE ends that enemy's part in the fight.
 - **Downed allies:** a member at 0 HP is DOWN. They recover a little HP each round and stand back up when positive. Healing also revives. If all three are down, it's game over.
 - **Damage to the party:** `attack damage − member def` (minimum 1); DEFEND reduces it to 60%. Each enemy picks a random conscious target at the start of its attack, shown by a `TARGET` marker above that member.
+- **Items:** Dark Candy ×3 (+40 HP) and Revive Mint ×1 (+90 HP).
 
 ---
 
-## 10. Full example encounter
+## 12. Full example encounter
 
-A two-phase boss with three ACTs, GIF attacks and dialogue. Save it as `MOD/encounter.ini`, with the sprite in `MOD/ENEMY/` and the attacks in `MOD/ATTACKS/`.
+A two-phase boss with three ACTs, GIF attacks, an advanced attack, dialogue, music and backgrounds. Save it as `MOD/encounter.ini`, with the sprite in `MOD/ENEMY/`, the attacks in `MOD/ATTACKS/`, the backgrounds in `MOD/BG/` and the audio in `MOD/AUDIO/`.
 
 ```ini
 # ===== The Glitch Warden — example encounter =====
@@ -678,6 +879,12 @@ h = 150
 [BATTLE]
 victoryText = * The Warden powers down. Got 0 EXP and 200 D$. (Z to restart)
 gameOverText = * YOUR SIGNAL WAS LOST. (Z to retry)
+background = BG/glitch_bg.gif
+
+[AUDIO]
+music = boss_theme.ogg
+musicVolume = 0.5
+hurt = ouch.wav
 
 [PARTY_KRIS]
 maxHp = 100
@@ -741,12 +948,15 @@ loop = 2
 trigger = hp_below:50%
 dialogue = Y-YOU... CAN'T... DELETE ME!
 boss_anim = angry
+music = boss_theme_hard.ogg
+background = BG/glitch_bg_red.gif
 flavor = * The Warden's outline tears apart.
 flavor = * The air buzzes with static.
 
 [PHASE_2_ATTACKS]
 1 = storm
 2 = storm, spiral
+3 = blackout
 loop = 1
 
 # ---------- Attack settings ----------
@@ -766,110 +976,94 @@ damage = 20
 duration = 600
 boss_anim = angry
 dialogue = HOLD STILL!
+sound = crash.wav
 
 [ATTACK:spiral]
 file = ATTACKS/spiral_strip8.png
 damage = 18
 duration = 540
 fps = 12
+
+[ATTACK:blackout]
+file = ATTACKS/blackout.gif
+mode = advanced
+soul = screen
+damage = 24
+duration = 600
 ```
 
-In this example `rain.gif` is 180×150, `sweep.gif` is 220×140 and `storm.gif` is 240×150, so the box changes shape for each one without any `boxW` / `boxH` lines.
+In this example `rain.gif` is 180×150, `sweep.gif` is 220×140 and `storm.gif` is 240×150, so the box changes shape for each one without any `boxW` / `boxH` lines. `blackout.gif` is 640×480 because it is an advanced attack.
 
 What happens in this fight:
 
 - **Turns 1–3:** `rain`, `rain` or `sweep`, `sweep`. After turn 3 it cycles turns 2 and 3.
-- When the Warden drops to 50% HP, it says its line, plays `angry`, and the counter resets. It then alternates between phase 2's attack pools.
+- `boss_theme.ogg` loops from the start over `glitch_bg.gif`, and the party's hurt sound is replaced by `ouch.wav`.
+- When the Warden drops to 50% HP, the `phase` sound plays, the music switches to `boss_theme_hard.ogg`, the background switches to `glitch_bg_red.gif`, it says its line, plays `angry`, and the counter resets. It then plays phase 2's attacks in order, looping from turn 1.
+- The `storm` attack also plays `crash.wav` when it begins, and `blackout` takes over the whole screen with no battle box.
 - Sparing path: `Calm` raises mercy by 30%, `Taunt` makes the Warden tired so Ralsei's Pacify works, and a SPARE at 100% mercy ends the fight.
 
 ---
 
-## Audio
+## 13. Testing and debugging
 
-Each sound is picked in this order:
-
-1. **Mod file:** listed in the mod's `[AUDIO]` section, stored in `MOD/AUDIO/`.
-2. **Base game file:** `GAME/ASSETS/<key>.wav`, `.ogg` or `.mp3`, named after a key in the table below (`menu_move.wav`, `warning.ogg`, `music.mp3`). Names are lowercase, and no INI changes are needed.
-
-If neither file exists, that sound is silent.
-
-To change sounds in a mod, put them in `MOD/AUDIO/` and list them in `[AUDIO]`. MP3 and WAV work in all current browsers. A file name without a folder is looked up in `AUDIO/`.
-
-```ini
-[AUDIO]
-music = AUDIO/battle.mp3
-musicVolume = 0.45
-sfxVolume = 0.7
-warning = AUDIO/alert.wav
-text = none
-```
-
-`music` and every sound below accept a file path or `none` (silent). Leave a line out to keep the base game sound.
-
-| Key | Plays when |
-|---|---|
-| `menu_move`, `menu_select`, `menu_back`, `menu_denied` | Navigating menus |
-| `text` | Enemy dialogue is typing |
-| `attack`, `attack_critical`, `attack_miss` | FIGHT bar results |
-| `enemy_hit` | An enemy takes damage |
-| `magic`, `heal`, `item`, `act`, `spare`, `defend` | Party commands |
-| `attack_start` | An enemy turn begins |
-| `warning` | Red `#FF0000` appears in an attack |
-| `graze`, `hurt`, `down` | Dodging and damage |
-| `phase` | A new boss phase starts |
-| `victory`, `gameover` | The battle ends |
-
-Extra per-section keys:
-
-- `[PHASE_n]` `music = AUDIO/phase2.mp3` changes the track when the phase starts.
-- `[ATTACK:name]` `sound = AUDIO/laser.wav` plays when that attack begins.
-- `[ATTACK:name]` `warn = off` disables the red warning for that attack.
-
-Press **M** to mute or unmute. Browsers only allow sound after the first key press, click or tap. The fight editor's **Audio** tab uploads and previews files, assigns them to sounds, phases and attacks, and includes `MOD/AUDIO/` in **Download ZIP**.
-
----
-
-## 11. Testing and debugging
-
-- **Open the browser console** (F12). Missing or failed assets log `Could not load mod asset: <path>`.
-- **Inspect the parsed config.** Type `loadedModConfig` in the console to see exactly how your INI was read: enemies, phases, attacks and so on. If a value is missing, the key name is probably misspelled or in the wrong section.
-- **Reload a mod:** refresh the page (for auto-load), or use LOAD MOD / drag the folder in again. Each load restarts the battle and clears the asset cache.
+- **Open the browser console** (F12). Missing or failed assets log `Could not load mod asset: <path>`, failed audio logs `Could not load audio: <path>`, and a broken advanced attack logs `Advanced attack "<name>": …`.
+- **Inspect the parsed config.** Type `loadedModConfig` in the console to see exactly how your INI was read: enemies, phases, attacks, audio and so on. If a value is missing, the key name is probably misspelled or in the wrong section.
+- **Reload a mod:** refresh the page (for auto-load), or use LOAD MOD / LOAD ZIP / drag the folder or ZIP in again. Each load restarts the battle and clears the asset cache.
 - **Restart a fight:** win or lose and press `Z`.
 - **Test one thing at a time:**
   - Put the attack you're building at `1 = myattack` so it plays on the very first enemy turn.
   - Use a low `hp` (like 40) on the enemy to reach later phases quickly.
-  - Use a `turn:2` trigger on a phase to test it quickly.
+  - Use a `turn:2` trigger on a phase to test it quickly, including its `music` and `background`.
 - **Test the hitbox.** Add a small white square in the middle of the GIF on one frame and confirm it hurts. Then check that your cyan and orange colors behave as expected.
+- **Test audio.** Press a key first so the browser unlocks sound, make sure it isn't muted (`M`), and watch the console for `Could not load audio` messages.
+- **Test on a phone.** Open the hosted page on a touch device to try the joystick and Z / X buttons.
 
 ---
 
-## 12. Troubleshooting
+## 14. Troubleshooting
 
 | Symptom | Likely cause and fix |
 |---|---|
 | Alert "No encounter.ini… found" | The folder you selected has no `encounter.ini` / `encounter.txt`. Select the folder that **contains** the INI (usually `MOD`) |
+| Alert "Could not read ZIP: …" | The file isn't a valid ZIP, is empty, is ZIP64, or uses an unsupported compression. Re-zip it normally (or with "store"/no compression) |
+| ZIP says it can't unpack compressed files | The browser is too old for deflate ZIPs. Update it, or re-save the ZIP with no compression |
 | Enemy is a green square | `sprite` path is wrong, or the file failed to load. Check the console |
-| Works with LOAD MOD but not when hosted | Auto-load is case-sensitive. Use the exact folder names `ENEMY` / `ATTACKS` and exact file-name case, and serve the site over HTTP |
+| Works with LOAD MOD but not when hosted | Auto-load is case-sensitive. Use the exact folder names `ENEMY` / `ATTACKS` / `BG` / `AUDIO` and exact file-name case, and serve the site over HTTP |
 | Party members are colored rectangles | The sprite sheets aren't in `GAME/ASSETS/`, or the page isn't served over HTTP. Check the console |
-| Auto-load does nothing | `MOD/encounter.ini` is missing, misnamed, or the page was opened from `file://` |
+| Auto-load does nothing | `MOD/encounter.ini` (or `MOD.zip`) is missing, misnamed, or the page was opened from `file://` |
 | Enemy is cut off or off-screen | `x` too large or `scale` too big. Keep `x + width×scale ≤ 640` |
 | Attack GIF shows but never hurts | Colors aren't exactly white / cyan / orange, or edges are anti-aliased. Check the [hit color table](#hit-colors) |
 | Attack hurts when it looks safe | The GIF is outside the 48–580 × 48–245 limits and was scaled, or you set a `boxW`/`boxH` override that stretches it. Resize the GIF into range and remove the override |
 | Box is the wrong size | The box follows the GIF's pixel size. Check the GIF's real dimensions. If the attack image failed to load, the box falls back to `[ARENA]` |
 | Built-in white bullets appear instead of my attack | The turn has no entry, the name doesn't match, or the file didn't load. Check the console |
+| Yellow `ADVANCED ATTACK ERROR` on screen | The advanced attack's file is missing, isn't a `.gif`, or isn't exactly 640×480. Fix the file; the built-in bullets play until you do |
+| Advanced attack hurts outside the box | That's expected: its hitboxes cover the whole screen. With `soul = screen` the soul can go there too |
+| Advanced attack uses the wrong box size | The box uses `[ARENA]` (or `boxW`/`boxH`), not the GIF's size |
 | Same attack every turn | You only defined turn 1 and `loop = last` repeats it. Add more turns or set `loop = N` |
 | Phase never triggers | Wrong trigger syntax (use `hp_below:50%`, no spaces around the colon), or it's already fired. Test with `turn:2` |
+| Phase 1 dialogue, `boss_anim` or `background` never plays | Phase 1 is already active at the start, so it never fires. Use `[BATTLE]` `background`, or move the dialogue to an attack or a later phase |
 | Phase 2 attacks appear on turn 1 | Make sure phase 2 has a `trigger`. Phase 1 should have none |
 | ACT text barely visible | It is only shown during the action animation. Keep it short |
 | Dialogue is cut off | The line is too long for the bubble. Aim for 70 characters or fewer |
 | Text turns into a number / crashes | A value made only of digits was parsed as a number. Add a letter or punctuation |
 | Colors look wrong | Missing `#` in `color = ...` |
-| Everything stops working from `file://` | Use LOAD MOD / drag-and-drop, or run `python3 -m http.server` |
+| `bgfps` or `bgFPS` does nothing | Keys are case-sensitive outside `[AUDIO]`. Write `bgFps` exactly |
+| Background doesn't change | The path is wrong or the file failed to load (the default background shows instead). Check the console and the `BG/` folder name |
+| Everything stops working from `file://` | Use LOAD MOD / LOAD ZIP / drag-and-drop, or run `python3 -m http.server` |
 | Mod files not found when dropped | Make sure file names are unique; the engine matches by name if the path doesn't match |
+| No sound at all | Browsers keep audio locked until the first key press, click or tap. Press a key, and check the sound isn't muted (`M`). With no files in `AUDIO/` or `GAME/ASSETS/`, the game is silent by design |
+| Console shows `Could not load audio: <path>` | The file is missing, misnamed, or in a format the browser can't decode. The base game sound plays instead. Check the path in `[AUDIO]` |
+| A sound effect is silent | `[AUDIO]` has `name = none` for it, or there is no base file at `GAME/ASSETS/<name>.wav` / `.ogg` / `.mp3` |
+| Wrong music after a phase | A phase `music` replaces the track when it fires, and later phases without `music` keep the current one. Set `music` on each phase, or `music = none` to cut it |
+| Warning sound plays on decoration | The GIF has pure `#FF0000` pixels. Use a slightly different red (like `#E00000`) or set `warn = false` |
+| Warning sound never plays | The red isn't exactly `#FF0000`, is anti-aliased, or the attack has `warn = false` |
+| Audio, background or advanced-attack lines vanished from `encounter.ini` | You saved from the editor, which doesn't know those keys. Add them back by hand (see [Fight editor](#fight-editor)) |
+| Editor's ZIP has no audio | The editor only bundles images. Add your `AUDIO/` folder to the ZIP yourself |
+| No touch controls on my phone | They only appear on devices that report touch support. The `C` button is shown but does nothing |
 
 ---
 
-## 13. Limits and what's hard-coded
+## 15. Limits and what's hard-coded
 
 These live in `GAME/script.js`, not in the INI:
 
@@ -879,5 +1073,13 @@ These live in `GAME/script.js`, not in the INI:
 - **Multi-enemy fights:** every enemy shares the same attack sequence. Phase triggers read the first enemy still in the fight. Single-boss fights work best.
 - **Win condition:** killing and sparing are treated the same.
 - **Spoken text:** one line per `dialogue` key, and no inline formatting or colors.
-- **Battle box size:** taken from each attack's GIF (advanced attacks use `boxW`/`boxH` or `[ARENA]`) and clamped to 48–580 × 48–245. Its position is fixed (centered horizontally, around y = 190).
+- **Battle box size:** taken from each attack's GIF and clamped to 48–580 × 48–245. Its position is fixed (centered horizontally, around y = 190).
+- **Advanced attacks:** the GIF must be a 640×480 `.gif`. Strips and still images aren't supported in that mode.
 - **Resolution:** the game is fixed at 640×480 and scales to fit the window with letterboxing. All coordinates (`x`, `y`, arena sizes) are in that 640×480 space.
+- **Backgrounds:** one background at a time, stretched to 640×480, with no transitions between them.
+- **Sound names:** the list of sound effects is fixed in `GAME/script.js` (`SOUND_NAMES`). A mod can replace or silence any of them but can't add new named events. For one-off sounds, use an attack's `sound` key.
+- **Music:** one looping track at a time. A phase `music` switches tracks with no crossfade.
+- **Volume:** two settings only (`musicVolume`, `sfxVolume`), set per mod. The player can only mute or unmute with `M`.
+- **Base audio files** live in `GAME/ASSETS/` and are looked up as `.wav`, then `.ogg`, then `.mp3`.
+- **Touch controls:** fixed layout (joystick plus Z / X / C). They can't be configured from the INI.
+- **ZIP loading:** no ZIP64, and only stored or deflate compression.
