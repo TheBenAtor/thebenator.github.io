@@ -978,6 +978,28 @@ const susieSheet = loadSheet(
     assets(['susie-sheet.png', 'susie-sheet_4.png', 'susie-sheet_4.jpg', 'susie-sheet_3.png', 'susie-sheet_3.jpg', 'susie-sheet.jpg'])
 );
 
+// Party panel name labels: one sheet with KRIS / SUSIE / RALSEI side by side (white pixel text).
+// Rects are [sx, sy, sw, sh] in the sheet's native pixels.
+const namesSheet = loadSheet(assets(['names.png']));
+const NAME_RECTS = {
+    kris:   [1,   1, 43, 15],
+    susie:  [54,  1, 48, 15],
+    ralsei: [112, 1, 54, 15]
+};
+const DEFAULT_NAMES = { kris: 'KRIS', susie: 'SUSIE', ralsei: 'RALSEI' };
+
+// Draws the pixel-art name image; returns false (so the caller can use font text) if the
+// image isn't loaded or the INI renamed the member (custom names have no image).
+function drawNameImage(member, x, y) {
+    const r = NAME_RECTS[member.id];
+    const img = namesSheet.img;
+    if (!r || !img.complete || !img.naturalWidth) return false;
+    if (member.name !== DEFAULT_NAMES[member.id]) return false;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(namesSheet.drawable, r[0], r[1], r[2], r[3], Math.round(x), Math.round(y), r[2], r[3]);
+    return true;
+}
+
 const SPRITE_SCALE = 2;            // the sheets are native-res; the game draws them at 2x
 const PARTY_X = 135;               // x of the party's feet (clear of the TP meter and Susie's axe)
 const PARTY_FEET_Y = [98, 182, 266]; // 84px apart: idle sprites are ~76-86px tall, so nobody overlaps
@@ -2923,7 +2945,7 @@ function drawPartyUI() {
 
         ctx.fillStyle = '#ffffff';
         ctx.font = `bold 14px ${FONT_FAMILY}`;
-        ctx.fillText(member.name, pX + 32, top + 22);
+        if (!drawNameImage(member, pX + 32, top + 10)) ctx.fillText(member.name, pX + 32, top + 22);
         ctx.fillText(member.downed ? 'DOWN' : `${member.hp}/${member.maxHp}`, pX + 130, top + 20);
 
         ctx.fillStyle = '#800000';
