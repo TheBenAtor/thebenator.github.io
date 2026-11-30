@@ -4,6 +4,9 @@ const ctx = canvas.getContext('2d');
 const V_WIDTH = 640;
 const V_HEIGHT = 480;
 const FONT_FAMILY = '"Determination", monospace';
+// Both are declared with @font-face in index.html. The sizes are multiples that keep the pixels crisp.
+const BUBBLE_FONT = '13px "Determination Speech", "Determination", monospace';
+const DAMAGE_FONT = '21px "Determination Damage", "Determination", monospace';
 
 // Folder layout (all URLs are relative to index.html, which sits in the project root):
 //   GAME/ASSETS/  base game assets (party sprite sheets, fonts, background.gif, ...)
@@ -1548,6 +1551,7 @@ let stepQueue, fightQueue, stepTimer, delayed;
 let attackTracks, starParticles;
 let bullets, enemyTurnTimer, soulInvuln, soulGrazing;
 let effects = [];
+let popups = []; // floating damage / heal / miss / mercy text
 const queuedCommands = [];
 
 // Phase & GIF attack state
@@ -1663,6 +1667,7 @@ function initBattle() {
     starParticles = [];
     bullets = [];
     effects = [];
+    popups = [];
     enemyTurnTimer = 0;
     party.forEach(m => {
         const cfg = SPRITE_CONFIGS[m.id];
@@ -2057,12 +2062,16 @@ function runSpell(cmd) {
 }
 
 function addMercy(enemy, amount) {
+    const before = enemy.mercy;
     enemy.mercy = Math.min(100, enemy.mercy + amount);
+    const added = Math.round((enemy.mercy - before) * 100) / 100;
+    if (added > 0) popupOnEnemy(enemy, `+${added}%`, POPUP_COLORS.mercy);
 }
 
 function healMember(member, amount) {
     member.hp = Math.min(member.maxHp, member.hp + amount);
     if (member.downed && member.hp > 0) member.downed = false;
+    popupOnMember(member, amount, POPUP_COLORS.heal);
 }
 
 function addTP(amount) {
@@ -2145,6 +2154,8 @@ function resolveTrack(t, dist) {
         playOneShot(t.member, 'attack');
         if (target.def < 0) {
             applyDamage(t.member, target, 0.2);
+        } else {
+            popupOnEnemy(target, 'miss', POPUP_COLORS.miss);
         }
     }
     checkAttackBarDone();
@@ -2185,6 +2196,7 @@ function applyDamage(attacker, enemy, multiplier, hitSound = 'enemy_hit') {
     const finalDamage = Math.max(1, Math.floor(attacker.power * multiplier - enemy.def));
     enemy.hp = Math.max(0, enemy.hp - finalDamage);
     playSfx(hitSound);
+    popupOnEnemy(enemy, finalDamage, lightenColor(attacker.color));
 
     if (enemy.hp <= 0) {
         enemy.spared = true;
@@ -2572,8 +2584,10 @@ function damageParty(preferred, baseDamage = 18) {
         victim.downed = true;
         victim.defending = false;
         playSfx('down');
+        popupOnMember(victim, 'downed', POPUP_COLORS.damage);
     } else {
         playSfx('hurt');
+        popupOnMember(victim, dmg, POPUP_COLORS.damage);
     }
     if (consciousParty().length === 0) {
         stopMusic();
@@ -2598,7 +2612,9 @@ function beginPartyTurn() {
     const revived = [];
     party.forEach(m => {
         if (!m.downed) return;
-        m.hp += Math.ceil(m.maxHp * 0.13);
+        const regen = Math.ceil(m.maxHp * 0.13);
+        m.hp += regen;
+        popupOnMember(m, regen, POPUP_COLORS.heal);
         if (m.hp > 0) {
             m.hp = Math.ceil(m.maxHp * 0.17);
             m.downed = false;
@@ -2796,6 +2812,75 @@ function drawEffects() {
     });
 }
 
+// ============================================================================
+// DAMAGE / HEAL / MISS / MERCY POPUPS
+// ============================================================================
+const POPUP_COLORS = { damage: '#ffffff', miss: '#ffffff', heal: '#00ff00', mercy: '#ffff00' };
+const POPUP_LIFE = 75;    // frames on screen (60 per second)
+const POPUP_FADE = 20;    // the last frames fade out while drifting upward
+const POPUP_SPACING = 28; // vertical gap when several popups share one target
+const POPUP_LIGHTEN = 0.5; // 0 = the character's exact color, 1 = white
+
+// Mixes any CSS color (the INI can set party colors) toward white
+const colorParser = document.createElement('canvas').getContext('2d');
+function lightenColor(color, amount = POPUP_LIGHTEN) {
+    colorParser.fillStyle = '#ffffff'; // stays if the color is invalid
+    colorParser.fillStyle = color;
+    const c = colorParser.fillStyle;   // normalized to "#rrggbb" or "rgba(r, g, b, a)"
+    const rgb = c.startsWith('#')
+        ? [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16))
+        : c.match(/[\d.]+/g).slice(0, 3).map(Number);
+    return '#' + rgb.map(v => Math.round(v + (255 - v) * amount).toString(16).padStart(2, '0')).join('');
+}
+
+// owner groups popups so that new ones stack below the ones still showing
+function spawnPopup(owner, x, y, text, color) {
+    const taken = new Set(popups.filter(p => p.owner === owner).map(p => p.slot));
+    let slot = 0;
+    while (taken.has(slot)) slot++;
+    popups.push({ owner, slot, x, y: y + slot * POPUP_SPACING, text: String(text), color, age: 0 });
+}
+
+function popupOnEnemy(enemy, text, color) {
+    const c = enemyCenter(enemy);
+    spawnPopup(enemy, c.x, c.y, text, color);
+}
+
+function popupOnMember(member, text, color) {
+    const feetY = PARTY_FEET_Y[party.indexOf(member)];
+    spawnPopup(member, PARTY_X + 70, feetY - 24, text, color);
+}
+
+function updatePopups() {
+    popups.forEach(p => p.age++);
+    popups = popups.filter(p => p.age < POPUP_LIFE);
+}
+
+function drawPopups() {
+    ctx.save();
+    ctx.font = DAMAGE_FONT;
+    ctx.textAlign = 'center';
+    popups.forEach(p => {
+        const intro = Math.min(1, p.age / 10);             // squashes in from wide and flat
+        const bounce = p.age < 24 ? Math.abs(Math.sin(p.age / 24 * Math.PI * 2)) * (24 - p.age) * 0.5 : 0;
+        const out = Math.max(0, (p.age - (POPUP_LIFE - POPUP_FADE)) / POPUP_FADE);
+        const half = ctx.measureText(p.text).width / 2 + 4;
+        const x = Math.max(half, Math.min(V_WIDTH - half, p.x));
+        const y = Math.max(26, p.y - bounce - out * 18);
+
+        ctx.save();
+        ctx.translate(Math.round(x), Math.round(y));
+        ctx.scale(2 - intro, 0.4 + 0.6 * intro);
+        ctx.globalAlpha = 1 - out;
+        ctx.fillStyle = '#000000'; // drop shadow keeps light numbers readable on any background
+        ctx.fillText(p.text, 2, 2);
+        ctx.fillStyle = p.color;
+        ctx.fillText(p.text, 0, 0);
+        ctx.restore();
+    });
+    ctx.restore();
+}
+
 // --- Update loop ---
 function update() {
     updateBackground();
@@ -2803,6 +2888,7 @@ function update() {
     updateAnimations();
     updatePartyPanels();
     updateEffects();
+    updatePopups();
     if (muteNoticeFrames > 0) muteNoticeFrames--;
 
     if (delayed) {
@@ -2832,19 +2918,25 @@ function drawHeart(cx, cy, r, color) {
     ctx.fill();
 }
 
-function drawWrapped(text, x, y, maxW, lineH) {
+// Splits text into lines no wider than maxW, using the current ctx.font
+function wrapLines(text, maxW) {
+    const lines = [];
     let line = '';
     text.split(' ').forEach(word => {
         const test = line ? line + ' ' + word : word;
         if (ctx.measureText(test).width > maxW && line) {
-            ctx.fillText(line, x, y);
-            y += lineH;
+            lines.push(line);
             line = word;
         } else {
             line = test;
         }
     });
-    ctx.fillText(line, x, y);
+    lines.push(line);
+    return lines;
+}
+
+function drawWrapped(text, x, y, maxW, lineH) {
+    wrapLines(text, maxW).forEach((line, i) => ctx.fillText(line, x, y + i * lineH));
 }
 
 function enemyNameColor(e) {
@@ -3021,9 +3113,13 @@ function drawDialogueArea() {
 function drawSpeechBubble() {
     if (!pendingDialogue) return;
     const sp = pendingDialogue.speaker;
-    const bw = 175, bh = 86;
+    const bw = 175, lineH = 17;
+    ctx.font = BUBBLE_FONT;
+    // Sized from the full line, so the bubble doesn't grow while the text types out
+    const lines = wrapLines(pendingDialogue.text, bw - 20).length;
+    const bh = Math.max(86, lines * lineH + 18);
     const bx = Math.max(180, (sp ? sp.x : 470) - bw - 18);
-    const by = Math.max(20, (sp ? sp.y : 80));
+    const by = Math.max(20, Math.min(PANEL_BOTTOM - PANEL_HALF_H - bh, sp ? sp.y : 80));
 
     // White rounded speech bubble with tail pointing right toward the boss
     ctx.fillStyle = '#ffffff';
@@ -3042,9 +3138,9 @@ function drawSpeechBubble() {
     ctx.fill();
 
     ctx.fillStyle = '#000000';
-    ctx.font = `bold 13px ${FONT_FAMILY}`;
+    ctx.font = BUBBLE_FONT;
     const visible = pendingDialogue.text.slice(0, Math.floor(dialogueCharCount));
-    drawWrapped(visible, bx + 10, by + 20, bw - 20, 17);
+    drawWrapped(visible, bx + 10, by + 20, bw - 20, lineH);
 }
 
 function drawAttackBar() {
@@ -3162,6 +3258,7 @@ function render() {
     }
     drawStars();
     drawEffects();
+    drawPopups();
     if (muteNoticeFrames > 0) {
         ctx.fillStyle = '#ffff00';
         ctx.font = `14px ${FONT_FAMILY}`;
@@ -3329,8 +3426,9 @@ Promise.all([
     // A mod that ships with the page (auto-loaded encounter.ini) hides the README / EDITOR / LOAD MOD buttons.
     setupModLoaderUI(!autoLoaded);
     initBattle();
-    // Font lives in GAME/ASSETS/fonts and is declared with @font-face in index.html.
-    Promise.resolve(document.fonts.load(`bold 16px ${FONT_FAMILY}`)).catch(() => {})
+    // Fonts live in GAME/ASSETS/fonts and are declared with @font-face in index.html.
+    // A font that fails to load falls back instead of stopping the game.
+    Promise.allSettled([`bold 16px ${FONT_FAMILY}`, BUBBLE_FONT, DAMAGE_FONT].map(f => document.fonts.load(f)))
         .then(() => document.fonts.ready)
         .then(() => {
             lastTime = performance.now();
