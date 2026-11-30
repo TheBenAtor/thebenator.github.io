@@ -1384,6 +1384,19 @@ function stepAnimation(m) {
     m.sx += (target - m.sx) * 0.194;
 }
 
+// Party panel heights: active member = full (1), everyone else = half (0).
+const PANEL_FULL_H = 80, PANEL_HALF_H = 40, PANEL_BOTTOM = 360;
+const PANEL_SNAP = 0.35; // higher = snappier (0.2 smooth, 0.5 very abrupt)
+
+function updatePartyPanels() {
+    const choosing = currentState === STATES.ACTION_SELECT || currentState === STATES.SUB_MENU;
+    party.forEach((m, i) => {
+        const target = (choosing && i === currentPartyIndex) ? 1 : 0;
+        const t = m.panelT ?? 0;
+        m.panelT = Math.abs(target - t) < 0.01 ? target : t + (target - t) * PANEL_SNAP;
+    });
+}
+
 function updateAnimations() {
     party.forEach(m => { if (SPRITE_CONFIGS[m.id]) stepAnimation(m); });
     enemies.forEach(e => { if (!e.spared) stepEnemyAnimation(e); });
@@ -1561,6 +1574,7 @@ function initBattle() {
             downed: false,
             defending: false,
             sx: 0,
+            panelT: 0,
             anim: null,
             pending: null
         };
@@ -2765,6 +2779,7 @@ function update() {
     updateBackground();
     updateParticles();
     updateAnimations();
+    updatePartyPanels();
     updateEffects();
     if (muteNoticeFrames > 0) muteNoticeFrames--;
 
@@ -2870,48 +2885,61 @@ function drawSprites() {
 }
 
 function drawPartyUI() {
-    const startY = 280;
+    // Solid strip behind the half-height panels so nothing shows through under them
     ctx.fillStyle = '#000000';
-    ctx.fillRect(0, startY, V_WIDTH, 80);
+    ctx.fillRect(0, PANEL_BOTTOM - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
 
     party.forEach((member, i) => {
         const pX = 2 + i * 210;
+        const t = member.panelT ?? 0;
+        const h = PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * t;
+        const top = Math.round(PANEL_BOTTOM - h);
         const choosing = currentState === STATES.ACTION_SELECT || currentState === STATES.SUB_MENU;
         const isActive = choosing && i === currentPartyIndex;
 
-        if (isActive) {
-            ctx.strokeStyle = member.color;
-            ctx.lineWidth = 2;
-            ctx.strokeRect(pX, startY + 2, 204, 74);
-        }
+        // Panel body grows upward from the bottom edge
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(pX, top, 204, h);
+
+        // Colored top border (bright when raised, dim when lowered)
+        ctx.fillStyle = member.color;
+        ctx.globalAlpha = 0.35 + 0.65 * t;
+        ctx.fillRect(pX, top, 204, 2);
+        ctx.globalAlpha = 1;
 
         if (currentState === STATES.ENEMY_TURN && !member.downed &&
             enemies.some(e => !e.spared && e.target === member)) {
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 2;
-            ctx.strokeRect(pX, startY + 2, 204, 74);
+            ctx.strokeRect(pX, top + 1, 204, h - 2);
             ctx.fillStyle = '#ffffff';
             ctx.font = `bold 12px ${FONT_FAMILY}`;
-            ctx.fillText('TARGET', pX + 4, startY - 4);
+            ctx.fillText('TARGET', pX + 4, top - 4);
         }
 
+        // Header row (always visible, rides along with the panel top)
         ctx.fillStyle = member.downed ? '#ff0000' : member.color;
-        ctx.fillRect(pX + 8, startY + 8, 20, 20);
+        ctx.fillRect(pX + 8, top + 8, 20, 20);
 
         ctx.fillStyle = '#ffffff';
         ctx.font = `bold 14px ${FONT_FAMILY}`;
-        ctx.fillText(member.name, pX + 32, startY + 22);
-        ctx.fillText(member.downed ? 'DOWN' : `${member.hp}/${member.maxHp}`, pX + 130, startY + 20);
+        ctx.fillText(member.name, pX + 32, top + 22);
+        ctx.fillText(member.downed ? 'DOWN' : `${member.hp}/${member.maxHp}`, pX + 130, top + 20);
 
         ctx.fillStyle = '#800000';
-        ctx.fillRect(pX + 120, startY + 24, 70, 8);
+        ctx.fillRect(pX + 120, top + 24, 70, 8);
         ctx.fillStyle = member.color;
-        ctx.fillRect(pX + 120, startY + 24, (Math.max(0, member.hp) / member.maxHp) * 70, 8);
+        ctx.fillRect(pX + 120, top + 24, (Math.max(0, member.hp) / member.maxHp) * 70, 8);
 
-        if (isActive) {
-            const actions = ACTIONS_BY_MEMBER[member.id];
-            actions.forEach((act, a) => {
-                const btnX = pX + 8 + a * 38, btnY = startY + 36;
+        // Action buttons: only visible as the panel rises, clipped to the panel
+        if (t > 0.05 && isActive) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(pX, top, 204, h);
+            ctx.clip();
+            ctx.globalAlpha = Math.min(1, t * 1.5);
+            ACTIONS_BY_MEMBER[member.id].forEach((act, a) => {
+                const btnX = pX + 8 + a * 38, btnY = top + 36;
                 const isSelected = a === selectedAction;
                 ctx.fillStyle = isSelected ? '#331100' : '#000000';
                 ctx.fillRect(btnX, btnY, 32, 28);
@@ -2922,16 +2950,18 @@ function drawPartyUI() {
                 ctx.font = `bold 14px ${FONT_FAMILY}`;
                 ctx.fillText(ACTION_ICONS[act], btnX + 12, btnY + 18);
             });
-        } else {
+            ctx.restore();
+        } else if (!isActive) {
+            // Queued command / downed label tucked into the half-height header
             const cmd = queuedCommands.find(c => c.member === member);
             if (cmd) {
                 ctx.fillStyle = '#ff9900';
-                ctx.font = `bold 14px ${FONT_FAMILY}`;
-                ctx.fillText(cmd.action, pX + 32, startY + 52);
+                ctx.font = `bold 12px ${FONT_FAMILY}`;
+                ctx.fillText(cmd.action, pX + 32, top + 36);
             } else if (member.downed) {
                 ctx.fillStyle = '#888888';
-                ctx.font = `14px ${FONT_FAMILY}`;
-                ctx.fillText('Down...', pX + 32, startY + 52);
+                ctx.font = `12px ${FONT_FAMILY}`;
+                ctx.fillText('Down...', pX + 32, top + 36);
             }
         }
     });
