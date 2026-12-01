@@ -1003,6 +1003,38 @@ function drawNameImage(member, x, y) {
     return true;
 }
 
+// ============================================================================
+// BATTLE UI ACTION ICONS (GAME/ASSETS/battlespr.png)
+// ============================================================================
+const battleSprSheet = loadSheet(assets(['battlespr.png']));
+
+// [sx, sy, sw, sh] in battlespr.png
+const ACTION_SPRITES = {
+    FIGHT:  { normal: [304, 0,   31, 26], active: [270, 78,  31, 32] },
+    ACT:    { normal: [304, 27,  31, 26], active: [270, 111, 31, 32] },
+    ITEM:   { normal: [304, 54,  31, 26], active: [270, 144, 31, 32] },
+    SPARE:  { normal: [304, 81,  31, 26], active: [270, 177, 31, 32] },
+    DEFEND: { normal: [304, 108, 31, 26], active: [270, 210, 31, 32] },
+    MAGIC:  { normal: [304, 135, 31, 26], active: [270, 243, 31, 32] }
+};
+
+function drawActionButtonSprite(act, x, y, isSelected) {
+    const entry = ACTION_SPRITES[act];
+    const img = battleSprSheet.img;
+    if (!entry || !img.complete || !img.naturalWidth) return false;
+
+    const r = isSelected ? entry.active : entry.normal;
+    // Active sprites are 32px tall (6px taller at the top than the 26px normal ones)
+    const drawY = isSelected ? y : y + 6;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+        battleSprSheet.drawable,
+        r[0], r[1], r[2], r[3],
+        Math.round(x), Math.round(drawY), r[2], r[3]
+    );
+    return true;
+}
+
 const SPRITE_SCALE = 2;            // the sheets are native-res; the game draws them at 2x
 const PARTY_X = 135;               // x of the party's feet (clear of the TP meter and Susie's axe)
 const PARTY_FEET_Y = [98, 182, 266]; // 84px apart: idle sprites are ~76-86px tall, so nobody overlaps
@@ -3220,16 +3252,20 @@ function drawPartyUI() {
             ACTIONS_BY_MEMBER[member.id].forEach((act, a) => {
                 const btnX = pX + 8 + a * 38, btnY = top + 36;
                 const isSelected = a === selectedAction;
-                ctx.fillStyle = isSelected ? '#331100' : '#000000';
-                ctx.fillRect(btnX, btnY, 32, 28);
-                ctx.strokeStyle = isSelected ? '#ffff00' : '#d16000';
-                ctx.lineWidth = 2;
-                ctx.strokeRect(btnX, btnY, 32, 28);
-                ctx.fillStyle = '#ff9900';
-                ctx.font = `bold 14px ${FONT_FAMILY}`;
-                ctx.fillText(ACTION_ICONS[act], btnX + 12, btnY + 18);
+                if (!drawActionButtonSprite(act, btnX, btnY, isSelected)) {
+                    // Fallback placeholder if battlespr.png isn't loaded
+                    ctx.fillStyle = isSelected ? '#331100' : '#000000';
+                    ctx.fillRect(btnX, btnY, 32, 28);
+                    ctx.strokeStyle = isSelected ? '#ffff00' : '#d16000';
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(btnX, btnY, 32, 28);
+                    ctx.fillStyle = '#ff9900';
+                    ctx.font = `bold 14px ${FONT_FAMILY}`;
+                    ctx.fillText(ACTION_ICONS[act], btnX + 12, btnY + 18);
+                }
             });
             ctx.restore();
+
         } else if (!isActive) {
             // Queued command / downed label tucked into the half-height header
             const cmd = queuedCommands.find(c => c.member === member);
