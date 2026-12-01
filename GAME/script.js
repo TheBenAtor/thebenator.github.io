@@ -1035,38 +1035,43 @@ function drawActionButtonSprite(act, x, y, isSelected) {
 
 // Party panel head icons [sx, sy, sw, sh] from battlespr.png
 const PARTY_HEAD_SPRITES = {
-    kris:   { normal: [33,  306, 32, 24], down: [66,  306, 32, 24] }, // sprite95, sprite96
-    susie:  { normal: [99,  306, 31, 24], down: [131, 306, 31, 24] }, // sprite94, sprite97
-    ralsei: { normal: [163, 306, 31, 24], down: [195, 306, 31, 24] }  // sprite98, sprite99
+    kris:   { normal: [124, 333, 30, 25], down: [248, 333, 30, 25] }, // sprite49, sprite53
+    susie:  { normal: [99,  306, 31, 24], down: [195, 306, 31, 24] }, // sprite94, sprite99
+    ralsei: { normal: [214, 42,  34, 26], down: [214, 150, 34, 26] }  // sprite86, sprite90
 };
 
-// Queued action badges [sx, sy, sw, sh] (shown on half-height panels after confirming a turn)
+// Queued action mini-icons [sx, sy, sw, sh]
+// Supports per-member color variants (cyan = Kris, pink = Susie, green = Ralsei)
 const QUEUED_ACTION_SPRITES = {
-    FIGHT:  [304, 162, 31, 26], // sprite204
-    ACT:    [304, 189, 31, 26], // sprite205
-    ITEM:   [304, 216, 31, 26], // sprite206
-    SPARE:  [304, 243, 31, 26], // sprite207
-    DEFEND: [304, 270, 31, 26], // sprite208
-    MAGIC:  [304, 297, 31, 26]  // sprite210
+    kris: {
+        FIGHT:  [248, 280, 20, 22], // sprite46 (cyan sword)
+        ACT:    [336, 228, 17, 19], // sprite76 (cyan waves)
+        ITEM:   [249, 249, 16, 18], // sprite56 (cyan bag)
+        SPARE:  [336, 334, 15, 15], // sprite79 (cyan X)
+        DEFEND: [250, 16,  19, 20], // sprite47 (cyan shield)
+        MAGIC:  [249, 123, 20, 20]  // sprite48 (cyan flame)
+    },
+    susie: {
+        FIGHT:  [249, 204, 20, 22], // sprite59 (pink sword)
+        ACT:    [336, 168, 17, 19], // sprite55 (pink waves)
+        ITEM:   [249, 230, 16, 18], // sprite63 (pink bag)
+        SPARE:  [336, 286, 15, 15], // sprite58 (pink X)
+        DEFEND: [336, 105, 19, 20], // sprite60 (pink shield)
+        MAGIC:  [249, 96,  20, 20]  // sprite61 (pink flame)
+    },
+    ralsei: {
+        FIGHT:  [249, 177, 20, 22], // sprite66 (green sword)
+        ACT:    [336, 208, 17, 19], // sprite69 (green waves)
+        ITEM:   [336, 248, 16, 18], // sprite70 (green bag)
+        SPARE:  [336, 318, 15, 15], // sprite72 (green X)
+        DEFEND: [336, 126, 19, 20], // sprite67 (green shield)
+        MAGIC:  [249, 69,  20, 20]  // sprite68 (green flame)
+    }
 };
 
-function drawPartyHeadSprite(member, x, y) {
-    const entry = PARTY_HEAD_SPRITES[member.id];
-    const img = battleSprSheet.img;
-    if (!entry || !img.complete || !img.naturalWidth) return false;
-
-    const r = member.downed ? entry.down : entry.normal;
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(
-        battleSprSheet.drawable,
-        r[0], r[1], r[2], r[3],
-        Math.round(x), Math.round(y), r[2], r[3]
-    );
-    return true;
-}
-
-function drawQueuedBadgeSprite(action, x, y) {
-    const r = QUEUED_ACTION_SPRITES[action];
+function drawQueuedBadgeSprite(memberId, action, x, y) {
+    const memberSet = QUEUED_ACTION_SPRITES[memberId] || QUEUED_ACTION_SPRITES.kris;
+    const r = memberSet[action];
     const img = battleSprSheet.img;
     if (!r || !img.complete || !img.naturalWidth) return false;
 
@@ -3312,11 +3317,11 @@ function drawPartyUI() {
             });
             ctx.restore();
 
-        } else if (!isActive) {
+       } else if (!isActive) {
             // Queued command badge / downed label tucked into the half-height header
             const cmd = queuedCommands.find(c => c.member === member);
             if (cmd) {
-                if (!drawQueuedBadgeSprite(cmd.action, pX + 88, top + 6)) {
+                if (!drawQueuedBadgeSprite(member.id, cmd.action, pX + 94, top + 9)) {
                     ctx.fillStyle = '#ff9900';
                     ctx.font = `bold 12px ${FONT_FAMILY}`;
                     ctx.fillText(cmd.action, pX + 38, top + 36);
