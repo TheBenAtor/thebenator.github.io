@@ -1035,9 +1035,9 @@ function drawActionButtonSprite(act, x, y, isSelected) {
 
 // Party panel head icons [sx, sy, sw, sh] from battlespr.png
 const PARTY_HEAD_SPRITES = {
-    kris:   { normal: [124, 333, 30, 25], down: [248, 333, 30, 25] }, // sprite49, sprite53
-    susie:  { normal: [99,  306, 31, 24], down: [195, 306, 31, 24] }, // sprite94, sprite99
-    ralsei: { normal: [214, 42,  34, 26], down: [214, 150, 34, 26] }  // sprite86, sprite90
+    kris:   { normal: [124, 333, 30, 25], down: [248, 333, 30, 25] }, // Kris normal / down
+    susie:  { normal: [214, 42,  34, 26], down: [214, 150, 34, 26] }, // Susie normal / down
+    ralsei: { normal: [165, 305, 34, 26], down: [207, 305, 34, 26] }  // Ralsei Ch.2 normal / down
 };
 
 function drawPartyHeadSprite(member, x, y) {
@@ -3292,8 +3292,15 @@ function drawPartyUI() {
             ctx.fillText('TARGET', pX + 4, top - 4);
         }
         
-       // Header row (always visible, rides along with the panel top)
-        if (!drawPartyHeadSprite(member, pX + 4, top + 6)) {
+// Header row: if this member has a queued command while waiting, replace their head icon with the action icon
+        const queuedCmd = !isActive ? (member.pending || queuedCommands.find(c => c.member === member)) : null;
+        if (queuedCmd) {
+            if (!drawQueuedBadgeSprite(member.id, queuedCmd.action, pX + 10, top + 9)) {
+                ctx.fillStyle = '#ff9900';
+                ctx.font = `bold 12px ${FONT_FAMILY}`;
+                ctx.fillText(queuedCmd.action, pX + 8, top + 22);
+            }
+        } else if (!drawPartyHeadSprite(member, pX + 4, top + 6)) {
             ctx.fillStyle = member.downed ? '#ff0000' : member.color;
             ctx.fillRect(pX + 8, top + 8, 20, 20);
         }
@@ -3331,21 +3338,10 @@ function drawPartyUI() {
                 }
             });
             ctx.restore();
-
-       } else if (!isActive) {
-            // Queued command badge / downed label tucked into the half-height header
-            const cmd = queuedCommands.find(c => c.member === member);
-            if (cmd) {
-                if (!drawQueuedBadgeSprite(member.id, cmd.action, pX + 94, top + 9)) {
-                    ctx.fillStyle = '#ff9900';
-                    ctx.font = `bold 12px ${FONT_FAMILY}`;
-                    ctx.fillText(cmd.action, pX + 38, top + 36);
-                }
-            } else if (member.downed) {
-                ctx.fillStyle = '#888888';
-                ctx.font = `12px ${FONT_FAMILY}`;
-                ctx.fillText('Down...', pX + 38, top + 36);
-            }
+        } else if (!isActive && !queuedCmd && member.downed) {
+            ctx.fillStyle = '#888888';
+            ctx.font = `12px ${FONT_FAMILY}`;
+            ctx.fillText('Down...', pX + 38, top + 36);
         }
     });
 }
