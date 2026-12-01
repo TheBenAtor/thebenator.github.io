@@ -1999,7 +1999,8 @@ function runCommand(cmd) {
             const actDef = loadedModConfig && loadedModConfig.acts[cmd.actType.toLowerCase()];
             if (actDef) {
                 if (actDef.mercy) addMercy(t, actDef.mercy);
-                if (actDef.tired && t.canTire !== false) t.tired = true;
+                if (actDef.tired && t.canTire !== false) setTired(t);
+                if (actDef.popup) popupMessageOnEnemy(t, actDef.popup);
                 if (actDef.text) flavorText = actDef.text;
             } else if (cmd.actType.toLowerCase() !== 'check') {
                 addMercy(t, 50);
@@ -2015,7 +2016,7 @@ function runCommand(cmd) {
         case 'SPARE':
             if (t.spared) return false;
             if (t.mercy >= 100) {
-                t.spared = true;
+                spareEnemy(t);
                 playSfx('spare');
             } else {
                 addMercy(t, 10);
@@ -2046,7 +2047,7 @@ function runSpell(cmd) {
         }
         case 'pacify':
             playSfx(t.tired ? 'spare' : 'menu_denied');
-            if (t.tired) t.spared = true;
+            if (t.tired) spareEnemy(t);
             break;
         case 'heal':
             // Scales with Ralsei's magic stat (default magic=20 heals 40 HP)
@@ -2065,13 +2066,29 @@ function addMercy(enemy, amount) {
     const before = enemy.mercy;
     enemy.mercy = Math.min(100, enemy.mercy + amount);
     const added = Math.round((enemy.mercy - before) * 100) / 100;
-    if (added > 0) popupOnEnemy(enemy, `+${added}%`, POPUP_COLORS.mercy);
+    if (before < 100 && enemy.mercy >= 100) popupMessageOnEnemy(enemy, 'mercy100');
+    else if (added > 0) popupOnEnemy(enemy, `+${added}%`, POPUP_COLORS.mercy, { digits: 'yellow' });
 }
 
 function healMember(member, amount) {
+    const before = member.hp;
     member.hp = Math.min(member.maxHp, member.hp + amount);
     if (member.downed && member.hp > 0) member.downed = false;
-    popupOnMember(member, amount, POPUP_COLORS.heal);
+    if (member.hp >= member.maxHp && before < member.maxHp) popupMessageOnMember(member, 'max');
+    else popupOnMember(member, amount, POPUP_COLORS.heal, { digits: true });
+}
+
+// Enemy state changes that also flash a battle message
+function setTired(enemy) {
+    if (enemy.tired) return;
+    enemy.tired = true;
+    popupMessageOnEnemy(enemy, 'tired');
+}
+
+function spareEnemy(enemy) {
+    if (enemy.spared) return;
+    enemy.spared = true;
+    if (enemy.recruit === true) popupMessageOnEnemy(enemy, 'recruit');
 }
 
 function addTP(amount) {
@@ -2155,7 +2172,7 @@ function resolveTrack(t, dist) {
         if (target.def < 0) {
             applyDamage(t.member, target, 0.2);
         } else {
-            popupOnEnemy(target, 'miss', POPUP_COLORS.miss);
+            popupMessageOnEnemy(target, 'miss');
         }
     }
     checkAttackBarDone();
@@ -2196,12 +2213,13 @@ function applyDamage(attacker, enemy, multiplier, hitSound = 'enemy_hit') {
     const finalDamage = Math.max(1, Math.floor(attacker.power * multiplier - enemy.def));
     enemy.hp = Math.max(0, enemy.hp - finalDamage);
     playSfx(hitSound);
-    popupOnEnemy(enemy, finalDamage, lightenColor(attacker.color));
+    popupOnEnemy(enemy, finalDamage, lightenColor(attacker.color), { digits: true });
 
     if (enemy.hp <= 0) {
+        if (!enemy.spared && enemy.recruit === true) popupMessageOnEnemy(enemy, 'lost');
         enemy.spared = true;
     } else if (enemy.canTire !== false && enemy.hp < enemy.maxHp * 0.5) {
-        enemy.tired = true;
+        setTired(enemy);
     }
 }
 
@@ -2338,7 +2356,8 @@ async function prepareEnemyTurnImpl() {
         redShowing: false,
         sound: meta.sound || '',
         bossAnim: meta.boss_anim || '',
-        dialogue: meta.dialogue || ''
+        dialogue: meta.dialogue || '',
+        swoon: meta.swoon === true
     } : null;
 
     // Set target arena size (smoothly resizes during dialogue, or snaps immediately if no dialogue)
@@ -2580,14 +2599,16 @@ function damageParty(preferred, baseDamage = 18) {
     if (SPRITE_CONFIGS[victim.id] && !victim.defending) playOneShot(victim, 'hurt');
 
     if (victim.hp <= 0) {
+        // Dropping a full max-HP below zero (or an attack marked swoon = true) is a SWOON, not a plain DOWN
+        const swooned = victim.hp <= -victim.maxHp || Boolean(activeAttack && activeAttack.swoon);
         victim.hp = -Math.ceil(victim.maxHp * 0.5);
         victim.downed = true;
         victim.defending = false;
         playSfx('down');
-        popupOnMember(victim, 'downed', POPUP_COLORS.damage);
+        popupMessageOnMember(victim, swooned ? 'swoon' : 'down');
     } else {
         playSfx('hurt');
-        popupOnMember(victim, dmg, POPUP_COLORS.damage);
+        popupOnMember(victim, dmg, POPUP_COLORS.damage, { digits: true });
     }
     if (consciousParty().length === 0) {
         stopMusic();
@@ -2614,7 +2635,7 @@ function beginPartyTurn() {
         if (!m.downed) return;
         const regen = Math.ceil(m.maxHp * 0.13);
         m.hp += regen;
-        popupOnMember(m, regen, POPUP_COLORS.heal);
+        popupOnMember(m, regen, POPUP_COLORS.heal, { digits: true });
         if (m.hp > 0) {
             m.hp = Math.ceil(m.maxHp * 0.17);
             m.downed = false;
@@ -2833,22 +2854,160 @@ function lightenColor(color, amount = POPUP_LIGHTEN) {
     return '#' + rgb.map(v => Math.round(v + (255 - v) * amount).toString(16).padStart(2, '0')).join('');
 }
 
-// owner groups popups so that new ones stack below the ones still showing
-function spawnPopup(owner, x, y, text, color) {
+// ----------------------------------------------------------------------------
+// BATTLE MESSAGE SPRITES (GAME/ASSETS/battlemessages.png)
+// Used in preference to the font. If the sheet is missing (or can't be read, e.g. on file://)
+// every popup falls back to the Determination-font text it had before.
+// ----------------------------------------------------------------------------
+const msgSheet = loadSheet(assets(['battlemessages.png']), [138, 90, 157]);
+
+// [sx, sy, sw, sh] in the sheet's native pixels
+const MSG_RECTS = {
+    miss:     [8,   8,   83,  20],
+    down:     [93,  8,   83,  20],
+    max:      [178, 8,   83,  20],
+    up:       [263, 8,   83,  20],
+    mercy100: [8,   30,  83,  20],   // "+100%"
+    recruit:  [93,  30,  83,  20],
+    lost:     [178, 30,  83,  20],
+    frozen:   [263, 30,  83,  20],
+    swoon:    [8,   52,  83,  20],
+    tired:    [93,  52,  83,  20],
+    awake:    [178, 52,  83,  20],
+    doki:     [263, 52,  83,  20],
+    purified: [8,   74,  90,  20],
+    oldman:   [8,   96,  140, 41],   // "RECRUITED BY OLDMAN"
+    // Japanese variants (select with  messageLang = jp  under [BATTLE])
+    friend:   [8,   221, 83,  20],
+    jiisan:   [8,   243, 140, 41],
+    fell:     [8,   305, 84,  20],
+    doki_jp:  [8,   347, 84,  20]
+};
+const MSG_JP = { recruit: 'friend', oldman: 'jiisan', swoon: 'fell', doki: 'doki_jp' };
+const MSG_ALIASES = { '100': 'mercy100', 'mercy': 'mercy100', 'recruited': 'recruit', 'recruitedbyoldman': 'oldman',
+                      'down': 'down', 'downed': 'down', 'ko': 'down', 'fell': 'swoon' };
+
+// Text used when the sprite sheet isn't available
+const MSG_FALLBACK = {
+    miss: ['miss', '#ffffff'],        down: ['down', '#ff3030'],     max: ['max', '#00ff00'],
+    up: ['up', '#00ff00'],            mercy100: ['+100%', '#ffff00'], recruit: ['recruit', '#ffff00'],
+    lost: ['lost', '#ff3030'],        frozen: ['frozen', '#40c8ff'], swoon: ['swoon', '#ff3030'],
+    tired: ['tired', '#8888ff'],      awake: ['awake', '#ffffff'],   doki: ['doki', '#ff69b4'],
+    purified: ['purified', '#ffffff'], oldman: ['recruited by oldman', '#00ff21']
+};
+
+// Number font: 20x20 cells, 22px apart, starting at x = 8
+const NUM_X0 = 8, NUM_PITCH = 22, NUM_SIZE = 20, NUM_ADVANCE = 17;
+const NUM_ROWS = { white: 401, yellow: 425, pink: 447 };
+const NUM_CHARS = { white: '0123456789+-%', yellow: '0123456789+-%/F$', pink: '0123456789+-%/P$' };
+
+// Normalizes "+100%", "Recruited By Oldman", "FROZEN"... to a key of MSG_RECTS (or null)
+function resolveMsgKey(name) {
+    let k = String(name || '').toLowerCase();
+    if (k === '+100%') return 'mercy100';
+    k = k.replace(/[^a-z0-9]/g, '');
+    k = MSG_ALIASES[k] || k;
+    if (loadedModConfig && String(loadedModConfig.messageLang || '').toLowerCase() === 'jp' && MSG_JP[k]) k = MSG_JP[k];
+    return MSG_RECTS[k] ? k : null;
+}
+
+// True only once the purple background has been keyed out (a canvas, not the raw <img>)
+function battleMessagesReady() {
+    const img = msgSheet.img;
+    return img.complete && img.naturalWidth > 0 && msgSheet.drawable !== img;
+}
+
+// The white digit row, multiplied by a color (heal = green, damage = the character's color)
+const tintedDigitCache = new Map();
+function tintedDigits(color) {
+    let c = tintedDigitCache.get(color);
+    if (c) return c;
+    const src = msgSheet.drawable;
+    c = document.createElement('canvas');
+    c.width = NUM_PITCH * 16;
+    c.height = NUM_SIZE;
+    const g = c.getContext('2d');
+    const strip = () => g.drawImage(src, NUM_X0, NUM_ROWS.white, c.width, NUM_SIZE, 0, 0, c.width, NUM_SIZE);
+    strip();
+    g.globalCompositeOperation = 'multiply';
+    g.fillStyle = color;
+    g.fillRect(0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'destination-in'; // restore the original transparency
+    strip();
+    tintedDigitCache.set(color, c);
+    return c;
+}
+
+// Returns { w, h, draw(x, y) } for a popup's sprite version, or null to use font text
+function popupGraphic(p) {
+    if (!battleMessagesReady()) return null;
+    const sheet = msgSheet.drawable;
+    ctx.imageSmoothingEnabled = false;
+
+    if (p.msg) {
+        const r = MSG_RECTS[resolveMsgKey(p.msg)];
+        if (!r) return null;
+        return { w: r[2], h: r[3], draw: (x, y) => ctx.drawImage(sheet, r[0], r[1], r[2], r[3], Math.round(x), Math.round(y), r[2], r[3]) };
+    }
+
+    if (p.digits) {
+        const rowName = p.digits === 'yellow' || p.digits === 'pink' ? p.digits : 'white';
+        const chars = NUM_CHARS[rowName];
+        const text = String(p.text);
+        if (!text.length || [...text].some(ch => !chars.includes(ch))) return null; // e.g. "12.5%" -> font
+        const tint = rowName === 'white' && p.color.toLowerCase() !== '#ffffff';
+        const w = (text.length - 1) * NUM_ADVANCE + NUM_SIZE;
+        return {
+            w, h: NUM_SIZE,
+            draw: (x, y) => {
+                [...text].forEach((ch, i) => {
+                    const idx = chars.indexOf(ch);
+                    const dx = Math.round(x) + i * NUM_ADVANCE, dy = Math.round(y);
+                    if (tint) ctx.drawImage(tintedDigits(p.color), idx * NUM_PITCH, 0, NUM_SIZE, NUM_SIZE, dx, dy, NUM_SIZE, NUM_SIZE);
+                    else ctx.drawImage(sheet, NUM_X0 + idx * NUM_PITCH, NUM_ROWS[rowName], NUM_SIZE, NUM_SIZE, dx, dy, NUM_SIZE, NUM_SIZE);
+                });
+            }
+        };
+    }
+    return null;
+}
+
+// owner groups popups so that new ones stack below the ones still showing.
+// opts: { msg: 'tired' }  -> battle message sprite    { digits: true | 'yellow' | 'pink' } -> number sprites
+function spawnPopup(owner, x, y, text, color, opts = {}) {
     const taken = new Set(popups.filter(p => p.owner === owner).map(p => p.slot));
     let slot = 0;
     while (taken.has(slot)) slot++;
-    popups.push({ owner, slot, x, y: y + slot * POPUP_SPACING, text: String(text), color, age: 0 });
+    popups.push({
+        owner, slot, x, y: y + slot * POPUP_SPACING, text: String(text), color, age: 0,
+        msg: opts.msg || null, digits: opts.digits || null
+    });
 }
 
-function popupOnEnemy(enemy, text, color) {
+function popupOnEnemy(enemy, text, color, opts) {
     const c = enemyCenter(enemy);
-    spawnPopup(enemy, c.x, c.y, text, color);
+    spawnPopup(enemy, c.x, c.y, text, color, opts);
 }
 
-function popupOnMember(member, text, color) {
+function popupOnMember(member, text, color, opts) {
     const feetY = PARTY_FEET_Y[party.indexOf(member)];
-    spawnPopup(member, PARTY_X + 70, feetY - 24, text, color);
+    spawnPopup(member, PARTY_X + 70, feetY - 24, text, color, opts);
+}
+
+// Flash a named battle message (miss, down, max, up, tired, frozen, recruit, lost, ...).
+// Unknown names are ignored; without the sprite sheet the plain text version is shown.
+function popupMessageOnEnemy(enemy, name) {
+    const key = resolveMsgKey(name);
+    if (!key || !enemy) return;
+    const [text, color] = MSG_FALLBACK[key] || [key, '#ffffff'];
+    popupOnEnemy(enemy, text, color, { msg: key });
+}
+
+function popupMessageOnMember(member, name) {
+    const key = resolveMsgKey(name);
+    if (!key || !member) return;
+    const [text, color] = MSG_FALLBACK[key] || [key, '#ffffff'];
+    popupOnMember(member, text, color, { msg: key });
 }
 
 function updatePopups() {
@@ -2864,7 +3023,8 @@ function drawPopups() {
         const intro = Math.min(1, p.age / 10);             // squashes in from wide and flat
         const bounce = p.age < 24 ? Math.abs(Math.sin(p.age / 24 * Math.PI * 2)) * (24 - p.age) * 0.5 : 0;
         const out = Math.max(0, (p.age - (POPUP_LIFE - POPUP_FADE)) / POPUP_FADE);
-        const half = ctx.measureText(p.text).width / 2 + 4;
+        const gfx = popupGraphic(p);
+        const half = (gfx ? gfx.w : ctx.measureText(p.text).width) / 2 + 4;
         const x = Math.max(half, Math.min(V_WIDTH - half, p.x));
         const y = Math.max(26, p.y - bounce - out * 18);
 
@@ -2872,10 +3032,15 @@ function drawPopups() {
         ctx.translate(Math.round(x), Math.round(y));
         ctx.scale(2 - intro, 0.4 + 0.6 * intro);
         ctx.globalAlpha = 1 - out;
-        ctx.fillStyle = '#000000'; // drop shadow keeps light numbers readable on any background
-        ctx.fillText(p.text, 2, 2);
-        ctx.fillStyle = p.color;
-        ctx.fillText(p.text, 0, 0);
+        if (gfx) {
+            // the sprites carry their own black outline, so no drop shadow
+            gfx.draw(-gfx.w / 2, -Math.round(gfx.h * 0.8));
+        } else {
+            ctx.fillStyle = '#000000'; // drop shadow keeps light numbers readable on any background
+            ctx.fillText(p.text, 2, 2);
+            ctx.fillStyle = p.color;
+            ctx.fillText(p.text, 0, 0);
+        }
         ctx.restore();
     });
     ctx.restore();
