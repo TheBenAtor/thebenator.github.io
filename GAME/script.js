@@ -1040,6 +1040,21 @@ const PARTY_HEAD_SPRITES = {
     ralsei: { normal: [214, 42,  34, 26], down: [214, 150, 34, 26] }  // sprite86, sprite90
 };
 
+function drawPartyHeadSprite(member, x, y) {
+    const entry = PARTY_HEAD_SPRITES[member.id];
+    const img = battleSprSheet.img;
+    if (!entry || !img.complete || !img.naturalWidth) return false;
+
+    const r = member.downed ? entry.down : entry.normal;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+        battleSprSheet.drawable,
+        r[0], r[1], r[2], r[3],
+        Math.round(x), Math.round(y), r[2], r[3]
+    );
+    return true;
+}
+
 // Queued action mini-icons [sx, sy, sw, sh]
 // Supports per-member color variants (cyan = Kris, pink = Susie, green = Ralsei)
 const QUEUED_ACTION_SPRITES = {
