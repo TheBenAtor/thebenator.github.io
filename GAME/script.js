@@ -1024,13 +1024,11 @@ function drawActionButtonSprite(act, x, y, isSelected) {
     if (!entry || !img.complete || !img.naturalWidth) return false;
 
     const r = isSelected ? entry.active : entry.normal;
-    // Active sprites are 32px tall (6px taller at the top than the 26px normal ones)
-    const drawY = isSelected ? y : y + 6;
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
         battleSprSheet.drawable,
         r[0], r[1], r[2], r[3],
-        Math.round(x), Math.round(drawY), r[2], r[3]
+        Math.round(x), Math.round(y), r[2], r[3]
     );
     return true;
 }
