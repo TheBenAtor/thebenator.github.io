@@ -1033,6 +1033,52 @@ function drawActionButtonSprite(act, x, y, isSelected) {
     return true;
 }
 
+// Party panel head icons [sx, sy, sw, sh] from battlespr.png
+const PARTY_HEAD_SPRITES = {
+    kris:   { normal: [33,  306, 32, 24], down: [66,  306, 32, 24] }, // sprite95, sprite96
+    susie:  { normal: [99,  306, 31, 24], down: [131, 306, 31, 24] }, // sprite94, sprite97
+    ralsei: { normal: [163, 306, 31, 24], down: [195, 306, 31, 24] }  // sprite98, sprite99
+};
+
+// Queued action badges [sx, sy, sw, sh] (shown on half-height panels after confirming a turn)
+const QUEUED_ACTION_SPRITES = {
+    FIGHT:  [304, 162, 31, 26], // sprite204
+    ACT:    [304, 189, 31, 26], // sprite205
+    ITEM:   [304, 216, 31, 26], // sprite206
+    SPARE:  [304, 243, 31, 26], // sprite207
+    DEFEND: [304, 270, 31, 26], // sprite208
+    MAGIC:  [304, 297, 31, 26]  // sprite210
+};
+
+function drawPartyHeadSprite(member, x, y) {
+    const entry = PARTY_HEAD_SPRITES[member.id];
+    const img = battleSprSheet.img;
+    if (!entry || !img.complete || !img.naturalWidth) return false;
+
+    const r = member.downed ? entry.down : entry.normal;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+        battleSprSheet.drawable,
+        r[0], r[1], r[2], r[3],
+        Math.round(x), Math.round(y), r[2], r[3]
+    );
+    return true;
+}
+
+function drawQueuedBadgeSprite(action, x, y) {
+    const r = QUEUED_ACTION_SPRITES[action];
+    const img = battleSprSheet.img;
+    if (!r || !img.complete || !img.naturalWidth) return false;
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+        battleSprSheet.drawable,
+        r[0], r[1], r[2], r[3],
+        Math.round(x), Math.round(y), r[2], r[3]
+    );
+    return true;
+}
+
 const SPRITE_SCALE = 2;            // the sheets are native-res; the game draws them at 2x
 const PARTY_X = 135;               // x of the party's feet (clear of the TP meter and Susie's axe)
 const PARTY_FEET_Y = [98, 182, 266]; // 84px apart: idle sprites are ~76-86px tall, so nobody overlaps
@@ -3225,14 +3271,16 @@ function drawPartyUI() {
             ctx.font = `bold 12px ${FONT_FAMILY}`;
             ctx.fillText('TARGET', pX + 4, top - 4);
         }
-
-        // Header row (always visible, rides along with the panel top)
-        ctx.fillStyle = member.downed ? '#ff0000' : member.color;
-        ctx.fillRect(pX + 8, top + 8, 20, 20);
+        
+       // Header row (always visible, rides along with the panel top)
+        if (!drawPartyHeadSprite(member, pX + 4, top + 6)) {
+            ctx.fillStyle = member.downed ? '#ff0000' : member.color;
+            ctx.fillRect(pX + 8, top + 8, 20, 20);
+        }
 
         ctx.fillStyle = '#ffffff';
         ctx.font = `bold 14px ${FONT_FAMILY}`;
-        if (!drawNameImage(member, pX + 32, top + 10)) ctx.fillText(member.name, pX + 32, top + 22);
+        if (!drawNameImage(member, pX + 38, top + 10)) ctx.fillText(member.name, pX + 38, top + 22);
         ctx.fillText(member.downed ? 'DOWN' : `${member.hp}/${member.maxHp}`, pX + 130, top + 20);
 
         ctx.fillStyle = '#800000';
@@ -3265,16 +3313,18 @@ function drawPartyUI() {
             ctx.restore();
 
         } else if (!isActive) {
-            // Queued command / downed label tucked into the half-height header
+            // Queued command badge / downed label tucked into the half-height header
             const cmd = queuedCommands.find(c => c.member === member);
             if (cmd) {
-                ctx.fillStyle = '#ff9900';
-                ctx.font = `bold 12px ${FONT_FAMILY}`;
-                ctx.fillText(cmd.action, pX + 32, top + 36);
+                if (!drawQueuedBadgeSprite(cmd.action, pX + 88, top + 6)) {
+                    ctx.fillStyle = '#ff9900';
+                    ctx.font = `bold 12px ${FONT_FAMILY}`;
+                    ctx.fillText(cmd.action, pX + 38, top + 36);
+                }
             } else if (member.downed) {
                 ctx.fillStyle = '#888888';
                 ctx.font = `12px ${FONT_FAMILY}`;
-                ctx.fillText('Down...', pX + 32, top + 36);
+                ctx.fillText('Down...', pX + 38, top + 36);
             }
         }
     });
