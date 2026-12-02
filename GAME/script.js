@@ -1101,6 +1101,82 @@ function drawQueuedBadgeSprite(memberId, action, x, y) {
     return true;
 }
 
+// ============================================================================
+// ACTIVE PARTY PANEL BACKGROUND GIFS (GAME/ASSETS/*-active.gif)
+// ============================================================================
+const activePanelGifs = {
+    kris:   { file: 'kris-active.gif',  asset: null, frameIdx: 0, timerMs: 0 },
+    susie:  { file: 'susie-active.gif', asset: null, frameIdx: 0, timerMs: 0 },
+    ralsei: { file: 'rals-active.gif',  asset: null, frameIdx: 0, timerMs: 0 }
+};
+
+// Decode all three GIFs using the engine's built-in GIF decoder
+Object.values(activePanelGifs).forEach(async (entry) => {
+    try {
+        const res = await fetch(ASSET_BASE + entry.file);
+        if (res.ok) {
+            entry.asset = decodeGifBuffer(await res.arrayBuffer());
+        }
+    } catch (_) {
+        // Fallback if opened via file:// where fetch() is blocked
+        const img = await loadImageUrl(ASSET_BASE + entry.file).catch(() => null);
+        if (img) {
+            entry.asset = { frames: [{ canvas: img, delayMs: 80 }], w: img.naturalWidth, h: img.naturalHeight };
+        }
+    }
+});
+
+function updateActivePanelGifs() {
+    Object.values(activePanelGifs).forEach(entry => {
+        if (!entry.asset || entry.asset.frames.length <= 1) return;
+        const frames = entry.asset.frames;
+        const cur = frames[entry.frameIdx % frames.length];
+        entry.timerMs += STEP_MS;
+        while (entry.timerMs >= cur.delayMs) {
+            entry.timerMs -= cur.delayMs;
+            entry.frameIdx = (entry.frameIdx + 1) % frames.length;
+        }
+    });
+}
+
+function update() {
+    updateBackground();
+    updateParticles();
+    updateAnimations();
+    updatePartyPanels();
+    updateActivePanelGifs(); // <-- Add this line
+    updateEffects();
+    updatePopups();
+
+        // Action buttons: only visible as the panel rises, clipped to the panel
+        if (t > 0.05 && isActive) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(pX, top, 204, h);
+            ctx.clip();
+            ctx.globalAlpha = Math.min(1, t * 1.5);
+
+            // Draw the active character's animated GIF behind the action buttons
+            const bgGif = activePanelGifs[member.id];
+            if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
+                const frames = bgGif.asset.frames;
+                const fc = frames[bgGif.frameIdx % frames.length].canvas;
+                ctx.imageSmoothingEnabled = false;
+                // Positioned in the lower half of the raised panel (y: top + 34, height: 44px)
+                ctx.drawImage(fc, pX, top + 34, 204, 44);
+            }
+
+            ACTIONS_BY_MEMBER[member.id].forEach((act, a) => {
+                const btnX = pX + 8 + a * 38, btnY = top + 36;
+                const isSelected = a === selectedAction;
+                const isDisabled = act === 'ITEM' && !items.some(i => i.count > 0);
+                if (!drawActionButtonSprite(act, btnX, btnY, isSelected, isDisabled)) {
+                    // ... fallback code ...
+                }
+            });
+            ctx.restore();
+        }}
+
 const SPRITE_SCALE = 2;            // the sheets are native-res; the game draws them at 2x
 const PARTY_X = 135;               // x of the party's feet (clear of the TP meter and Susie's axe)
 const PARTY_FEET_Y = [98, 182, 266]; // 84px apart: idle sprites are ~76-86px tall, so nobody overlaps
