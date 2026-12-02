@@ -5,7 +5,7 @@
   "description": "A turn-based battle engine and fight editor. Build and play custom fights from a single encounter.ini.",
   "start_url": "./",
   "scope": "./",
-  "display": "standalone",
+  "display": "fullscreen",
   "orientation": "any",
   "background_color": "#000000",
   "theme_color": "#000000",
