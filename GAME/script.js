@@ -3357,7 +3357,7 @@ function drawPartyUI() {
         ctx.fillStyle = member.color;
         ctx.fillRect(pX + 120, top + 24, (Math.max(0, member.hp) / member.maxHp) * 70, 8);
 
-        // Action buttons: only visible as the panel rises, clipped to the panel
+            // Action buttons: only visible as the panel rises, clipped to the panel
         if (t > 0.05 && isActive) {
             ctx.save();
             ctx.beginPath();
@@ -3379,7 +3379,6 @@ function drawPartyUI() {
                 const isSelected = a === selectedAction;
                 const isDisabled = act === 'ITEM' && !items.some(i => i.count > 0);
                 if (!drawActionButtonSprite(act, btnX, btnY, isSelected, isDisabled)) {
-                    // Fallback placeholder if battlespr.png isn't loaded
                     ctx.fillStyle = isSelected ? '#331100' : '#000000';
                     ctx.fillRect(btnX, btnY, 32, 28);
                     ctx.strokeStyle = isSelected ? '#ffff00' : '#d16000';
@@ -3396,6 +3395,7 @@ function drawPartyUI() {
             ctx.font = `12px ${FONT_FAMILY}`;
             ctx.fillText('Down...', pX + 38, top + 36);
         }
+
     });
 }
 
