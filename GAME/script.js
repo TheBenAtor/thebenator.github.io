@@ -1139,41 +1139,6 @@ function updateActivePanelGifs() {
     });
 }
 
-       // Action buttons: only visible as the panel rises, clipped to the panel
-        if (t > 0.05 && isActive) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(pX, top, 204, h);
-            ctx.clip();
-            ctx.globalAlpha = Math.min(1, t * 1.5);
-
-            // Draw the active character's animated GIF behind the action buttons
-            const bgGif = activePanelGifs[member.id];
-            if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
-                const frames = bgGif.asset.frames;
-                const fc = frames[bgGif.frameIdx % frames.length].canvas;
-                ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(fc, pX, top + 34, 204, 44);
-            }
-
-            ACTIONS_BY_MEMBER[member.id].forEach((act, a) => {
-                const btnX = pX + 8 + a * 38, btnY = top + 36;
-                const isSelected = a === selectedAction;
-                const isDisabled = act === 'ITEM' && !items.some(i => i.count > 0);
-                if (!drawActionButtonSprite(act, btnX, btnY, isSelected, isDisabled)) {
-                    // Fallback placeholder if battlespr.png isn't loaded
-                    ctx.fillStyle = isSelected ? '#331100' : '#000000';
-                    ctx.fillRect(btnX, btnY, 32, 28);
-                    ctx.strokeStyle = isSelected ? '#ffff00' : '#d16000';
-                    ctx.lineWidth = 2;
-                    ctx.strokeRect(btnX, btnY, 32, 28);
-                    ctx.fillStyle = '#ff9900';
-                    ctx.font = `bold 14px ${FONT_FAMILY}`;
-                    ctx.fillText(ACTION_ICONS[act], btnX + 12, btnY + 18);
-                }
-            });
-            ctx.restore();
-
 const SPRITE_SCALE = 2;            // the sheets are native-res; the game draws them at 2x
 const PARTY_X = 135;               // x of the party's feet (clear of the TP meter and Susie's axe)
 const PARTY_FEET_Y = [98, 182, 266]; // 84px apart: idle sprites are ~76-86px tall, so nobody overlaps
@@ -3392,7 +3357,15 @@ function drawPartyUI() {
         ctx.fillStyle = member.color;
         ctx.fillRect(pX + 120, top + 24, (Math.max(0, member.hp) / member.maxHp) * 70, 8);
 
-        // Draw the active character's animated GIF behind the action buttons
+        // Action buttons: only visible as the panel rises, clipped to the panel
+        if (t > 0.05 && isActive) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(pX, top, 204, h);
+            ctx.clip();
+            ctx.globalAlpha = Math.min(1, t * 1.5);
+
+            // Draw the active character's animated GIF behind the action buttons
             const bgGif = activePanelGifs[member.id];
             if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
                 const frames = bgGif.asset.frames;
@@ -3401,17 +3374,11 @@ function drawPartyUI() {
                 ctx.drawImage(fc, pX, top + 34, 204, 44);
             }
 
-        // Action buttons: only visible as the panel rises, clipped to the panel
-        if (t > 0.05 && isActive) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(pX, top, 204, h);
-            ctx.clip();
-            ctx.globalAlpha = Math.min(1, t * 1.5);
             ACTIONS_BY_MEMBER[member.id].forEach((act, a) => {
                 const btnX = pX + 8 + a * 38, btnY = top + 36;
                 const isSelected = a === selectedAction;
-                if (!drawActionButtonSprite(act, btnX, btnY, isSelected)) {
+                const isDisabled = act === 'ITEM' && !items.some(i => i.count > 0);
+                if (!drawActionButtonSprite(act, btnX, btnY, isSelected, isDisabled)) {
                     // Fallback placeholder if battlespr.png isn't loaded
                     ctx.fillStyle = isSelected ? '#331100' : '#000000';
                     ctx.fillRect(btnX, btnY, 32, 28);
