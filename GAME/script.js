@@ -1139,7 +1139,7 @@ function updateActivePanelGifs() {
     });
 }
 
-        // Action buttons: only visible as the panel rises, clipped to the panel
+       // Action buttons: only visible as the panel rises, clipped to the panel
         if (t > 0.05 && isActive) {
             ctx.save();
             ctx.beginPath();
@@ -1173,7 +1173,6 @@ function updateActivePanelGifs() {
                 }
             });
             ctx.restore();
-        }
 
 const SPRITE_SCALE = 2;            // the sheets are native-res; the game draws them at 2x
 const PARTY_X = 135;               // x of the party's feet (clear of the TP meter and Susie's axe)
