@@ -1860,8 +1860,19 @@ const currentActions = () => ACTIONS_BY_MEMBER[party[currentPartyIndex].id];
 // --- Canvas letterboxing ---
 let scale = 1, offsetX = 0, offsetY = 0;
 function resizeCanvas() {
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = window.innerWidth;
+    const cssH = window.innerHeight;
+
+    // 1. Set the internal drawing buffer to native physical pixels
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+
+    // 2. Keep the CSS layout size matched to the viewport
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = `${cssH}px`;
+
+    // 3. Recompute virtual-to-physical scale and centering offsets
     scale = Math.min(canvas.width / V_WIDTH, canvas.height / V_HEIGHT);
     offsetX = (canvas.width - V_WIDTH * scale) / 2;
     offsetY = (canvas.height - V_HEIGHT * scale) / 2;
