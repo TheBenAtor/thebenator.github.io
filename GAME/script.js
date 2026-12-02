@@ -1137,16 +1137,6 @@ function updateActivePanelGifs() {
             entry.frameIdx = (entry.frameIdx + 1) % frames.length;
         }
     });
-}
-
-function update() {
-    updateBackground();
-    updateParticles();
-    updateAnimations();
-    updatePartyPanels();
-    updateActivePanelGifs(); // <-- Add this line
-    updateEffects();
-    updatePopups();
 
         // Action buttons: only visible as the panel rises, clipped to the panel
         if (t > 0.05 && isActive) {
@@ -1162,7 +1152,6 @@ function update() {
                 const frames = bgGif.asset.frames;
                 const fc = frames[bgGif.frameIdx % frames.length].canvas;
                 ctx.imageSmoothingEnabled = false;
-                // Positioned in the lower half of the raised panel (y: top + 34, height: 44px)
                 ctx.drawImage(fc, pX, top + 34, 204, 44);
             }
 
@@ -1171,11 +1160,19 @@ function update() {
                 const isSelected = a === selectedAction;
                 const isDisabled = act === 'ITEM' && !items.some(i => i.count > 0);
                 if (!drawActionButtonSprite(act, btnX, btnY, isSelected, isDisabled)) {
-                    // ... fallback code ...
+                    // Fallback placeholder if battlespr.png isn't loaded
+                    ctx.fillStyle = isSelected ? '#331100' : '#000000';
+                    ctx.fillRect(btnX, btnY, 32, 28);
+                    ctx.strokeStyle = isSelected ? '#ffff00' : '#d16000';
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(btnX, btnY, 32, 28);
+                    ctx.fillStyle = '#ff9900';
+                    ctx.font = `bold 14px ${FONT_FAMILY}`;
+                    ctx.fillText(ACTION_ICONS[act], btnX + 12, btnY + 18);
                 }
             });
             ctx.restore();
-        }}
+        }
 
 const SPRITE_SCALE = 2;            // the sheets are native-res; the game draws them at 2x
 const PARTY_X = 135;               // x of the party's feet (clear of the TP meter and Susie's axe)
@@ -3226,9 +3223,11 @@ function update() {
     updateParticles();
     updateAnimations();
     updatePartyPanels();
+    updateActivePanelGifs();
     updateEffects();
     updatePopups();
     if (muteNoticeFrames > 0) muteNoticeFrames--;
+    // ...
 
     if (delayed) {
         if (--delayed.frames <= 0) {
