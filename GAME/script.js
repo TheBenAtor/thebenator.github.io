@@ -1,3 +1,31 @@
+function enablePersistentFullscreen() {
+  const elem = document.documentElement;
+
+  const tryFullscreen = () => {
+    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+      if (elem.requestFullscreen) {
+        elem.requestFullscreen().catch(() => {});
+      } else if (elem.webkitRequestFullscreen) {
+        elem.webkitRequestFullscreen();
+      }
+    }
+  };
+
+  // Re-attach listeners whenever the user exits fullscreen
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) {
+      window.addEventListener('pointerdown', tryFullscreen, { once: true });
+      window.addEventListener('keydown', tryFullscreen, { once: true });
+    }
+  });
+
+  // Initial trigger
+  window.addEventListener('pointerdown', tryFullscreen, { once: true });
+  window.addEventListener('keydown', tryFullscreen, { once: true });
+}
+
+enablePersistentFullscreen();
+
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 
