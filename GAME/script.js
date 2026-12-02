@@ -1137,6 +1137,7 @@ function updateActivePanelGifs() {
             entry.frameIdx = (entry.frameIdx + 1) % frames.length;
         }
     });
+}
 
         // Action buttons: only visible as the panel rises, clipped to the panel
         if (t > 0.05 && isActive) {
