@@ -1004,26 +1004,26 @@ function drawNameImage(member, x, y) {
 }
 
 // ============================================================================
-// BATTLE UI ACTION ICONS (GAME/ASSETS/battlespr.png)
+// BATTLE UI ACTION ICONS (GAME/ASSETS/spritesheet.png)
 // ============================================================================
 const battleSprSheet = loadSheet(assets(['battlespr.png']));
 
-// [sx, sy, sw, sh] in battlespr.png
+// [sx, sy, sw, sh] in spritesheet.png
 const ACTION_SPRITES = {
-    FIGHT:  { normal: [304, 0,   31, 26], active: [270, 78,  31, 32] },
-    ACT:    { normal: [304, 27,  31, 26], active: [270, 111, 31, 32] },
-    ITEM:   { normal: [304, 54,  31, 26], active: [270, 144, 31, 32] },
-    SPARE:  { normal: [304, 81,  31, 26], active: [270, 177, 31, 32] },
-    DEFEND: { normal: [304, 108, 31, 26], active: [270, 210, 31, 32] },
-    MAGIC:  { normal: [304, 135, 31, 26], active: [270, 243, 31, 32] }
+    FIGHT:  { normal: [64,  87,  31, 26], active: [0,  54, 31, 32], off: [32,  120, 31, 26] },
+    ACT:    { normal: [102, 0,   31, 26], active: [32, 54, 31, 32], off: [64,  120, 31, 26] },
+    ITEM:   { normal: [102, 27,  31, 26], active: [70, 0,  31, 32], off: [96,  120, 31, 26] },
+    SPARE:  { normal: [102, 54,  31, 26], active: [70, 33, 31, 32], off: [134, 0,   31, 26] },
+    DEFEND: { normal: [102, 81,  31, 26], active: [0,  87, 31, 32], off: [134, 27,  31, 26] },
+    MAGIC:  { normal: [0,   120, 31, 26], active: [32, 87, 31, 32], off: [134, 54,  31, 26] }
 };
 
-function drawActionButtonSprite(act, x, y, isSelected) {
+function drawActionButtonSprite(act, x, y, isSelected, isDisabled = false) {
     const entry = ACTION_SPRITES[act];
     const img = battleSprSheet.img;
     if (!entry || !img.complete || !img.naturalWidth) return false;
 
-    const r = isSelected ? entry.active : entry.normal;
+    const r = isDisabled ? entry.off : (isSelected ? entry.active : entry.normal);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
         battleSprSheet.drawable,
@@ -1033,11 +1033,11 @@ function drawActionButtonSprite(act, x, y, isSelected) {
     return true;
 }
 
-// Party panel head icons [sx, sy, sw, sh] from battlespr.png
+// Party panel head icons [sx, sy, sw, sh] from spritesheet.png
 const PARTY_HEAD_SPRITES = {
-    kris:   { normal: [124, 333, 30, 25], down: [248, 333, 30, 25] }, // Kris normal / down
-    susie:  { normal: [214, 42,  34, 26], down: [214, 150, 34, 26] }, // Susie normal / down
-    ralsei: { normal: [165, 305, 34, 26], down: [207, 305, 34, 26] }  // Ralsei Ch.2 normal / down
+    kris:   { normal: [134, 81, 30, 25], down: [134, 107, 30, 25] },
+    susie:  { normal: [35,  26, 33, 25], down: [35,  0,   34, 25] },
+    ralsei: { normal: [0,   0,  34, 26], down: [0,   27,  34, 26] }
 };
 
 function drawPartyHeadSprite(member, x, y) {
@@ -1059,30 +1059,32 @@ function drawPartyHeadSprite(member, x, y) {
 // Supports per-member color variants (cyan = Kris, pink = Susie, green = Ralsei)
 const QUEUED_ACTION_SPRITES = {
     kris: {
-        FIGHT:  [248, 280, 20, 22], // sprite46 (cyan sword)
-        ACT:    [336, 228, 17, 19], // sprite76 (cyan waves)
-        ITEM:   [249, 249, 16, 18], // sprite56 (cyan bag)
-        SPARE:  [336, 334, 15, 15], // sprite79 (cyan X)
-        DEFEND: [250, 16,  19, 20], // sprite47 (cyan shield)
-        MAGIC:  [249, 123, 20, 20]  // sprite48 (cyan flame)
+        FIGHT:  [105, 147, 19, 20], // F-k
+        ACT:    [166, 98,  16, 18], // K-A
+        ITEM:   [166, 0,   17, 19], // K-I
+        SPARE:  [166, 117, 15, 15], // K-S
+        DEFEND: [84,  147, 20, 20], // K-D
+        MAGIC:  [0,   147, 20, 22]  // fallback to R-M if ever needed
     },
     susie: {
-        FIGHT:  [249, 204, 20, 22], // sprite59 (pink sword)
-        ACT:    [336, 168, 17, 19], // sprite55 (pink waves)
-        ITEM:   [249, 230, 16, 18], // sprite63 (pink bag)
-        SPARE:  [336, 286, 15, 15], // sprite58 (pink X)
-        DEFEND: [336, 105, 19, 20], // sprite60 (pink shield)
-        MAGIC:  [249, 96,  20, 20]  // sprite61 (pink flame)
+        FIGHT:  [125, 147, 19, 20], // S-F
+        ACT:    [166, 60,  16, 18], // S-A
+        ITEM:   [166, 20,  17, 19], // S-I
+        SPARE:  [166, 133, 15, 15], // S-S
+        DEFEND: [63,  147, 20, 20], // S-D
+        MAGIC:  [21,  147, 20, 22]  // S-M
     },
     ralsei: {
-        FIGHT:  [249, 177, 20, 22], // sprite66 (green sword)
-        ACT:    [336, 208, 17, 19], // sprite69 (green waves)
-        ITEM:   [336, 248, 16, 18], // sprite70 (green bag)
-        SPARE:  [336, 318, 15, 15], // sprite72 (green X)
-        DEFEND: [336, 126, 19, 20], // sprite67 (green shield)
-        MAGIC:  [249, 69,  20, 20]  // sprite68 (green flame)
+        FIGHT:  [145, 147, 19, 20], // R-F
+        ACT:    [166, 79,  16, 18], // R-A
+        ITEM:   [166, 40,  17, 19], // R-I
+        SPARE:  [166, 149, 15, 15], // R-S
+        DEFEND: [42,  147, 20, 20], // R-D
+        MAGIC:  [0,   147, 20, 22]  // R-M
     }
 };
+
+const PACIFY_ICON_SPRITE = [70, 66, 24, 18];
 
 function drawQueuedBadgeSprite(memberId, action, x, y) {
     const memberSet = QUEUED_ACTION_SPRITES[memberId] || QUEUED_ACTION_SPRITES.kris;
