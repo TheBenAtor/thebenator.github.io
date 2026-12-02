@@ -3393,6 +3393,15 @@ function drawPartyUI() {
         ctx.fillStyle = member.color;
         ctx.fillRect(pX + 120, top + 24, (Math.max(0, member.hp) / member.maxHp) * 70, 8);
 
+        // Draw the active character's animated GIF behind the action buttons
+            const bgGif = activePanelGifs[member.id];
+            if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
+                const frames = bgGif.asset.frames;
+                const fc = frames[bgGif.frameIdx % frames.length].canvas;
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(fc, pX, top + 34, 204, 44);
+            }
+
         // Action buttons: only visible as the panel rises, clipped to the panel
         if (t > 0.05 && isActive) {
             ctx.save();
