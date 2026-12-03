@@ -8,6 +8,7 @@ function enablePersistentFullscreen() {
       } else if (elem.webkitRequestFullscreen) {
         elem.webkitRequestFullscreen();
       }
+      if (window.__makerMode) return;
     }
   };
 
@@ -16,6 +17,7 @@ function enablePersistentFullscreen() {
     if (!document.fullscreenElement) {
       window.addEventListener('pointerdown', tryFullscreen, { once: true });
       window.addEventListener('keydown', tryFullscreen, { once: true });
+      if (window.__makerMode || (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName))) return;
     }
   });
 
@@ -4012,4 +4014,1011 @@ Promise.all([
     btnContainer.appendChild(btnX);
     btnContainer.appendChild(btnZ);
     document.body.appendChild(btnContainer);
+})();
+
+// ============================================================================
+// DELTARUNE ENCOUNTER MAKER ("MARIO MAKER" INSPIRED VISUAL STUDIO)
+// Toggle anytime with TAB, F2, or the top-left [MAKE / PLAY] badge
+// ============================================================================
+(function initEncounterMaker() {
+    window.__makerMode = false;
+    let activeTool = 'stage'; // 'stage' | 'enemies' | 'timeline' | 'painter' | 'party' | 'export'
+    let selectedEnemyIdx = 0;
+    let selectedTurn = 1;
+    let snapToGrid = true;
+    let showHitboxOverlay = true;
+
+    // Canvas interaction state
+    let dragTarget = null; // { type: 'enemy'|'arena-br'|'arena-r'|'arena-b', idx, startX, startY, origX, origY, origW, origH }
+    let hoverTarget = null;
+
+    // Ensure loadedModConfig is always initialized as a rich editable project
+    function ensureConfig() {
+        if (!loadedModConfig) {
+            loadedModConfig = {
+                arena: { w: 180, h: 150 },
+                party: {
+                    kris:   { name: 'KRIS',   maxHp: 90,  power: 35, def: 0, magic: 0,  color: '#00ffff' },
+                    susie:  { name: 'SUSIE',  maxHp: 110, power: 50, def: 0, magic: 10, color: '#ff00ff' },
+                    ralsei: { name: 'RALSEI', maxHp: 70,  power: 25, def: 0, magic: 20, color: '#00ff21' }
+                },
+                enemies: (enemies || []).map(e => ({
+                    name: e.name, hp: e.maxHp, def: e.def || 0, x: e.x, y: e.y, scale: e.scale || 2,
+                    sprite: e.sprite || '', frameW: e.frameW || 0, frameH: e.frameH || 0, fps: e.fps || 8,
+                    anims: e.anims || {}, flavor: Array.isArray(e.flavor) ? [...e.flavor] : ['* An enemy draws near!'],
+                    acts: Array.isArray(e.acts) ? [...e.acts] : ['Check', 'Flatter'], canTire: e.canTire !== false
+                })),
+                acts: {
+                    check:   { name: 'Check',   mercy: 0,  tired: false, text: '* Enemy stats checked!' },
+                    flatter: { name: 'Flatter', mercy: 50, tired: false, text: '* You complimented the enemy!' }
+                },
+                audio: { music: '', musicvolume: 0.45, sfxvolume: 0.7 },
+                phases: [],
+                attacks: { turns: { 1: [] }, loop: 'last', maxTurn: 1 },
+                attackMeta: {},
+                background: '',
+                victoryText: '',
+                gameOverText: ''
+            };
+        }
+        return loadedModConfig;
+    }
+
+    // --- Deltarune-Themed CSS ---
+    const style = document.createElement('style');
+    style.textContent = `
+        #dt-maker-shell {
+            position: fixed; inset: 0; pointer-events: none; z-index: 2500;
+            font-family: ${FONT_FAMILY}; color: #fff; user-select: none;
+        }
+        #dt-maker-shell * { box-sizing: border-box; font-family: ${FONT_FAMILY}; }
+        .dtm-panel {
+            pointer-events: auto; background: #000000;
+            border: 3px solid #ffffff; box-shadow: 0 0 0 2px #000, 0 6px 24px rgba(0,0,0,0.85);
+        }
+        /* Top Mario-Maker Ribbon */
+        #dtm-topbar {
+            position: fixed; top: 8px; left: 8px; right: 8px; height: 54px;
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 0 10px; gap: 8px;
+        }
+        .dtm-mode-btn {
+            pointer-events: auto; display: flex; align-items: center; gap: 8px;
+            padding: 6px 14px; font-size: 15px; font-weight: bold; cursor: pointer;
+            border: 3px solid #ffff00; background: #000; color: #ffff00;
+            text-transform: uppercase; letter-spacing: 1px;
+        }
+        .dtm-mode-btn.playing {
+            position: fixed; top: 8px; left: 8px; z-index: 2600;
+            border-color: #00ff21; color: #00ff21; padding: 5px 10px; font-size: 12px;
+        }
+        .dtm-mode-btn:hover { background: #ffff00; color: #000; }
+        .dtm-mode-btn.playing:hover { background: #00ff21; color: #000; }
+
+        .dtm-ribbon-tools { display: flex; gap: 6px; align-items: center; }
+        .dtm-tool-btn {
+            background: #000; color: #aaa; border: 2px solid #555;
+            padding: 5px 10px; font-size: 12px; cursor: pointer;
+            display: flex; align-items: center; gap: 6px;
+        }
+        .dtm-tool-btn:hover { border-color: #fff; color: #fff; }
+        .dtm-tool-btn.active {
+            border-color: #ffff00; color: #ffff00; background: #1a1a00;
+        }
+        .dtm-soul-dot {
+            display: inline-block; width: 8px; height: 8px; background: #ff0000;
+            transform: rotate(45deg); opacity: 0;
+        }
+        .dtm-tool-btn.active .dtm-soul-dot { opacity: 1; }
+
+        /* Right Contextual Inspector Drawer */
+        #dtm-inspector {
+            position: fixed; top: 70px; right: 8px; bottom: 132px; width: 330px;
+            display: flex; flex-direction: column; overflow: hidden;
+        }
+        .dtm-insp-head {
+            padding: 8px 10px; border-bottom: 2px solid #fff;
+            color: #ffff00; font-size: 13px; display: flex; justify-content: space-between; align-items: center;
+        }
+        .dtm-insp-body {
+            flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px;
+        }
+        .dtm-box {
+            border: 2px solid #444; padding: 8px; background: #08080c;
+        }
+        .dtm-box-title {
+            color: #00ffff; font-size: 12px; margin-bottom: 6px;
+            display: flex; justify-content: space-between; align-items: center;
+        }
+        .dtm-field {
+            display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 11px;
+        }
+        .dtm-field label { flex: 0 0 84px; color: #ccc; }
+        .dtm-field input, .dtm-field select, .dtm-field textarea {
+            flex: 1; background: #000; color: #fff; border: 2px solid #555;
+            padding: 3px 6px; font-size: 11px; outline: none;
+        }
+        .dtm-field input:focus, .dtm-field textarea:focus { border-color: #ffff00; }
+
+        .dtm-btn {
+            background: #000; color: #fff; border: 2px solid #fff;
+            padding: 4px 8px; font-size: 11px; cursor: pointer;
+        }
+        .dtm-btn:hover { border-color: #ffff00; color: #ffff00; }
+        .dtm-btn.accent { border-color: #00ff21; color: #00ff21; }
+        .dtm-btn.accent:hover { background: #00ff21; color: #000; }
+        .dtm-btn.danger { border-color: #ff3030; color: #ff3030; }
+        .dtm-btn.danger:hover { background: #ff3030; color: #000; }
+
+        /* Bottom Mario-Maker Turn & Phase Timeline Strip */
+        #dtm-timeline {
+            position: fixed; left: 8px; right: 8px; bottom: 8px; height: 116px;
+            display: flex; flex-direction: column;
+        }
+        .dtm-tl-head {
+            padding: 4px 10px; border-bottom: 2px solid #444; font-size: 11px;
+            display: flex; justify-content: space-between; align-items: center; color: #ffff00;
+        }
+        .dtm-tl-strip {
+            flex: 1; display: flex; align-items: center; gap: 8px;
+            padding: 6px 10px; overflow-x: auto;
+        }
+        .dtm-turn-card {
+            flex: 0 0 148px; height: 74px; border: 2px solid #666; background: #0a0a10;
+            padding: 5px 7px; display: flex; flex-direction: column; justify-content: space-between;
+            cursor: pointer; position: relative;
+        }
+        .dtm-turn-card.selected { border-color: #ffff00; background: #191900; }
+        .dtm-turn-card-top {
+            display: flex; justify-content: space-between; align-items: center; font-size: 11px;
+        }
+        .dtm-turn-attacks {
+            font-size: 10px; color: #00ffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .dtm-turn-actions {
+            display: flex; gap: 4px;
+        }
+
+        /* Built-in Pixel Bullet Painter Grid */
+        #dtm-paint-canvas {
+            border: 2px solid #00ff21; background: #000; cursor: crosshair;
+            image-rendering: pixelated; display: block; margin: 0 auto;
+        }
+        .dtm-swatch {
+            width: 22px; height: 22px; border: 2px solid #555; cursor: pointer; display: inline-block;
+        }
+        .dtm-swatch.active { border-color: #ffff00; transform: scale(1.15); }
+    `;
+    document.head.appendChild(style);
+
+    // --- Floating Toggle Button (Visible in PLAY mode) ---
+    const playToggleBtn = document.createElement('button');
+    playToggleBtn.className = 'dtm-mode-btn playing';
+    playToggleBtn.innerHTML = '<span>♥</span> MAKER [TAB]';
+    document.body.appendChild(playToggleBtn);
+
+    // --- Full Maker Shell (Visible in MAKE mode) ---
+    const shell = document.createElement('div');
+    shell.id = 'dt-maker-shell';
+    shell.style.display = 'none';
+    shell.innerHTML = `
+        <div id="dtm-topbar" class="dtm-panel">
+            <button class="dtm-mode-btn" id="dtm-play-now"><span>♥</span> PLAY [TAB]</button>
+            <div class="dtm-ribbon-tools">
+                <button class="dtm-tool-btn active" data-tool="stage"><i class="dtm-soul-dot"></i>STAGE & BOX</button>
+                <button class="dtm-tool-btn" data-tool="enemies"><i class="dtm-soul-dot"></i>ENEMIES & ACTS</button>
+                <button class="dtm-tool-btn" data-tool="painter"><i class="dtm-soul-dot"></i>BULLET PAINTER</button>
+                <button class="dtm-tool-btn" data-tool="party"><i class="dtm-soul-dot"></i>PARTY & AUDIO</button>
+                <button class="dtm-tool-btn" data-tool="export"><i class="dtm-soul-dot"></i>FILES & .INI</button>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+                <button class="dtm-btn" id="dtm-snap-btn" title="Snap enemy & box drag to 5px grid">GRID: ON</button>
+                <button class="dtm-btn accent" id="dtm-reset-battle">RESTART</button>
+            </div>
+        </div>
+
+        <div id="dtm-inspector" class="dtm-panel">
+            <div class="dtm-insp-head">
+                <span id="dtm-insp-title">STAGE & ARENA</span>
+                <span style="font-size:10px; color:#888;">DRAG ON CANVAS</span>
+            </div>
+            <div class="dtm-insp-body" id="dtm-insp-body"></div>
+        </div>
+
+        <div id="dtm-timeline" class="dtm-panel">
+            <div class="dtm-tl-head">
+                <span>ATTACK TIMELINE (CLICK TURN TO EDIT • HIT ▶ TO LIVE-TEST WAVE)</span>
+                <div style="display:flex; gap:6px; align-items:center;">
+                    <span>LOOP FROM:</span>
+                    <select id="dtm-loop-select" style="background:#000; color:#ffff00; border:1px solid #ffff00; font-size:10px; padding:1px 4px;">
+                        <option value="last">LAST TURN</option>
+                    </select>
+                    <button class="dtm-btn accent" id="dtm-add-turn">+ TURN</button>
+                </div>
+            </div>
+            <div class="dtm-tl-strip" id="dtm-tl-strip"></div>
+        </div>
+    `;
+    document.body.appendChild(shell);
+
+    // --- Resize Canvas to Frame the Stage Cleanly Inside the Maker UI ---
+    window.resizeCanvas = function () {
+        const dpr = window.devicePixelRatio || 1;
+        if (!window.__makerMode) {
+            const cssW = window.innerWidth;
+            const cssH = window.innerHeight;
+            canvas.width = Math.round(cssW * dpr);
+            canvas.height = Math.round(cssH * dpr);
+            canvas.style.width = `${cssW}px`;
+            canvas.style.height = `${cssH}px`;
+            canvas.style.left = '0px';
+            canvas.style.top = '0px';
+            scale = Math.min(canvas.width / V_WIDTH, canvas.height / V_HEIGHT);
+            offsetX = (canvas.width - V_WIDTH * scale) / 2;
+            offsetY = (canvas.height - V_HEIGHT * scale) / 2;
+            return;
+        }
+
+        // Fit game view inside the open stage window (left of 330px inspector, between topbar & timeline)
+        const padLeft = 8, padTop = 70, padRight = 346, padBottom = 132;
+        const availW = Math.max(320, window.innerWidth - padLeft - padRight);
+        const availH = Math.max(240, window.innerHeight - padTop - padBottom);
+
+        canvas.width = Math.round(window.innerWidth * dpr);
+        canvas.height = Math.round(window.innerHeight * dpr);
+        canvas.style.width = `${window.innerWidth}px`;
+        canvas.style.height = `${window.innerHeight}px`;
+
+        scale = Math.min((availW * dpr) / V_WIDTH, (availH * dpr) / V_HEIGHT);
+        offsetX = padLeft * dpr + (availW * dpr - V_WIDTH * scale) / 2;
+        offsetY = padTop * dpr + (availH * dpr - V_HEIGHT * scale) / 2;
+    };
+
+    // --- Toggle MAKE / PLAY ---
+    function setMakerMode(enabled) {
+        window.__makerMode = enabled;
+        shell.style.display = enabled ? 'block' : 'none';
+        playToggleBtn.style.display = enabled ? 'none' : 'flex';
+        playSfx(enabled ? 'menu_select' : 'attack_start');
+
+        if (enabled) {
+            if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+            ensureConfig();
+            syncRuntimeToConfig();
+            renderInspector();
+            renderTimeline();
+        }
+        window.resizeCanvas();
+    }
+
+    playToggleBtn.onclick = () => setMakerMode(true);
+    shell.querySelector('#dtm-play-now').onclick = () => setMakerMode(false);
+    shell.querySelector('#dtm-reset-battle').onclick = () => {
+        playSfx('menu_select');
+        initBattle();
+        if (window.__makerMode) { renderInspector(); renderTimeline(); }
+    };
+    shell.querySelector('#dtm-snap-btn').onclick = (e) => {
+        snapToGrid = !snapToGrid;
+        e.target.textContent = `GRID: ${snapToGrid ? 'ON' : 'OFF'}`;
+        playSfx('menu_move');
+    };
+
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'Tab' || e.key === 'F2') {
+            e.preventDefault();
+            setMakerMode(!window.__makerMode);
+        }
+    });
+
+    shell.querySelectorAll('.dtm-tool-btn').forEach(btn => {
+        btn.onclick = () => {
+            playSfx('menu_move');
+            shell.querySelectorAll('.dtm-tool-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            activeTool = btn.dataset.tool;
+            renderInspector();
+        };
+    });
+
+    // --- Live Sync Config <-> Runtime Battle State ---
+    function syncRuntimeToConfig() {
+        const cfg = ensureConfig();
+        targetArena.w = cfg.arena.w || 180;
+        targetArena.h = cfg.arena.h || 150;
+        snapArenaToTarget();
+
+        if (party) {
+            party.forEach(m => {
+                const over = cfg.party[m.id];
+                if (!over) return;
+                if (over.maxHp !== undefined) { m.maxHp = over.maxHp; m.hp = Math.min(m.hp, m.maxHp); }
+                if (over.power !== undefined) m.power = over.power;
+                if (over.def !== undefined) m.def = over.def;
+                if (over.magic !== undefined) m.magic = over.magic;
+            });
+        }
+
+        if (enemies && cfg.enemies.length === enemies.length) {
+            cfg.enemies.forEach((ec, i) => {
+                const rt = enemies[i];
+                const spriteChanged = rt.sprite !== ec.sprite || rt.frameW !== ec.frameW || rt.frameH !== ec.frameH;
+                Object.assign(rt, {
+                    name: ec.name, maxHp: ec.hp, hp: Math.min(rt.hp, ec.hp),
+                    def: ec.def || 0, x: ec.x, y: ec.y, scale: ec.scale || 2,
+                    sprite: ec.sprite, frameW: ec.frameW, frameH: ec.frameH,
+                    acts: ec.acts, flavor: ec.flavor
+                });
+                if (spriteChanged) {
+                    rt.asset = null;
+                    setupEnemyVisuals(rt);
+                }
+            });
+        }
+    }
+
+    // --- Direct Canvas Gizmos (Drag Enemies & Resize Battle Arena Box) ---
+    function screenToVirtual(clientX, clientY) {
+        const dpr = window.devicePixelRatio || 1;
+        return {
+            x: (clientX * dpr - offsetX) / scale,
+            y: (clientY * dpr - offsetY) / scale
+        };
+    }
+    const snapVal = v => snapToGrid ? Math.round(v / 5) * 5 : Math.round(v);
+
+    canvas.addEventListener('pointerdown', (e) => {
+        if (!window.__makerMode) return;
+        const pt = screenToVirtual(e.clientX, e.clientY);
+        const cfg = ensureConfig();
+
+        // 1. Check Arena Resize Handle (Bottom-Right corner of green box)
+        const brX = arena.x + arena.w, brY = arena.y + arena.h;
+        if (Math.hypot(pt.x - brX, pt.y - brY) <= 14) {
+            dragTarget = { type: 'arena-br', startX: pt.x, startY: pt.y, origW: arena.w, origH: arena.h };
+            playSfx('menu_select');
+            return;
+        }
+
+        // 2. Check Enemy Hitboxes
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            const en = enemies[i];
+            if (en.spared) continue;
+            const w = en.asset ? en.asset.w * (en.scale || 2) : 44;
+            const h = en.asset ? en.asset.h * (en.scale || 2) : 44;
+            if (pt.x >= en.x - 4 && pt.x <= en.x + w + 4 && pt.y >= en.y - 4 && pt.y <= en.y + h + 4) {
+                selectedEnemyIdx = i;
+                dragTarget = { type: 'enemy', idx: i, startX: pt.x, startY: pt.y, origX: en.x, origY: en.y };
+                playSfx('menu_select');
+                if (activeTool === 'enemies') renderInspector();
+                return;
+            }
+        }
+    });
+
+    window.addEventListener('pointermove', (e) => {
+        if (!window.__makerMode) return;
+        const pt = screenToVirtual(e.clientX, e.clientY);
+        const cfg = ensureConfig();
+
+        if (!dragTarget) {
+            // Update hover cursor feedback
+            const brX = arena.x + arena.w, brY = arena.y + arena.h;
+            if (Math.hypot(pt.x - brX, pt.y - brY) <= 14) {
+                hoverTarget = 'arena-br';
+                canvas.style.cursor = 'nwse-resize';
+            } else {
+                hoverTarget = null;
+                canvas.style.cursor = 'default';
+                enemies.forEach((en, i) => {
+                    if (en.spared) return;
+                    const w = en.asset ? en.asset.w * (en.scale || 2) : 44;
+                    const h = en.asset ? en.asset.h * (en.scale || 2) : 44;
+                    if (pt.x >= en.x && pt.x <= en.x + w && pt.y >= en.y && pt.y <= en.y + h) {
+                        hoverTarget = `enemy-${i}`;
+                        canvas.style.cursor = 'grab';
+                    }
+                });
+            }
+            return;
+        }
+
+        if (dragTarget.type === 'enemy') {
+            canvas.style.cursor = 'grabbing';
+            const nx = snapVal(dragTarget.origX + (pt.x - dragTarget.startX));
+            const ny = snapVal(dragTarget.origY + (pt.y - dragTarget.startY));
+            enemies[dragTarget.idx].x = nx;
+            enemies[dragTarget.idx].y = ny;
+            if (cfg.enemies[dragTarget.idx]) {
+                cfg.enemies[dragTarget.idx].x = nx;
+                cfg.enemies[dragTarget.idx].y = ny;
+            }
+            if (activeTool === 'enemies') renderInspector();
+        } else if (dragTarget.type === 'arena-br') {
+            // Symmetric resize around center (320, 190) just like Undertale/Deltarune
+            const dx = (pt.x - dragTarget.startX) * 2;
+            const dy = (pt.y - dragTarget.startY) * 2;
+            const nw = Math.max(60, Math.min(560, snapVal(dragTarget.origW + dx)));
+            const nh = Math.max(60, Math.min(240, snapVal(dragTarget.origH + dy)));
+            cfg.arena.w = nw;
+            cfg.arena.h = nh;
+            targetArena.w = nw;
+            targetArena.h = nh;
+            snapArenaToTarget();
+            if (activeTool === 'stage') renderInspector();
+        }
+    });
+
+    window.addEventListener('pointerup', () => {
+        if (dragTarget) {
+            dragTarget = null;
+            canvas.style.cursor = 'default';
+        }
+    });
+
+    // --- Hook into render() to draw Mario-Maker Grid, Gizmos & Selection Handles ---
+    const origRender = render;
+    window.render = function () {
+        origRender();
+        if (!window.__makerMode) return;
+
+        ctx.save();
+        ctx.translate(offsetX, offsetY);
+        ctx.scale(scale, scale);
+
+        // 1. Subtle Blueprint Grid
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+        ctx.lineWidth = 1;
+        for (let gx = 0; gx <= V_WIDTH; gx += 20) {
+            ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, V_HEIGHT); ctx.stroke();
+        }
+        for (let gy = 0; gy <= V_HEIGHT; gy += 20) {
+            ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(V_WIDTH, gy); ctx.stroke();
+        }
+
+        // 2. Arena Box Preview & Resize Handle (even when not in ENEMY_TURN)
+        if (currentState !== STATES.ENEMY_TURN) {
+            ctx.strokeStyle = 'rgba(0, 255, 0, 0.55)';
+            ctx.setLineDash([4, 4]);
+            ctx.lineWidth = 2;
+            ctx.strokeRect(arena.x, arena.y, arena.w, arena.h);
+            ctx.setLineDash([]);
+        }
+        // Corner drag handle
+        const hx = arena.x + arena.w, hy = arena.y + arena.h;
+        ctx.fillStyle = hoverTarget === 'arena-br' ? '#ffff00' : '#00ff21';
+        ctx.fillRect(hx - 6, hy - 6, 12, 12);
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(hx - 6, hy - 6, 12, 12);
+
+        // 3. Enemy Selection Frames & Live Coordinate Badges
+        enemies.forEach((en, i) => {
+            if (en.spared) return;
+            const w = en.asset ? en.asset.w * (en.scale || 2) : 40;
+            const h = en.asset ? en.asset.h * (en.scale || 2) : 40;
+            const isSel = i === selectedEnemyIdx;
+            ctx.strokeStyle = isSel ? '#ffff00' : 'rgba(0, 255, 255, 0.5)';
+            ctx.lineWidth = isSel ? 2 : 1;
+            ctx.strokeRect(en.x - 2, en.y - 2, w + 4, h + 4);
+
+            if (isSel) {
+                ctx.fillStyle = '#000';
+                ctx.fillRect(en.x - 2, en.y + h + 4, 84, 14);
+                ctx.fillStyle = '#ffff00';
+                ctx.font = `10px ${FONT_FAMILY}`;
+                ctx.fillText(`X:${en.x} Y:${en.y}`, en.x + 2, en.y + h + 14);
+            }
+        });
+
+        // 4. Maker Mode Banner Frame
+        ctx.strokeStyle = '#ffff00';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(1.5, 1.5, V_WIDTH - 3, V_HEIGHT - 3);
+
+        ctx.restore();
+    };
+
+    // --- Inspector Panel Renderer ---
+    function renderInspector() {
+        const cfg = ensureConfig();
+        const titleEl = shell.querySelector('#dtm-insp-title');
+        const body = shell.querySelector('#dtm-insp-body');
+        body.innerHTML = '';
+
+        if (activeTool === 'stage') {
+            titleEl.textContent = 'STAGE & ARENA';
+            body.innerHTML = `
+                <div class="dtm-box">
+                    <div class="dtm-box-title">BULLET BOX (OR DRAG GREEN HANDLE)</div>
+                    <div class="dtm-field"><label>Width</label><input type="number" id="m-aw" value="${cfg.arena.w}"></div>
+                    <div class="dtm-field"><label>Height</label><input type="number" id="m-ah" value="${cfg.arena.h}"></div>
+                </div>
+                <div class="dtm-box">
+                    <div class="dtm-box-title">TURN ${selectedTurn} ATTACKS</div>
+                    <div id="m-turn-atk-list"></div>
+                    <div class="dtm-field" style="margin-top:6px;">
+                        <input type="text" id="m-new-atk" placeholder="attack.gif or painted name">
+                        <button class="dtm-btn accent" id="m-add-atk-to-turn">+ ADD</button>
+                    </div>
+                </div>
+                <div class="dtm-box">
+                    <div class="dtm-box-title">STAGE TEXT & BACKDROP</div>
+                    <div class="dtm-field"><label>Background</label><input type="text" id="m-bg" value="${cfg.background || ''}" placeholder="bg.gif"></div>
+                    <div class="dtm-field"><label>Victory Msg</label><input type="text" id="m-vic" value="${cfg.victoryText || ''}"></div>
+                    <div class="dtm-field"><label>Game Over</label><input type="text" id="m-go" value="${cfg.gameOverText || ''}"></div>
+                </div>
+            `;
+            body.querySelector('#m-aw').oninput = e => { cfg.arena.w = Number(e.target.value) || 180; syncRuntimeToConfig(); };
+            body.querySelector('#m-ah').oninput = e => { cfg.arena.h = Number(e.target.value) || 150; syncRuntimeToConfig(); };
+            body.querySelector('#m-bg').onchange = e => { cfg.background = e.target.value.trim(); setBattleBackground(cfg.background); };
+            body.querySelector('#m-vic').oninput = e => cfg.victoryText = e.target.value;
+            body.querySelector('#m-go').oninput = e => cfg.gameOverText = e.target.value;
+
+            // Render attacks assigned to selectedTurn
+            const listDiv = body.querySelector('#m-turn-atk-list');
+            const turnPool = cfg.attacks.turns[selectedTurn] || [];
+            turnPool.forEach((atkFile, idx) => {
+                const meta = cfg.attackMeta[atkFile.toLowerCase()] || { file: atkFile, damage: 18, duration: 480 };
+                cfg.attackMeta[atkFile.toLowerCase()] = meta;
+
+                const row = document.createElement('div');
+                row.style.cssText = 'border:1px solid #333; padding:6px; margin-bottom:6px; background:#000;';
+                row.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; color:#ffff00; font-size:11px; margin-bottom:4px;">
+                        <span>${atkFile}</span>
+                        <div>
+                            <button class="dtm-btn accent" data-play="1" style="padding:1px 5px; font-size:10px;">▶</button>
+                            <button class="dtm-btn danger" data-rm="1" style="padding:1px 5px; font-size:10px;">X</button>
+                        </div>
+                    </div>
+                    <div class="dtm-field"><label>Dmg / Ticks</label>
+                        <input type="number" data-k="damage" value="${meta.damage ?? 18}">
+                        <input type="number" data-k="duration" value="${meta.duration ?? 480}">
+                    </div>
+                    <div class="dtm-field"><label>Dialogue</label><input type="text" data-k="dialogue" value="${meta.dialogue || ''}" placeholder="Boss speech..."></div>
+                `;
+                row.querySelector('[data-rm]').onclick = () => {
+                    turnPool.splice(idx, 1);
+                    renderInspector();
+                    renderTimeline();
+                };
+                row.querySelector('[data-play]').onclick = () => playtestSingleAttack(atkFile);
+                row.querySelectorAll('[data-k]').forEach(inp => {
+                    inp.oninput = () => {
+                        const k = inp.dataset.k;
+                        meta[k] = inp.type === 'number' ? Number(inp.value) : inp.value;
+                    };
+                });
+                listDiv.appendChild(row);
+            });
+
+            body.querySelector('#m-add-atk-to-turn').onclick = () => {
+                const val = body.querySelector('#m-new-atk').value.trim();
+                if (!val) return;
+                cfg.attacks.turns[selectedTurn] = cfg.attacks.turns[selectedTurn] || [];
+                cfg.attacks.turns[selectedTurn].push(val);
+                cfg.attacks.maxTurn = Math.max(cfg.attacks.maxTurn, selectedTurn);
+                if (!cfg.attackMeta[val.toLowerCase()]) cfg.attackMeta[val.toLowerCase()] = { file: val, damage: 18, duration: 480 };
+                playSfx('menu_select');
+                renderInspector();
+                renderTimeline();
+            };
+        }
+
+        else if (activeTool === 'enemies') {
+            titleEl.textContent = 'ENEMIES & ACTS';
+            const en = cfg.enemies[selectedEnemyIdx];
+            const switcher = document.createElement('div');
+            switcher.style.cssText = 'display:flex; gap:4px; flex-wrap:wrap;';
+            cfg.enemies.forEach((e, i) => {
+                const b = document.createElement('button');
+                b.className = 'dtm-btn' + (i === selectedEnemyIdx ? ' accent' : '');
+                b.textContent = `#${i + 1} ${e.name}`;
+                b.onclick = () => { selectedEnemyIdx = i; renderInspector(); };
+                switcher.appendChild(b);
+            });
+            const addEnBtn = document.createElement('button');
+            addEnBtn.className = 'dtm-btn';
+            addEnBtn.textContent = '+ NEW';
+            addEnBtn.onclick = () => {
+                cfg.enemies.push({
+                    name: 'Enemy ' + (cfg.enemies.length + 1), hp: 120, def: 0,
+                    x: 470, y: 50 + cfg.enemies.length * 65, scale: 2,
+                    sprite: '', frameW: 0, frameH: 0, fps: 8, anims: {},
+                    flavor: ['* A foe blocks the way!'], acts: ['Check', 'Flatter'], canTire: true
+                });
+                selectedEnemyIdx = cfg.enemies.length - 1;
+                initBattle();
+                renderInspector();
+            };
+            switcher.appendChild(addEnBtn);
+            body.appendChild(switcher);
+
+            if (en) {
+                const card = document.createElement('div');
+                card.className = 'dtm-box';
+                card.innerHTML = `
+                    <div class="dtm-box-title">
+                        <span>EDITING: ${en.name}</span>
+                        ${cfg.enemies.length > 1 ? '<button class="dtm-btn danger" id="del-en">DELETE</button>' : ''}
+                    </div>
+                    <div class="dtm-field"><label>Name</label><input type="text" data-f="name" value="${en.name}"></div>
+                    <div class="dtm-field"><label>HP / DEF</label><input type="number" data-f="hp" value="${en.hp}"><input type="number" data-f="def" value="${en.def || 0}"></div>
+                    <div class="dtm-field"><label>X / Y / Scale</label><input type="number" data-f="x" value="${en.x}"><input type="number" data-f="y" value="${en.y}"><input type="number" step="0.5" data-f="scale" value="${en.scale || 2}"></div>
+                    <div class="dtm-field"><label>Sprite File</label><input type="text" data-f="sprite" value="${en.sprite || ''}" placeholder="boss.gif / sheet.png"></div>
+                    <div class="dtm-field"><label>Frame W/H</label><input type="number" data-f="frameW" value="${en.frameW || 0}"><input type="number" data-f="frameH" value="${en.frameH || 0}"></div>
+                    <div class="dtm-field"><label>ACT List</label><input type="text" data-f="acts" value="${(en.acts || []).join(', ')}"></div>
+                    <div class="dtm-field"><label>Flavor</label><input type="text" data-f="flavor" value="${(en.flavor && en.flavor[0]) || ''}"></div>
+                `;
+                if (card.querySelector('#del-en')) {
+                    card.querySelector('#del-en').onclick = () => {
+                        cfg.enemies.splice(selectedEnemyIdx, 1);
+                        selectedEnemyIdx = Math.max(0, selectedEnemyIdx - 1);
+                        initBattle();
+                        renderInspector();
+                    };
+                }
+                card.querySelectorAll('[data-f]').forEach(inp => {
+                    inp.oninput = () => {
+                        const f = inp.dataset.f;
+                        if (['hp', 'def', 'x', 'y', 'scale', 'frameW', 'frameH'].includes(f)) en[f] = Number(inp.value);
+                        else if (f === 'acts') en.acts = inp.value.split(',').map(s => s.trim()).filter(Boolean);
+                        else if (f === 'flavor') en.flavor = [inp.value];
+                        else en[f] = inp.value;
+                        syncRuntimeToConfig();
+                    };
+                });
+                body.appendChild(card);
+            }
+
+            // ACT Definitions Box
+            const actBox = document.createElement('div');
+            actBox.className = 'dtm-box';
+            actBox.innerHTML = `<div class="dtm-box-title">CUSTOM ACT OUTCOMES</div><div id="dtm-act-list"></div>
+                <div class="dtm-field"><input type="text" id="dtm-new-act" placeholder="New ACT name"><button class="dtm-btn accent" id="dtm-add-act">+ ACT</button></div>`;
+            const actList = actBox.querySelector('#dtm-act-list');
+            Object.entries(cfg.acts).forEach(([k, a]) => {
+                const r = document.createElement('div');
+                r.style.cssText = 'border-bottom:1px solid #333; padding-bottom:5px; margin-bottom:5px;';
+                r.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; color:#00ff21; font-size:11px;">
+                        <span>${a.name}</span>
+                        <button class="dtm-btn danger" data-del="${k}" style="padding:0 4px; font-size:10px;">X</button>
+                    </div>
+                    <div class="dtm-field"><label>Mercy +%</label><input type="number" data-k="mercy" value="${a.mercy || 0}"></div>
+                    <div class="dtm-field"><label>Text</label><input type="text" data-k="text" value="${a.text || ''}"></div>
+                `;
+                r.querySelector('[data-del]').onclick = () => { delete cfg.acts[k]; renderInspector(); };
+                r.querySelectorAll('[data-k]').forEach(inp => {
+                    inp.oninput = () => a[inp.dataset.k] = inp.type === 'number' ? Number(inp.value) : inp.value;
+                });
+                actList.appendChild(r);
+            });
+            actBox.querySelector('#dtm-add-act').onclick = () => {
+                const name = actBox.querySelector('#dtm-new-act').value.trim();
+                if (!name) return;
+                cfg.acts[name.toLowerCase()] = { name, mercy: 50, tired: false, text: `* You performed ${name}!` };
+                renderInspector();
+            };
+            body.appendChild(actBox);
+        }
+
+        else if (activeTool === 'painter') {
+            titleEl.textContent = 'BULLET PATTERN PAINTER';
+            body.innerHTML = `
+                <div class="dtm-box">
+                    <div class="dtm-box-title">DRAW PIXEL ATTACK (NO GIF NEEDED!)</div>
+                    <div style="font-size:10px; color:#aaa; margin-bottom:6px;">
+                        White = Hurt • Cyan = Move Hurt • Orange = Still Hurt
+                    </div>
+                    <div style="display:flex; justify-content:center; gap:10px; margin-bottom:8px;">
+                        <span class="dtm-swatch active" data-col="#ffffff" style="background:#ffffff;" title="White (Normal)"></span>
+                        <span class="dtm-swatch" data-col="#00f0ff" style="background:#00f0ff;" title="Cyan (Blue Soul)"></span>
+                        <span class="dtm-swatch" data-col="#ff8c00" style="background:#ff8c00;" title="Orange"></span>
+                        <span class="dtm-swatch" data-col="erase" style="background:#000; border-style:dashed;" title="Eraser"></span>
+                    </div>
+                    <canvas id="dtm-paint-canvas" width="180" height="150"></canvas>
+                    <div style="display:flex; gap:6px; margin-top:8px;">
+                        <button class="dtm-btn" id="p-clear">CLEAR</button>
+                        <input type="text" id="p-name" value="custom_wave_1" style="flex:1; background:#000; color:#fff; border:2px solid #555; padding:3px 6px; font-size:11px;">
+                        <button class="dtm-btn accent" id="p-save">SAVE & TEST</button>
+                    </div>
+                </div>
+            `;
+            const pCanvas = body.querySelector('#dtm-paint-canvas');
+            const pCtx = pCanvas.getContext('2d');
+            let brushColor = '#ffffff';
+            let painting = false;
+
+            body.querySelectorAll('.dtm-swatch').forEach(sw => {
+                sw.onclick = () => {
+                    body.querySelectorAll('.dtm-swatch').forEach(s => s.classList.remove('active'));
+                    sw.classList.add('active');
+                    brushColor = sw.dataset.col;
+                };
+            });
+
+            const paintAt = (e) => {
+                const rect = pCanvas.getBoundingClientRect();
+                const x = Math.floor((e.clientX - rect.left) * (pCanvas.width / rect.width));
+                const y = Math.floor((e.clientY - rect.top) * (pCanvas.height / rect.height));
+                if (brushColor === 'erase') {
+                    pCtx.clearRect(x - 4, y - 4, 9, 9);
+                } else {
+                    pCtx.fillStyle = brushColor;
+                    pCtx.beginPath();
+                    pCtx.arc(x, y, 4, 0, Math.PI * 2);
+                    pCtx.fill();
+                }
+            };
+            pCanvas.onpointerdown = (e) => { painting = true; paintAt(e); };
+            pCanvas.onpointermove = (e) => { if (painting) paintAt(e); };
+            window.addEventListener('pointerup', () => painting = false);
+            body.querySelector('#p-clear').onclick = () => pCtx.clearRect(0, 0, pCanvas.width, pCanvas.height);
+
+            body.querySelector('#p-save').onclick = () => {
+                const name = (body.querySelector('#p-name').value.trim() || 'custom_wave') + '.png';
+                const snap = document.createElement('canvas');
+                snap.width = pCanvas.width;
+                snap.height = pCanvas.height;
+                snap.getContext('2d').drawImage(pCanvas, 0, 0);
+
+                // Inject directly into the engine's assetCache!
+                const key = `attack|${normalizeModPath(name)}|0`;
+                assetCache.set(key, Promise.resolve({
+                    frames: [{ canvas: snap, delayMs: 80 }],
+                    w: snap.width,
+                    h: snap.height
+                }));
+
+                cfg.attackMeta[name.toLowerCase()] = { file: name, damage: 18, duration: 360, boxW: snap.width, boxH: snap.height };
+                cfg.attacks.turns[selectedTurn] = cfg.attacks.turns[selectedTurn] || [];
+                if (!cfg.attacks.turns[selectedTurn].includes(name)) cfg.attacks.turns[selectedTurn].push(name);
+                cfg.attacks.maxTurn = Math.max(cfg.attacks.maxTurn, selectedTurn);
+
+                renderTimeline();
+                playtestSingleAttack(name);
+            };
+        }
+
+        else if (activeTool === 'party') {
+            titleEl.textContent = 'PARTY & AUDIO';
+            body.innerHTML = `
+                <div class="dtm-box">
+                    <div class="dtm-box-title">AUDIO TRACKS</div>
+                    <div class="dtm-field"><label>Music File</label><input type="text" id="pa-mus" value="${cfg.audio.music || ''}" placeholder="boss.ogg"></div>
+                    <div class="dtm-field"><label>Music Vol</label><input type="number" step="0.05" min="0" max="1" id="pa-mvol" value="${cfg.audio.musicvolume ?? 0.45}"></div>
+                    <div class="dtm-field"><label>SFX Vol</label><input type="number" step="0.05" min="0" max="1" id="pa-svol" value="${cfg.audio.sfxvolume ?? 0.7}"></div>
+                </div>
+                ${['kris', 'susie', 'ralsei'].map(id => {
+                    const p = cfg.party[id] || {};
+                    return `<div class="dtm-box">
+                        <div class="dtm-box-title" style="color:${p.color || '#fff'}">${id.toUpperCase()}</div>
+                        <div class="dtm-field"><label>HP / ATK</label><input type="number" data-id="${id}" data-k="maxHp" value="${p.maxHp ?? ''}"><input type="number" data-id="${id}" data-k="power" value="${p.power ?? ''}"></div>
+                        <div class="dtm-field"><label>DEF / MAG</label><input type="number" data-id="${id}" data-k="def" value="${p.def ?? 0}"><input type="number" data-id="${id}" data-k="magic" value="${p.magic ?? 0}"></div>
+                    </div>`;
+                }).join('')}
+            `;
+            body.querySelector('#pa-mus').onchange = e => { cfg.audio.music = e.target.value.trim(); playMusic(cfg.audio.music, true); };
+            body.querySelector('#pa-mvol').oninput = e => { cfg.audio.musicvolume = Number(e.target.value); if (musicGain) musicGain.gain.value = cfg.audio.musicvolume; };
+            body.querySelector('#pa-svol').oninput = e => { cfg.audio.sfxvolume = Number(e.target.value); if (sfxGain) sfxGain.gain.value = cfg.audio.sfxvolume; };
+            body.querySelectorAll('[data-id]').forEach(inp => {
+                inp.oninput = () => {
+                    const id = inp.dataset.id, k = inp.dataset.k;
+                    cfg.party[id] = cfg.party[id] || {};
+                    cfg.party[id][k] = Number(inp.value);
+                    syncRuntimeToConfig();
+                };
+            });
+        }
+
+        else if (activeTool === 'export') {
+            titleEl.textContent = 'MOD FILES & EXPORT';
+            body.innerHTML = `
+                <div class="dtm-box">
+                    <div class="dtm-box-title">LOAD LOCAL SPRITES / GIFS / AUDIO</div>
+                    <input type="file" id="ex-files" multiple style="width:100%; font-size:11px; margin-bottom:6px;">
+                    <div id="ex-flist" style="font-size:10px; color:#00ff21; max-height:110px; overflow-y:auto;"></div>
+                </div>
+                <div class="dtm-box">
+                    <div class="dtm-box-title">
+                        <span>ENCOUNTER.INI</span>
+                        <button class="dtm-btn accent" id="ex-download">DOWNLOAD .INI</button>
+                    </div>
+                    <textarea id="ex-ini" rows="12" style="width:100%; font-size:10px;"></textarea>
+                </div>
+            `;
+            const refreshFiles = () => {
+                const names = new Set();
+                modFiles.forEach(f => names.add(f.name));
+                body.querySelector('#ex-flist').innerHTML = names.size ? [...names].map(n => `• ${n}`).join('<br>') : 'No local files uploaded yet.';
+            };
+            refreshFiles();
+
+            body.querySelector('#ex-files').onchange = e => {
+                for (const file of e.target.files) {
+                    modFiles.set(normalizeModPath(file.name), file);
+                }
+                assetCache.clear();
+                audioCache.clear();
+                refreshFiles();
+                playSfx('menu_select');
+            };
+
+            const iniBox = body.querySelector('#ex-ini');
+            iniBox.value = serializeIni(cfg);
+            iniBox.onchange = () => {
+                loadedModConfig = parseEncounterIni(iniBox.value);
+                initBattle();
+                renderTimeline();
+            };
+
+            body.querySelector('#ex-download').onclick = () => {
+                const blob = new Blob([iniBox.value], { type: 'text/plain' });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = 'encounter.ini';
+                a.click();
+                playSfx('spare');
+            };
+        }
+    }
+
+    // --- Bottom Timeline Strip Renderer ---
+    function renderTimeline() {
+        const cfg = ensureConfig();
+        const strip = shell.querySelector('#dtm-tl-strip');
+        const loopSel = shell.querySelector('#dtm-loop-select');
+        strip.innerHTML = '';
+
+        const turnNums = Object.keys(cfg.attacks.turns).map(Number).sort((a, b) => a - b);
+        if (turnNums.length === 0) {
+            cfg.attacks.turns[1] = [];
+            turnNums.push(1);
+        }
+
+        // Rebuild Loop dropdown
+        loopSel.innerHTML = `<option value="last">LAST TURN</option>` +
+            turnNums.map(n => `<option value="${n}" ${cfg.attacks.loop === n ? 'selected' : ''}>TURN ${n}</option>`).join('');
+        loopSel.onchange = () => {
+            cfg.attacks.loop = loopSel.value === 'last' ? 'last' : Number(loopSel.value);
+        };
+
+        turnNums.forEach(tNum => {
+            const list = cfg.attacks.turns[tNum] || [];
+            const card = document.createElement('div');
+            card.className = 'dtm-turn-card' + (tNum === selectedTurn ? ' selected' : '');
+            card.innerHTML = `
+                <div class="dtm-turn-card-top">
+                    <span style="color:#ffff00;">TURN ${tNum}</span>
+                    <span style="color:#888;">${list.length} ATK</span>
+                </div>
+                <div class="dtm-turn-attacks">${list.length ? list.join(', ') : '(Default Bullets)'}</div>
+                <div class="dtm-turn-actions">
+                    <button class="dtm-btn accent" data-test="${tNum}" style="flex:1; padding:2px 4px; font-size:10px;">▶ TEST</button>
+                    ${turnNums.length > 1 ? `<button class="dtm-btn danger" data-del="${tNum}" style="padding:2px 5px; font-size:10px;">X</button>` : ''}
+                </div>
+            `;
+            card.onclick = (e) => {
+                if (e.target.tagName === 'BUTTON') return;
+                selectedTurn = tNum;
+                activeTool = 'stage';
+                shell.querySelectorAll('.dtm-tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === 'stage'));
+                playSfx('menu_move');
+                renderTimeline();
+                renderInspector();
+            };
+            card.querySelector('[data-test]').onclick = () => {
+                selectedTurn = tNum;
+                const pool = cfg.attacks.turns[tNum] || [];
+                const pick = pool[0] || null;
+                playtestSingleAttack(pick);
+            };
+            if (card.querySelector('[data-del]')) {
+                card.querySelector('[data-del]').onclick = () => {
+                    delete cfg.attacks.turns[tNum];
+                    selectedTurn = Number(Object.keys(cfg.attacks.turns)[0]) || 1;
+                    renderTimeline();
+                    renderInspector();
+                };
+            }
+            strip.appendChild(card);
+        });
+    }
+
+    shell.querySelector('#dtm-add-turn').onclick = () => {
+        const cfg = ensureConfig();
+        const next = Math.max(0, ...Object.keys(cfg.attacks.turns).map(Number)) + 1;
+        cfg.attacks.turns[next] = [];
+        cfg.attacks.maxTurn = next;
+        selectedTurn = next;
+        playSfx('menu_select');
+        renderTimeline();
+        renderInspector();
+    };
+
+    // --- Instant Live Playtest of Any Attack Turn ---
+    async function playtestSingleAttack(atkName) {
+        const cfg = ensureConfig();
+        // Switch straight into PLAY mode so the player can dodge immediately!
+        setMakerMode(false);
+
+        if (!atkName) {
+            activeAttack = null;
+            targetArena.w = cfg.arena.w || 180;
+            targetArena.h = cfg.arena.h || 150;
+            snapArenaToTarget();
+            beginEnemyTurnBullets();
+            return;
+        }
+
+        const meta = cfg.attackMeta[atkName.toLowerCase()] || { file: atkName };
+        const asset = await loadAnimatedAsset(meta.file || atkName);
+        const autoW = asset ? asset.w : (cfg.arena.w || 180);
+        const autoH = asset ? asset.h : (cfg.arena.h || 150);
+
+        activeAttack = {
+            name: atkName, asset,
+            damage: meta.damage ?? 18,
+            duration: meta.duration ?? 480,
+            fps: meta.fps || null,
+            boxW: Math.max(48, Math.min(580, meta.boxW ?? autoW)),
+            boxH: Math.max(48, Math.min(245, meta.boxH ?? autoH)),
+            advanced: String(meta.mode || '').toLowerCase() === 'advanced',
+            freeSoul: false, warn: true, redShowing: false,
+            sound: meta.sound || '', bossAnim: meta.boss_anim || '',
+            dialogue: meta.dialogue || '', swoon: meta.swoon === true
+        };
+        targetArena.w = activeAttack.boxW;
+        targetArena.h = activeAttack.boxH;
+        snapArenaToTarget();
+        beginEnemyTurnBullets();
+    }
+
+    // --- INI Serializer ---
+    function serializeIni(cfg) {
+        const out = ['[BATTLE]'];
+        if (cfg.background) out.push(`background = ${cfg.background}`);
+        if (cfg.victoryText) out.push(`victoryText = ${cfg.victoryText}`);
+        if (cfg.gameOverText) out.push(`gameOverText = ${cfg.gameOverText}`);
+        out.push(`\n[ARENA]\nw = ${cfg.arena.w || 180}\nh = ${cfg.arena.h || 150}`);
+        if (cfg.audio && cfg.audio.music) {
+            out.push(`\n[AUDIO]\nmusic = ${cfg.audio.music}\nmusicVolume = ${cfg.audio.musicvolume ?? 0.45}\nsfxVolume = ${cfg.audio.sfxvolume ?? 0.7}`);
+        }
+        ['kris', 'susie', 'ralsei'].forEach(id => {
+            const p = cfg.party[id];
+            if (!p) return;
+            out.push(`\n[PARTY_${id.toUpperCase()}]`);
+            if (p.maxHp !== undefined) out.push(`maxHp = ${p.maxHp}`);
+            if (p.power !== undefined) out.push(`power = ${p.power}`);
+            if (p.def !== undefined) out.push(`def = ${p.def}`);
+            if (p.magic !== undefined) out.push(`magic = ${p.magic}`);
+        });
+        cfg.enemies.forEach(en => {
+            out.push(`\n[ENEMY]\nname = ${en.name}\nhp = ${en.hp}\ndef = ${en.def || 0}\nx = ${en.x}\ny = ${en.y}\nscale = ${en.scale || 2}`);
+            if (en.sprite) out.push(`sprite = ${en.sprite}`);
+            if (en.frameW) out.push(`frameW = ${en.frameW}`);
+            if (en.frameH) out.push(`frameH = ${en.frameH}`);
+            if (en.acts?.length) out.push(`acts = ${en.acts.join(', ')}`);
+            if (en.flavor?.length) en.flavor.forEach(f => out.push(`flavor = ${f}`));
+        });
+        Object.values(cfg.acts).forEach(a => {
+            out.push(`\n[ACT:${a.name}]\nmercy = ${a.mercy || 0}\ntired = ${Boolean(a.tired)}`);
+            if (a.text) out.push(`text = ${a.text}`);
+        });
+        out.push(`\n[ATTACKS]\nloop = ${cfg.attacks.loop ?? 'last'}`);
+        Object.entries(cfg.attacks.turns).forEach(([t, list]) => {
+            if (list.length) out.push(`${t} = ${list.join(', ')}`);
+        });
+        Object.values(cfg.attackMeta).forEach(m => {
+            out.push(`\n[ATTACK:${m.file}]`);
+            if (m.damage !== undefined) out.push(`damage = ${m.damage}`);
+            if (m.duration !== undefined) out.push(`duration = ${m.duration}`);
+            if (m.boxW) out.push(`boxW = ${m.boxW}`);
+            if (m.boxH) out.push(`boxH = ${m.boxH}`);
+            if (m.dialogue) out.push(`dialogue = ${m.dialogue}`);
+        });
+        return out.join('\n');
+    }
 })();
