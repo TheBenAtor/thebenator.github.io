@@ -8,7 +8,6 @@ function enablePersistentFullscreen() {
       } else if (elem.webkitRequestFullscreen) {
         elem.webkitRequestFullscreen();
       }
-      if (window.__makerMode) return;
     }
   };
 
@@ -17,7 +16,6 @@ function enablePersistentFullscreen() {
     if (!document.fullscreenElement) {
       window.addEventListener('pointerdown', tryFullscreen, { once: true });
       window.addEventListener('keydown', tryFullscreen, { once: true });
-      if (window.__makerMode || (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName))) return;
     }
   });
 
