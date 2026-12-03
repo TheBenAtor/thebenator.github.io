@@ -4220,7 +4220,6 @@ Promise.all([
         playSfx(enabled ? 'menu_select' : 'attack_start');
 
         if (enabled) {
-            if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
             ensureConfig();
             syncRuntimeToConfig();
             renderBottomTurns();
