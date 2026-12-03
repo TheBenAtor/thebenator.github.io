@@ -2835,9 +2835,21 @@ function beginPartyTurn() {
 // --- Rude Buster wave ---
 const WAVE_DELAY = 24;
 const WAVE_KEY_TOLERANCE = 40;
-const WAVE_MAX_LIFE = 180;
-const WAVE_TRAIL_DECAY = 0.08;
 const WAVE_BAND = { x0: 784, x1: 1457, y0: 346, y1: 409 };
+
+// The strip has 14 frames: 0-6 are the PURPLE gradient (Rude Buster), 7-13 are
+// the pink/red/orange gradient (RED Buster, a different spell). Only purple here.
+const WAVE_PURPLE_FRAMES = 7;
+const WAVE_TAIL_FRAMES = [3, 4, 5, 5];   // darker violets, used as the trail ages
+
+const WAVE_TRAVEL = 22;          // ticks from launch to impact
+const WAVE_EASE_POW = 2;         // ease-in power: slow pop-out, then accelerates hard
+const WAVE_SPEED_NORM = 28;      // px/tick that counts as "full speed" for stretch
+const WAVE_TRAIL_LIFE = 14;      // ticks a trail ghost lives
+const WAVE_IMPACT_TICKS = 34;    // total length of the end effect
+const WAVE_HIT_FX = 22;          // enemy shake/flash length
+const WAVE_SPARK_COLORS = ['#f4e6ff', '#e0a8ff', '#c24bff', '#8a3fd0'];
+const WAVE_RING_COLORS = ['#f4e6ff', '#c24bff', '#8a3fd0'];
 
 function enemyCenter(e) {
     if (e.asset) {
@@ -2847,69 +2859,120 @@ function enemyCenter(e) {
     return { x: e.x + 20, y: e.y + 20 };
 }
 
+const waveEase = t => Math.pow(t, WAVE_EASE_POW);
+
 function spawnRudeBusterWave(member, target, onHit) {
     const feetY = PARTY_FEET_Y[party.indexOf(member)];
     const x0 = PARTY_X + 40, y0 = feetY - 40;
     const c = enemyCenter(target);
     effects.push({
         delay: WAVE_DELAY, age: 0,
+        sx: x0, sy: y0,            // start of the current flight segment
         x: x0, y: y0,
+        e0: 0,                     // eased progress already used (for retargeting)
         angle: Math.atan2(c.y - y0, c.x - x0),
-        speed: 3,
+        stretch: 0.5, squashY: 1.3,
         trail: [],
-        hit: false,
+        hit: false, impact: null,
         target, onHit
     });
+}
+
+function spawnWaveImpact(e, cx, cy) {
+    const sparks = [];
+    for (let i = 0; i < 14; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const sp = 2 + Math.random() * 4;
+        sparks.push({
+            x: cx, y: cy,
+            vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp,
+            life: 16 + Math.floor(Math.random() * 14), max: 30,
+            color: WAVE_SPARK_COLORS[Math.floor(Math.random() * WAVE_SPARK_COLORS.length)]
+        });
+    }
+    e.impact = { age: 0, x: cx, y: cy, angle: e.angle, sparks };
 }
 
 function updateEffects() {
     if (!waveFrames) getWaveSheet();
 
+    enemies.forEach(en => { if (en.hitFx > 0) en.hitFx--; });
+
     for (let i = effects.length - 1; i >= 0; i--) {
         const e = effects[i];
         if (e.delay > 0) { e.delay--; continue; }
 
+        // age trail ghosts
         for (let j = e.trail.length - 1; j >= 0; j--) {
-            e.trail[j].alpha -= WAVE_TRAIL_DECAY;
-            if (e.trail[j].alpha <= 0) e.trail.splice(j, 1);
+            if (++e.trail[j].age >= WAVE_TRAIL_LIFE) e.trail.splice(j, 1);
         }
 
+        // end effect plays after the hit
         if (e.hit) {
-            if (e.trail.length === 0) effects.splice(i, 1);
-            continue;
-        }
-
-        if (waveFrames) {
-            e.trail.push({
-                x: e.x,
-                y: e.y,
-                frameIdx: Math.floor(e.age / 4) % waveFrames.length,
-                alpha: 0.65
+            const imp = e.impact;
+            imp.age++;
+            imp.sparks.forEach(p => {
+                p.x += p.vx; p.y += p.vy;
+                p.vx *= 0.9; p.vy *= 0.9;
+                p.life--;
             });
+            if (imp.age >= WAVE_IMPACT_TICKS && e.trail.length === 0) effects.splice(i, 1);
+            continue;
         }
 
         e.age++;
 
+        // target got spared mid-flight: retarget, continuing from where we are
         if (e.target.spared) {
             const next = activeEnemies()[0];
             if (!next) {
-                if (e.trail.length === 0) effects.splice(i, 1);
-                else e.hit = true;
+                e.hit = true;
+                e.impact = { age: WAVE_IMPACT_TICKS, x: e.x, y: e.y, angle: e.angle, sparks: [] };
                 continue;
             }
             e.target = next;
+            e.sx = e.x; e.sy = e.y;
+            e.e0 = waveEase(Math.min(1, (e.age - 1) / WAVE_TRAVEL));
         }
 
+        // --- movement curve: ease-in from start to just short of the target centre ---
         const c = enemyCenter(e.target);
-        e.angle = Math.atan2(c.y - e.y, c.x - e.x);
-        e.speed = Math.min(9, e.speed + 0.75);
-        e.x += Math.cos(e.angle) * e.speed;
-        e.y += Math.sin(e.angle) * e.speed;
+        const dirA = Math.atan2(c.y - e.sy, c.x - e.sx);
+        const halfW = waveFrames ? waveFrames[0].sw * SPRITE_SCALE / 2 : 44;
+        const ex = c.x - Math.cos(dirA) * halfW;   // apex (not centre) lands on the target
+        const ey = c.y - Math.sin(dirA) * halfW;
 
-        if (Math.hypot(c.x - e.x, c.y - e.y) <= Math.max(e.speed, 14) || e.age >= WAVE_MAX_LIFE) {
+        const t = Math.min(1, e.age / WAVE_TRAVEL);
+        const E = waveEase(t);
+        const q = e.e0 >= 1 ? 1 : (E - e.e0) / (1 - e.e0);
+        const px = e.x, py = e.y;
+        e.x = e.sx + (ex - e.sx) * q;
+        e.y = e.sy + (ey - e.sy) * q;
+
+        const dx = e.x - px, dy = e.y - py;
+        const spd = Math.hypot(dx, dy);
+        if (spd > 0.5) e.angle = Math.atan2(dy, dx);
+
+        // --- squash & stretch: pop in at launch, long and thin at speed ---
+        const sn = Math.min(1, spd / WAVE_SPEED_NORM);
+        const pop = Math.min(1, e.age / 5);
+        e.stretch = (1 + 1.6 * sn) * (0.5 + 0.5 * pop);
+        e.squashY = (1 - 0.3 * sn) * (1.25 - 0.25 * pop);
+
+        // --- trail ghost at the new position ---
+        e.trail.push({
+            x: e.x, y: e.y, angle: e.angle,
+            stretch: e.stretch, squashY: e.squashY,
+            frame: Math.floor(e.age / 2) % WAVE_PURPLE_FRAMES,
+            age: 0
+        });
+
+        if (t >= 1) {
             e.hit = true;
+            e.x = ex; e.y = ey;
+            spawnWaveImpact(e, c.x, c.y);
+            e.target.hitFx = WAVE_HIT_FX;
             if (e.onHit) e.onHit(e.target);
-            spawnPerfectStars(c.x, c.y);
         }
     }
 }
@@ -2972,38 +3035,103 @@ function getWaveSheet() {
     return waveSheet;
 }
 
+// Draws one wave frame rotated along its travel direction. The leading edge
+// (apex) stays anchored while the body stretches backwards.
+function drawWaveSprite(sheet, f, x, y, angle, stretch, squashY, alpha) {
+    const w = f.sw * SPRITE_SCALE, h = f.sh * SPRITE_SCALE;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.translate(Math.round(x), Math.round(y));
+    ctx.rotate(angle);
+    ctx.translate(w / 2, 0);
+    ctx.scale(stretch, squashY);
+    ctx.drawImage(sheet, f.sx, f.sy, f.sw, f.sh, -w, -h / 2, w, h);
+    ctx.restore();
+}
+
+// Chunky pixel-rounded square (corners notched) to match the sprite look
+function fillPixelSquare(cx, cy, size, notch) {
+    const h = size / 2;
+    ctx.fillRect(Math.round(cx - h + notch), Math.round(cy - h), Math.round(size - notch * 2), Math.round(size));
+    ctx.fillRect(Math.round(cx - h), Math.round(cy - h + notch), Math.round(size), Math.round(size - notch * 2));
+}
+
+function drawWaveImpact(sheet, e) {
+    const imp = e.impact, a = imp.age;
+    if (a >= WAVE_IMPACT_TICKS) return;
+
+    ctx.save();
+
+    // 1. impact flash: white-lavender square that pops out and fades, with a purple outline
+    if (a < 10) {
+        const k = a / 10;
+        const size = 36 + 56 * (1 - Math.pow(1 - k, 2));
+        ctx.globalAlpha = 1 - k;
+        ctx.fillStyle = '#8a3fd0';
+        fillPixelSquare(imp.x, imp.y, size + 8, 8);
+        ctx.fillStyle = '#f4e6ff';
+        fillPixelSquare(imp.x, imp.y, size, 6);
+    }
+
+    // 2. head squashes flat against the target (wide across, short along travel)
+    if (a < 6 && waveFrames) {
+        const k = a / 6;
+        const f = waveFrames[0];
+        drawWaveSprite(sheet, f, imp.x - f.sw * SPRITE_SCALE / 2, imp.y, imp.angle,
+            0.9 - 0.55 * k, 0.9 + 0.9 * k, 1 - k);
+    }
+
+    // 3. expanding broken rings, staggered, fading out
+    ctx.lineCap = 'butt';
+    for (let r = 0; r < WAVE_RING_COLORS.length; r++) {
+        const start = r * 3;
+        if (a < start) continue;
+        const k = (a - start) / (WAVE_IMPACT_TICKS - start);
+        const eased = 1 - Math.pow(1 - k, 2);
+        ctx.globalAlpha = 1 - k;
+        ctx.strokeStyle = WAVE_RING_COLORS[r];
+        ctx.lineWidth = Math.max(1, Math.round(5 * (1 - k)));
+        ctx.setLineDash([18, 10]);
+        ctx.lineDashOffset = -(a * (r % 2 ? -1.5 : 1.5));
+        ctx.beginPath();
+        ctx.arc(Math.round(imp.x), Math.round(imp.y), 16 + r * 8 + 62 * eased, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // 4. purple pixel sparks
+    imp.sparks.forEach(p => {
+        if (p.life <= 0) return;
+        ctx.globalAlpha = Math.min(1, p.life / 10);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(Math.round(p.x), Math.round(p.y), 4, 4);
+    });
+
+    ctx.restore();
+}
+
 function drawEffects() {
     const sheet = getWaveSheet();
     if (!sheet || !waveFrames) return;
     ctx.imageSmoothingEnabled = false;
-    const S = SPRITE_SCALE;
 
     effects.forEach(e => {
         if (e.delay > 0) return;
 
-        e.trail.forEach(t => {
-            const tf = waveFrames[t.frameIdx];
-            ctx.save();
-            ctx.globalAlpha = Math.max(0, t.alpha);
-            ctx.drawImage(
-                sheet,
-                tf.sx, tf.sy, tf.sw, tf.sh,
-                Math.round(t.x - tf.sw * S / 2),
-                Math.round(t.y - tf.sh * S / 2),
-                tf.sw * S, tf.sh * S
-            );
-            ctx.restore();
+        // trail: oldest first so the freshest ghost sits on top; tapers, darkens, fades
+        e.trail.forEach(g => {
+            const k = g.age / WAVE_TRAIL_LIFE;
+            const frame = g.age < 2 ? g.frame
+                : WAVE_TAIL_FRAMES[Math.min(WAVE_TAIL_FRAMES.length - 1, Math.floor((g.age - 2) / 3))];
+            drawWaveSprite(sheet, waveFrames[frame], g.x, g.y, g.angle,
+                g.stretch, g.squashY * (1 - 0.65 * k), 0.7 * (1 - k));
         });
 
         if (!e.hit) {
-            const f = waveFrames[Math.floor(e.age / 4) % waveFrames.length];
-            ctx.drawImage(
-                sheet,
-                f.sx, f.sy, f.sw, f.sh,
-                Math.round(e.x - f.sw * S / 2),
-                Math.round(e.y - f.sh * S / 2),
-                f.sw * S, f.sh * S
-            );
+            const f = waveFrames[Math.floor(e.age / 2) % WAVE_PURPLE_FRAMES];
+            drawWaveSprite(sheet, f, e.x, e.y, e.angle, e.stretch, e.squashY, 1);
+        } else if (e.impact) {
+            drawWaveImpact(sheet, e);
         }
     });
 }
@@ -3313,6 +3441,22 @@ function drawTPMeter() {
     ctx.fillText(tensionPoints >= 100 ? 'MAX' : `${Math.floor(tensionPoints)}%`, x - 25, y + 100);
 }
 
+// Lavender-white silhouette of an enemy frame, used for the Rude Buster hit flash
+function drawWhiteFlash(fc, x, y, w, h, alpha) {
+    const c = drawWhiteFlash.c || (drawWhiteFlash.c = document.createElement('canvas'));
+    c.width = fc.width; c.height = fc.height;
+    const g = c.getContext('2d');
+    g.drawImage(fc, 0, 0);
+    g.globalCompositeOperation = 'source-atop';
+    g.fillStyle = '#f4e6ff';
+    g.fillRect(0, 0, c.width, c.height);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(c, x, y, w, h);
+    ctx.restore();
+}
+
 function drawSprites() {
     party.forEach((p, i) => {
         const feetY = PARTY_FEET_Y[i];
@@ -3329,7 +3473,13 @@ function drawSprites() {
             const fc = e.asset.frames[frameIdx].canvas;
             const S = e.scale || 2;
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(fc, Math.round(e.x), Math.round(e.y), fc.width * S, fc.height * S);
+            const fx = e.hitFx || 0;
+            const shakeX = fx ? Math.round(Math.sin(fx * 1.9) * 6 * (fx / WAVE_HIT_FX)) : 0;
+            ctx.drawImage(fc, Math.round(e.x) + shakeX, Math.round(e.y), fc.width * S, fc.height * S);
+            if (fx > WAVE_HIT_FX - 6) {
+                drawWhiteFlash(fc, Math.round(e.x) + shakeX, Math.round(e.y), fc.width * S, fc.height * S,
+                    (fx - (WAVE_HIT_FX - 6)) / 6);
+            }
         } else {
             ctx.fillStyle = e.tired ? '#8888ff' : (e.mercy >= 100 ? '#ffff00' : '#00ff77');
             ctx.fillRect(e.x, e.y, 40, 40);
