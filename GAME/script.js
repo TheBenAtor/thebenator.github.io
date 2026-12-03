@@ -1,7 +1,9 @@
 function enablePersistentFullscreen() {
   const elem = document.documentElement;
+  let active = false;
 
   const tryFullscreen = () => {
+    if (window.__makerMode) return;
     if (!document.fullscreenElement && !document.webkitFullscreenElement) {
       if (elem.requestFullscreen) {
         elem.requestFullscreen().catch(() => {});
@@ -11,17 +13,37 @@ function enablePersistentFullscreen() {
     }
   };
 
-  // Re-attach listeners whenever the user exits fullscreen
+  const armListeners = () => {
+    if (active || window.__makerMode) return;
+    active = true;
+    window.addEventListener('pointerdown', tryFullscreen, { once: true });
+    window.addEventListener('keydown', tryFullscreen, { once: true });
+  };
+
+  const disarmListeners = () => {
+    active = false;
+    window.removeEventListener('pointerdown', tryFullscreen);
+    window.removeEventListener('keydown', tryFullscreen);
+  };
+
+  window.__setFullscreenEnforcement = (enabled) => {
+    if (enabled) {
+      if (!document.fullscreenElement && !document.webkitFullscreenElement) armListeners();
+    } else {
+      disarmListeners();
+    }
+  };
+
+  // Re-attach listeners whenever the user exits fullscreen (only if not in maker mode)
   document.addEventListener('fullscreenchange', () => {
-    if (!document.fullscreenElement) {
-      window.addEventListener('pointerdown', tryFullscreen, { once: true });
-      window.addEventListener('keydown', tryFullscreen, { once: true });
+    active = false;
+    if (!document.fullscreenElement && !window.__makerMode) {
+      armListeners();
     }
   });
 
   // Initial trigger
-  window.addEventListener('pointerdown', tryFullscreen, { once: true });
-  window.addEventListener('keydown', tryFullscreen, { once: true });
+  armListeners();
 }
 
 enablePersistentFullscreen();
@@ -32,13 +54,9 @@ const ctx = canvas.getContext('2d');
 const V_WIDTH = 640;
 const V_HEIGHT = 480;
 const FONT_FAMILY = '"Determination", monospace';
-// Both are declared with @font-face in index.html. The sizes are multiples that keep the pixels crisp.
 const BUBBLE_FONT = '13px "Determination Speech", "Determination", monospace';
 const DAMAGE_FONT = '21px "Determination Damage", "Determination", monospace';
 
-// Folder layout (all URLs are relative to index.html, which sits in the project root):
-//   GAME/ASSETS/  base game assets (party sprite sheets, fonts, background.gif, ...)
-//   MOD/          encounter.ini + ENEMY/ (enemy sprites) + ATTACKS/ (attack gifs / strip pngs) + BG/ (optional backgrounds)
 const ASSET_BASE = 'GAME/ASSETS/';
 const DEFAULT_BG_PATH = ASSET_BASE + 'background.gif';
 const MOD_BASE = 'MOD/';
@@ -55,7 +73,6 @@ const STATES = {
     GAME_OVER:      'GAME_OVER'
 };
 
-// Kris is the only one who can ACT. Susie and Ralsei get MAGIC instead.
 const ACTIONS_BY_MEMBER = {
     kris:   ['FIGHT', 'ACT',   'ITEM', 'SPARE', 'DEFEND'],
     susie:  ['FIGHT', 'MAGIC', 'ITEM', 'SPARE', 'DEFEND'],
@@ -63,7 +80,6 @@ const ACTIONS_BY_MEMBER = {
 };
 const ACTION_ICONS = { FIGHT: 'F', ACT: 'A', MAGIC: 'M', ITEM: 'I', SPARE: 'S', DEFEND: 'D' };
 
-// kind: damage | pacify | heal | mercy. 'mercy' spells are the S/R-Action "standard ACTs".
 const SPELLS = {
     kris:   [],
     susie:  [
@@ -77,14 +93,13 @@ const SPELLS = {
     ]
 };
 
-// Command order: 1 immediate (DEFEND), 2 ACT, 3 MAGIC/SPARE/ITEM, 4 FIGHT
 const PHASE = { DEFEND: 1, ACT: 2, MAGIC: 3, SPARE: 3, ITEM: 3, FIGHT: 4 };
 
 // ============================================================================
 // MOD ASSET REGISTRY & PURE-JS GIF DECODER
 // ============================================================================
-const modFiles = new Map(); // normalized relative path -> File object (from folder drop/picker)
-const assetCache = new Map(); // path -> { type: 'frames', frames: [{canvas, delayMs}], w, h }
+const modFiles = new Map();
+const assetCache = new Map();
 
 function normalizeModPath(p) {
     return p.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
@@ -100,11 +115,9 @@ function registerModFileList(fileList) {
     for (const file of fileList) {
         const rel = file.webkitRelativePath || file.name;
         const parts = rel.split('/');
-        // Strip top-level folder name if a directory was dropped/selected
         const stripped = parts.length > 1 ? parts.slice(1).join('/') : parts[0];
         const norm = normalizeModPath(stripped);
         modFiles.set(norm, file);
-        // Also index by basename as a convenient fallback
         const base = normalizeModPath(parts[parts.length - 1]);
         if (!modFiles.has(base)) modFiles.set(base, file);
 
@@ -116,9 +129,7 @@ function registerModFileList(fileList) {
 }
 
 // ============================================================================
-// ZIP MOD LOADER  (paste into GAME/script.js, right after registerModFileList)
-// Reads a .zip fully in the browser and hands the files to the same code path
-// that folder loading uses, so lookups stay case-insensitive with filename fallback.
+// ZIP MOD LOADER
 // ============================================================================
 async function inflateRaw(data) {
     if (typeof DecompressionStream === 'undefined') {
@@ -128,19 +139,16 @@ async function inflateRaw(data) {
     return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-// Returns File objects whose webkitRelativePath looks like "MOD/<path inside the mod>".
 async function zipToFiles(buffer) {
     const u8 = new Uint8Array(buffer);
     const dv = new DataView(buffer);
 
-    // 1. Find the End Of Central Directory record
     let eocd = -1;
     for (let i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65535); i--) {
         if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
     if (eocd < 0) throw new Error('Not a valid ZIP file.');
 
-    // 2. Read the central directory
     const count = dv.getUint16(eocd + 10, true);
     let p = dv.getUint32(eocd + 16, true);
     const decoder = new TextDecoder();
@@ -162,13 +170,11 @@ async function zipToFiles(buffer) {
         entries.push({ name, method, csize, localOffset });
     }
 
-    // 3. Work out where the mod root is (the folder that holds encounter.ini)
     const iniEntry = entries
         .filter(e => /(^|\/)encounter\.(ini|txt)$/i.test(e.name))
         .sort((a, b) => a.name.length - b.name.length)[0];
     const root = iniEntry ? iniEntry.name.slice(0, iniEntry.name.lastIndexOf('/') + 1) : '';
 
-    // 4. Extract everything
     const files = [];
     for (const e of entries) {
         const lh = e.localOffset;
@@ -181,7 +187,6 @@ async function zipToFiles(buffer) {
 
         const rel = e.name.startsWith(root) ? e.name.slice(root.length) : e.name;
         const file = new File([data], rel.split('/').pop());
-        // registerModFileList() strips the first path segment (the folder name), so give it one.
         Object.defineProperty(file, 'webkitRelativePath', { value: 'MOD/' + rel });
         files.push(file);
     }
@@ -198,9 +203,6 @@ function isAbsoluteUrl(p) {
     return /^(https?:|data:|blob:|\/)/i.test(p);
 }
 
-// URLs to try when a mod asset is fetched over HTTP, most specific first.
-// "ENEMY/boss.png" -> MOD/ENEMY/boss.png. A bare "boss.png" also tries MOD/ENEMY/boss.png
-// (or MOD/ATTACKS/ for attacks, MOD/BG/ for backgrounds) so mods can skip the folder name.
 function modUrlCandidates(path, kind) {
     if (isAbsoluteUrl(path)) return [path];
     const clean = path.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -284,7 +286,7 @@ function decodeGifBuffer(buffer) {
     const width = readU16();
     const height = readU16();
     const lsdPacked = readByte();
-    pos += 2; // bgColorIndex, pixelAspect
+    pos += 2;
 
     const gct = (lsdPacked & 0x80) ? readColorTable(1 << ((lsdPacked & 0x07) + 1)) : null;
 
@@ -299,18 +301,18 @@ function decodeGifBuffer(buffer) {
 
     while (pos < bytes.length) {
         const blockType = readByte();
-        if (blockType === 0x3B) break; // Trailer
+        if (blockType === 0x3B) break;
 
-        if (blockType === 0x21) { // Extension
+        if (blockType === 0x21) {
             const label = readByte();
-            if (label === 0xF9) { // Graphic Control Extension
-                readByte(); // block size (4)
+            if (label === 0xF9) {
+                readByte();
                 const packed = readByte();
                 gce.disposal = (packed >> 2) & 0x07;
                 gce.hasTrans = (packed & 0x01) !== 0;
                 gce.delay = readU16();
                 gce.transIndex = readByte();
-                readByte(); // terminator
+                readByte();
             } else {
                 let len;
                 while ((len = readByte()) > 0) pos += len;
@@ -318,7 +320,7 @@ function decodeGifBuffer(buffer) {
             continue;
         }
 
-        if (blockType === 0x2C) { // Image Descriptor
+        if (blockType === 0x2C) {
             const left = readU16();
             const top = readU16();
             const w = readU16();
@@ -334,7 +336,6 @@ function decodeGifBuffer(buffer) {
 
             const prevSnapshot = gce.disposal === 3 ? new Uint8ClampedArray(masterImg.data) : null;
 
-            // De-interlace row mapping if needed
             const rowMap = new Int32Array(h);
             if (!interlaced) {
                 for (let y = 0; y < h; y++) rowMap[y] = y;
@@ -374,7 +375,6 @@ function decodeGifBuffer(buffer) {
                 delayMs: Math.max(20, (gce.delay || 6) * 10)
             });
 
-            // Disposal
             if (gce.disposal === 2) {
                 for (let y = 0; y < h; y++) {
                     const dy = top + y;
@@ -464,7 +464,6 @@ function lzwDecode(minCodeSize, data, pixelCount) {
     return out;
 }
 
-// Loads a .gif (all frames), a _stripN.png, or a single image into uniform frame canvases
 async function loadAnimatedAsset(path, stripCountHint = 0, kind = 'attack') {
     if (!path) return null;
     const key = `${kind}|${normalizeModPath(path)}|${stripCountHint}`;
@@ -501,10 +500,10 @@ async function loadAnimatedAsset(path, stripCountHint = 0, kind = 'attack') {
 }
 
 // ============================================================================
-// BATTLE BACKGROUND LOADER (MOD GIF/PNG WITH FALLBACK TO GAME/ASSETS/background.gif)
+// BATTLE BACKGROUND LOADER
 // ============================================================================
 let defaultBgAsset = null;
-let activeBg = null; // { asset, frameIdx, frameTimerMs, fps }
+let activeBg = null;
 
 async function loadDefaultBackground() {
     if (defaultBgAsset) return defaultBgAsset;
@@ -515,9 +514,7 @@ async function loadDefaultBackground() {
             defaultBgAsset = decodeGifBuffer(buf);
             return defaultBgAsset;
         }
-    } catch (_) {
-        // Fallback for file:// where fetch() may be blocked by browser CORS
-    }
+    } catch (_) {}
     try {
         const img = await loadImageUrl(DEFAULT_BG_PATH);
         defaultBgAsset = {
@@ -536,7 +533,6 @@ async function setBattleBackground(path = null, fps = null) {
     const fallback = await loadDefaultBackground();
     if (epoch !== battleEpoch) return;
 
-    // Immediately show default background so there is no blank frame while a mod background loads
     if (!activeBg && fallback) {
         activeBg = { asset: fallback, frameIdx: 0, frameTimerMs: 0, fps: null };
     }
@@ -581,10 +577,6 @@ function drawBackground() {
 // ============================================================================
 // AUDIO: MUSIC, SOUND EFFECTS & ATTACK WARNINGS
 // ============================================================================
-// Each sound is picked in this order:
-//   1. the mod's file from the [AUDIO] section of its INI
-//   2. the base game file GAME/ASSETS/<sound name>.wav, .ogg or .mp3
-// With neither, that sound is silent.
 const BASE_AUDIO_EXTENSIONS = ['wav', 'ogg', 'mp3'];
 
 const SOUND_NAMES = [
@@ -596,21 +588,19 @@ const SOUND_NAMES = [
     'rude_buster_swing', 'rude_buster_hit'
 ];
 
-// Sounds that fall back to an older sound when they have no file of their own,
-// so mods and base sets made before these existed keep working.
 const SFX_FALLBACKS = {
-    rude_buster_swing: 'magic',     // Susie casts Rude Buster
-    rude_buster_hit:   'enemy_hit'  // the Rude Buster wave lands
+    rude_buster_swing: 'magic',
+    rude_buster_hit:   'enemy_hit'
 };
 
 const audioPrefs = { muted: false };
 try { audioPrefs.muted = localStorage.getItem('battleMuted') === '1'; } catch (_) {}
 
 let audioCtx = null, masterGain = null, musicGain = null, sfxGain = null;
-const audioCache = new Map(); // mod path -> Promise<AudioBuffer|null>
-const sfxOverrides = new Map(); // sound name -> AudioBuffer | 'none'
-const baseCache = new Map(); // sound name -> Promise<AudioBuffer|null>
-const baseSfx = new Map(); // sound name -> AudioBuffer from GAME/ASSETS
+const audioCache = new Map();
+const sfxOverrides = new Map();
+const baseCache = new Map();
+const baseSfx = new Map();
 let musicSource = null, musicKey = null, musicToken = 0;
 let muteNoticeFrames = 0;
 
@@ -629,7 +619,6 @@ function getAudioContext() {
     return audioCtx;
 }
 
-// Browsers keep audio locked until the first key press, click or tap.
 function unlockAudio() {
     const ac = getAudioContext();
     if (ac && ac.state !== 'running' && !document.hidden) ac.resume().catch(() => {});
@@ -697,7 +686,6 @@ function playBuffer(buffer) {
 }
 
 function playSfx(name) {
-    // Skipped while locked, otherwise queued sounds would all burst out on unlock
     if (!audioCtx || audioCtx.state !== 'running') return;
     const override = sfxOverrides.get(name);
     if (override === 'none') return;
@@ -706,7 +694,6 @@ function playSfx(name) {
     else if (SFX_FALLBACKS[name]) playSfx(SFX_FALLBACKS[name]);
 }
 
-// One-off sound given by file path (per-attack "sound = ..." setting)
 async function playFileSfx(path) {
     if (!getAudioContext() || isNone(path)) return;
     const epoch = battleEpoch;
@@ -726,7 +713,6 @@ function stopMusic() {
     }
 }
 
-// path: a file in MOD/AUDIO/, empty for the base game music, or "none" for silence
 async function playMusic(path, restart = false) {
     if (!getAudioContext()) return;
     const key = path ? String(path) : 'base';
@@ -736,7 +722,7 @@ async function playMusic(path, restart = false) {
     const token = musicToken;
     if (isNone(key)) return;
     let buffer = key === 'base' ? null : await loadModAudio(key);
-    if (token !== musicToken) return; // another track was requested while loading
+    if (token !== musicToken) return;
     if (!buffer) buffer = await loadBaseAudio('music');
     if (token !== musicToken) return;
     if (!buffer) return;
@@ -747,7 +733,6 @@ async function playMusic(path, restart = false) {
     musicSource.start();
 }
 
-// Reads [AUDIO] for the current mod and preloads its files
 function setupBattleAudio(mod, music) {
     if (!getAudioContext()) return;
     const cfg = (mod && mod.audio) || {};
@@ -773,7 +758,6 @@ function setupBattleAudio(mod, music) {
     playMusic(music, true);
 }
 
-// --- Red (#FF0000) warning pixels -------------------------------------------
 function frameHasWarning(frame) {
     if (frame.hasWarning === undefined) {
         const { width, height } = frame.canvas;
@@ -789,7 +773,6 @@ function frameHasWarning(frame) {
     return frame.hasWarning;
 }
 
-// Plays when red appears; red held across several frames only warns once
 function updateAttackWarning() {
     const a = activeAttack;
     if (!a || !a.asset || !a.warn) return;
@@ -1009,8 +992,6 @@ const susieSheet = loadSheet(
     assets(['susie-sheet.png', 'susie-sheet_4.png', 'susie-sheet_4.jpg', 'susie-sheet_3.png', 'susie-sheet_3.jpg', 'susie-sheet.jpg'])
 );
 
-// Party panel name labels: one sheet with KRIS / SUSIE / RALSEI side by side (white pixel text).
-// Rects are [sx, sy, sw, sh] in the sheet's native pixels.
 const namesSheet = loadSheet(assets(['names.png']));
 const NAME_RECTS = {
     kris:   [1,   1, 43, 15],
@@ -1019,8 +1000,6 @@ const NAME_RECTS = {
 };
 const DEFAULT_NAMES = { kris: 'KRIS', susie: 'SUSIE', ralsei: 'RALSEI' };
 
-// Draws the pixel-art name image; returns false (so the caller can use font text) if the
-// image isn't loaded or the INI renamed the member (custom names have no image).
 function drawNameImage(member, x, y) {
     const r = NAME_RECTS[member.id];
     const img = namesSheet.img;
@@ -1036,7 +1015,6 @@ function drawNameImage(member, x, y) {
 // ============================================================================
 const battleSprSheet = loadSheet(assets(['battlespr.png']));
 
-// [sx, sy, sw, sh] in spritesheet.png
 const ACTION_SPRITES = {
     FIGHT:  { normal: [64,  87,  31, 26], active: [0,  54, 31, 32], off: [32,  120, 31, 26] },
     ACT:    { normal: [102, 0,   31, 26], active: [32, 54, 31, 32], off: [64,  120, 31, 26] },
@@ -1061,7 +1039,6 @@ function drawActionButtonSprite(act, x, y, isSelected, isDisabled = false) {
     return true;
 }
 
-// Party panel head icons [sx, sy, sw, sh] from spritesheet.png
 const PARTY_HEAD_SPRITES = {
     kris:   { normal: [134, 81, 30, 25], down: [134, 107, 30, 25] },
     susie:  { normal: [35,  26, 33, 25], down: [35,  0,   34, 25] },
@@ -1083,32 +1060,30 @@ function drawPartyHeadSprite(member, x, y) {
     return true;
 }
 
-// Queued action mini-icons [sx, sy, sw, sh]
-// Supports per-member color variants (cyan = Kris, pink = Susie, green = Ralsei)
 const QUEUED_ACTION_SPRITES = {
     kris: {
-        FIGHT:  [105, 147, 19, 20], // F-k
-        ACT:    [166, 98,  16, 18], // K-A
-        ITEM:   [166, 0,   17, 19], // K-I
-        SPARE:  [166, 117, 15, 15], // K-S
-        DEFEND: [84,  147, 20, 20], // K-D
-        MAGIC:  [0,   147, 20, 22]  // fallback to R-M if ever needed
+        FIGHT:  [105, 147, 19, 20],
+        ACT:    [166, 98,  16, 18],
+        ITEM:   [166, 0,   17, 19],
+        SPARE:  [166, 117, 15, 15],
+        DEFEND: [84,  147, 20, 20],
+        MAGIC:  [0,   147, 20, 22]
     },
     susie: {
-        FIGHT:  [125, 147, 19, 20], // S-F
-        ACT:    [166, 60,  16, 18], // S-A
-        ITEM:   [166, 20,  17, 19], // S-I
-        SPARE:  [166, 133, 15, 15], // S-S
-        DEFEND: [63,  147, 20, 20], // S-D
-        MAGIC:  [21,  147, 20, 22]  // S-M
+        FIGHT:  [125, 147, 19, 20],
+        ACT:    [166, 60,  16, 18],
+        ITEM:   [166, 20,  17, 19],
+        SPARE:  [166, 133, 15, 15],
+        DEFEND: [63,  147, 20, 20],
+        MAGIC:  [21,  147, 20, 22]
     },
     ralsei: {
-        FIGHT:  [145, 147, 19, 20], // R-F
-        ACT:    [166, 79,  16, 18], // R-A
-        ITEM:   [166, 40,  17, 19], // R-I
-        SPARE:  [166, 149, 15, 15], // R-S
-        DEFEND: [42,  147, 20, 20], // R-D
-        MAGIC:  [0,   147, 20, 22]  // R-M
+        FIGHT:  [145, 147, 19, 20],
+        ACT:    [166, 79,  16, 18],
+        ITEM:   [166, 40,  17, 19],
+        SPARE:  [166, 149, 15, 15],
+        DEFEND: [42,  147, 20, 20],
+        MAGIC:  [0,   147, 20, 22]
     }
 };
 
@@ -1138,7 +1113,6 @@ const activePanelGifs = {
     ralsei: { file: 'rals-active.gif',  asset: null, frameIdx: 0, timerMs: 0 }
 };
 
-// Decode all three GIFs using the engine's built-in GIF decoder
 Object.values(activePanelGifs).forEach(async (entry) => {
     try {
         const res = await fetch(ASSET_BASE + entry.file);
@@ -1146,7 +1120,6 @@ Object.values(activePanelGifs).forEach(async (entry) => {
             entry.asset = decodeGifBuffer(await res.arrayBuffer());
         }
     } catch (_) {
-        // Fallback if opened via file:// where fetch() is blocked
         const img = await loadImageUrl(ASSET_BASE + entry.file).catch(() => null);
         if (img) {
             entry.asset = { frames: [{ canvas: img, delayMs: 80 }], w: img.naturalWidth, h: img.naturalHeight };
@@ -1167,9 +1140,9 @@ function updateActivePanelGifs() {
     });
 }
 
-const SPRITE_SCALE = 2;            // the sheets are native-res; the game draws them at 2x
-const PARTY_X = 135;               // x of the party's feet (clear of the TP meter and Susie's axe)
-const PARTY_FEET_Y = [98, 182, 266]; // 84px apart: idle sprites are ~76-86px tall, so nobody overlaps
+const SPRITE_SCALE = 2;
+const PARTY_X = 135;
+const PARTY_FEET_Y = [98, 182, 266];
 
 // --- Frame & Animation Definitions -------------------------------------------
 const KRIS_FRAMES = {
@@ -1573,9 +1546,8 @@ function stepAnimation(m) {
     m.sx += (target - m.sx) * 0.194;
 }
 
-// Party panel heights: active member = full (1), everyone else = half (0).
 const PANEL_FULL_H = 80, PANEL_HALF_H = 40, PANEL_BOTTOM = 360;
-const PANEL_SNAP = 0.35; // higher = snappier (0.2 smooth, 0.5 very abrupt)
+const PANEL_SNAP = 0.35;
 
 function updatePartyPanels() {
     const choosing = currentState === STATES.ACTION_SELECT || currentState === STATES.SUB_MENU;
@@ -1662,7 +1634,6 @@ async function setupEnemyVisuals(enemy) {
     if (!asset || asset.frames.length === 0) return;
     enemy.asset = asset;
 
-    // Build named animations from [ENEMY_ANIM:name] blocks or default to all frames
     const builtAnims = {};
     for (const [animName, def] of Object.entries(enemy.anims || {})) {
         builtAnims[animName] = {
@@ -1737,17 +1708,16 @@ let stepQueue, fightQueue, stepTimer, delayed;
 let attackTracks, starParticles;
 let bullets, enemyTurnTimer, soulInvuln, soulGrazing;
 let effects = [];
-let popups = []; // floating damage / heal / miss / mercy text
+let popups = [];
 const queuedCommands = [];
 
-// Phase & GIF attack state
 let totalTurn = 1;
 let phaseTurn = 1;
 let currentPhaseIndex = 0;
 let triggeredPhaseNums = new Set();
-let pendingDialogue = null; // { text, speaker, onDone }
+let pendingDialogue = null;
 let dialogueCharCount = 0;
-let activeAttack = null; // { file, asset, damage, duration, fps, elapsedMs, frameIdx, frameTimerMs }
+let activeAttack = null;
 let targetArena = { w: 180, h: 150 };
 
 const TARGET_LINE_X = 110;
@@ -1755,7 +1725,6 @@ const arena = { x: 230, y: 115, w: 180, h: 150 };
 const soul = { x: 320, y: 190, radius: 6, speed: 1.5 };
 const keys = {};
 
-// Offscreen collision canvas sized strictly to the battle arena
 const hitCanvas = document.createElement('canvas');
 const hitCtx = hitCanvas.getContext('2d', { willReadFrequently: true });
 
@@ -1764,12 +1733,10 @@ function initBattle() {
     battleEpoch++;
     preparingEnemyTurn = false;
 
-    // 0. Load mod background (.gif or .png) or fall back to GAME/ASSETS/background.gif
     const modBg = mod && (mod.background || mod.bg);
     const modBgFps = mod && (mod.bgFps || mod.backgroundFps);
     setBattleBackground(modBg, modBgFps);
 
-    // 1. Party setup (supports INI overrides for maxHp, power, def, magic, color, name)
     const baseParty = [
         { id: 'kris',   name: 'KRIS',   hp: 90,  maxHp: 90,  power: 35, def: 0, magic: 0,  color: '#00ffff' },
         { id: 'susie',  name: 'SUSIE',  hp: 110, maxHp: 110, power: 50, def: 0, magic: 10, color: '#ff00ff' },
@@ -1792,7 +1759,6 @@ function initBattle() {
         };
     });
 
-    // 2. Enemies / Boss setup
     if (mod && mod.enemies.length > 0) {
         enemies = mod.enemies.map(e => ({
             ...e,
@@ -1817,7 +1783,6 @@ function initBattle() {
         ];
     }
 
-    // 3. Arena defaults
     targetArena.w = (mod && mod.arena.w) || 180;
     targetArena.h = (mod && mod.arena.h) || 150;
     arena.w = targetArena.w;
@@ -1864,7 +1829,6 @@ function initBattle() {
     soulInvuln = 0;
     soulGrazing = false;
 
-    // Preload attack GIFs referenced in the INI so there is zero stutter mid-battle
     if (mod) {
         const allFiles = new Set();
         const collectSeq = seq => {
@@ -1917,15 +1881,12 @@ function resizeCanvas() {
     const cssW = window.innerWidth;
     const cssH = window.innerHeight;
 
-    // 1. Set the internal drawing buffer to native physical pixels
     canvas.width = Math.round(cssW * dpr);
     canvas.height = Math.round(cssH * dpr);
 
-    // 2. Keep the CSS layout size matched to the viewport
     canvas.style.width = `${cssW}px`;
     canvas.style.height = `${cssH}px`;
 
-    // 3. Recompute virtual-to-physical scale and centering offsets
     scale = Math.min(canvas.width / V_WIDTH, canvas.height / V_HEIGHT);
     offsetX = (canvas.width - V_WIDTH * scale) / 2;
     offsetY = (canvas.height - V_HEIGHT * scale) / 2;
@@ -1935,6 +1896,7 @@ resizeCanvas();
 
 // --- Keyboard ---
 window.addEventListener('keydown', (e) => {
+    if (window.__makerMode || (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName))) return;
     const key = e.key.toLowerCase();
     keys[key] = true;
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) e.preventDefault();
@@ -2238,7 +2200,6 @@ function runSpell(cmd) {
     switch (s.kind) {
         case 'damage': {
             playSfx('rude_buster_swing');
-            // Scales with Susie's magic stat (default magic=10 gives original 2.5x multiplier)
             const mult = 2.5 + Math.max(0, (m.magic || 0) - 10) * 0.05;
             spawnRudeBusterWave(m, t, hitTarget => {
                 applyDamage(m, hitTarget, mult, 'rude_buster_hit');
@@ -2250,7 +2211,6 @@ function runSpell(cmd) {
             if (t.tired) spareEnemy(t);
             break;
         case 'heal':
-            // Scales with Ralsei's magic stat (default magic=20 heals 40 HP)
             healMember(t, 20 + (m.magic || 0));
             playSfx('heal');
             break;
@@ -2278,7 +2238,6 @@ function healMember(member, amount) {
     else popupOnMember(member, amount, POPUP_COLORS.heal, { digits: true });
 }
 
-// Enemy state changes that also flash a battle message
 function setTired(enemy) {
     if (enemy.tired) return;
     enemy.tired = true;
@@ -2481,7 +2440,6 @@ function pickAttackForTurn(seq, turn) {
 let preparingEnemyTurn = false;
 let battleEpoch = 0;
 
-// Guarded wrapper: updateExecution() calls this every frame, and the real work is async.
 function prepareEnemyTurn() {
     if (preparingEnemyTurn) return;
     preparingEnemyTurn = true;
@@ -2497,7 +2455,6 @@ function prepareEnemyTurn() {
 
 async function prepareEnemyTurnImpl() {
     const epoch = battleEpoch;
-    // 1. Check if a boss phase transition just occurred
     const newPhase = evaluatePhaseTriggers();
     const boss = activeEnemies()[0] || enemies[0];
     if (newPhase) {
@@ -2509,7 +2466,6 @@ async function prepareEnemyTurnImpl() {
         }
     }
 
-    // 2. Pick this turn's GIF/image attack from the active phase (or global [ATTACKS])
     const seq = getCurrentAttackSequence();
     const atkName = pickAttackForTurn(seq, phaseTurn);
     const meta = (atkName && loadedModConfig && loadedModConfig.attackMeta[atkName.toLowerCase()]) || {};
@@ -2517,10 +2473,9 @@ async function prepareEnemyTurnImpl() {
     let asset = null;
     if (atkName) {
         asset = await loadAnimatedAsset(meta.file || atkName);
-        if (epoch !== battleEpoch) return; // battle was restarted / mod reloaded while loading
+        if (epoch !== battleEpoch) return;
     }
 
-    // Advanced mode: a full-screen 640x480 GIF that is not tied to the battle box
     const advanced = String(meta.mode || '').toLowerCase() === 'advanced';
     let error = '';
     if (advanced) {
@@ -2530,11 +2485,11 @@ async function prepareEnemyTurnImpl() {
         else if (asset.w !== V_WIDTH || asset.h !== V_HEIGHT) error = `${file} is ${asset.w}x${asset.h}, needs ${V_WIDTH}x${V_HEIGHT}`;
         if (error) {
             console.error(`Advanced attack "${atkName}": ${error}`);
-            asset = null; // the built-in bullets play instead
+            asset = null;
         }
     }
     const warn = !isNone(meta.warn ?? true);
-    if (asset && warn) asset.frames.forEach(frameHasWarning); // scan before the turn to avoid stutter
+    if (asset && warn) asset.frames.forEach(frameHasWarning);
 
     const defaultW = (loadedModConfig && loadedModConfig.arena.w) || 180;
     const defaultH = (loadedModConfig && loadedModConfig.arena.h) || 150;
@@ -2547,7 +2502,6 @@ async function prepareEnemyTurnImpl() {
         damage: meta.damage ?? 18,
         duration: meta.duration ?? 480,
         fps: meta.fps || null,
-        // Box auto-matches the attack GIF/image size. [ATTACK] boxW/boxH still work as optional overrides.
         boxW: Math.max(48, Math.min(580, meta.boxW ?? autoW)),
         boxH: Math.max(48, Math.min(245, meta.boxH ?? autoH)),
         advanced: advanced && !error,
@@ -2561,7 +2515,6 @@ async function prepareEnemyTurnImpl() {
         swoon: meta.swoon === true
     } : null;
 
-    // Set target arena size (smoothly resizes during dialogue, or snaps immediately if no dialogue)
     targetArena.w = activeAttack ? activeAttack.boxW : ((loadedModConfig && loadedModConfig.arena.w) || 180);
     targetArena.h = activeAttack ? activeAttack.boxH : ((loadedModConfig && loadedModConfig.arena.h) || 150);
 
@@ -2604,7 +2557,6 @@ function updateEnemyDialogue() {
         const now = Math.floor(dialogueCharCount);
         if (now !== shown && now % 3 === 0 && pendingDialogue.text[now - 1] !== ' ') playSfx('text');
     }
-    // Smoothly lerp the bullet board to the upcoming attack's dimensions while the boss talks
     arena.w += (targetArena.w - arena.w) * 0.18;
     arena.h += (targetArena.h - arena.h) * 0.18;
     arena.x = Math.round(V_WIDTH / 2 - arena.w / 2);
@@ -2635,7 +2587,7 @@ function beginEnemyTurnBullets() {
     }
     playSfx('attack_start');
     if (activeAttack && activeAttack.sound) playFileSfx(activeAttack.sound);
-    updateAttackWarning(); // frame 1 may already be red
+    updateAttackWarning();
 
     const targets = consciousParty();
     activeEnemies().forEach(e => {
@@ -2654,7 +2606,6 @@ function beginEnemyTurnBullets() {
 // ============================================================================
 // ENEMY TURN & OFFSCREEN PIXEL COLLISION
 // ============================================================================
-// Screen rectangle the attack frame covers: the whole screen in advanced mode, else the box
 function attackArea() {
     return activeAttack && activeAttack.advanced ? { x: 0, y: 0, w: V_WIDTH, h: V_HEIGHT } : arena;
 }
@@ -2690,7 +2641,6 @@ function checkAttackPixels(frameCanvas) {
             const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
             if (a < 128) continue;
 
-            // Detect White (normal), Cyan (hurt if moving), Orange (hurt if still)
             const isWhite  = r > 230 && g > 230 && b > 230;
             const isCyan   = r < 80  && g > 200 && b > 220;
             const isOrange = r > 220 && g > 100 && g < 190 && b < 80;
@@ -2724,7 +2674,6 @@ function updateEnemyTurn() {
     if (soulInvuln > 0) soulInvuln--;
     let grazing = false;
 
-    // Mode A: GIF / Image pixel-based attack pattern
     if (activeAttack && activeAttack.asset && activeAttack.asset.frames.length > 0) {
         const frames = activeAttack.asset.frames;
         const curFrame = frames[activeAttack.frameIdx % frames.length];
@@ -2747,7 +2696,6 @@ function updateEnemyTurn() {
             grazing = true;
         }
     } else {
-        // Mode B: Fallback built-in aimed bullets (when no GIF attack is active)
         if (enemyTurnTimer % 50 === 0 && enemyTurnTimer > 60) {
             activeEnemies().forEach(e => {
                 const angle = Math.atan2(soul.y - (e.y + 20), soul.x - e.x);
@@ -2800,7 +2748,6 @@ function damageParty(preferred, baseDamage = 18) {
     if (SPRITE_CONFIGS[victim.id] && !victim.defending) playOneShot(victim, 'hurt');
 
     if (victim.hp <= 0) {
-        // Dropping a full max-HP below zero (or an attack marked swoon = true) is a SWOON, not a plain DOWN
         const swooned = victim.hp <= -victim.maxHp || Boolean(activeAttack && activeAttack.swoon);
         victim.hp = -Math.ceil(victim.maxHp * 0.5);
         victim.downed = true;
@@ -3064,37 +3011,30 @@ function drawEffects() {
 // DAMAGE / HEAL / MISS / MERCY POPUPS
 // ============================================================================
 const POPUP_COLORS = { damage: '#ffffff', miss: '#ffffff', heal: '#00ff00', mercy: '#ffff00' };
-const POPUP_LIFE = 75;    // frames on screen (60 per second)
-const POPUP_FADE = 20;    // the last frames fade out while drifting upward
-const POPUP_SPACING = 28; // vertical gap when several popups share one target
-const POPUP_LIGHTEN = 0.5; // 0 = the character's exact color, 1 = white
+const POPUP_LIFE = 75;
+const POPUP_FADE = 20;
+const POPUP_SPACING = 28;
+const POPUP_LIGHTEN = 0.5;
 
-// Mixes any CSS color (the INI can set party colors) toward white
 const colorParser = document.createElement('canvas').getContext('2d');
 function lightenColor(color, amount = POPUP_LIGHTEN) {
-    colorParser.fillStyle = '#ffffff'; // stays if the color is invalid
+    colorParser.fillStyle = '#ffffff';
     colorParser.fillStyle = color;
-    const c = colorParser.fillStyle;   // normalized to "#rrggbb" or "rgba(r, g, b, a)"
+    const c = colorParser.fillStyle;
     const rgb = c.startsWith('#')
         ? [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16))
         : c.match(/[\d.]+/g).slice(0, 3).map(Number);
     return '#' + rgb.map(v => Math.round(v + (255 - v) * amount).toString(16).padStart(2, '0')).join('');
 }
 
-// ----------------------------------------------------------------------------
-// BATTLE MESSAGE SPRITES (GAME/ASSETS/battlemessages.png)
-// Used in preference to the font. If the sheet is missing (or can't be read, e.g. on file://)
-// every popup falls back to the Determination-font text it had before.
-// ----------------------------------------------------------------------------
 const msgSheet = loadSheet(assets(['battlemessages.png']), [138, 90, 157]);
 
-// [sx, sy, sw, sh] in the sheet's native pixels
 const MSG_RECTS = {
     miss:     [8,   8,   83,  20],
     down:     [93,  8,   83,  20],
     max:      [178, 8,   83,  20],
     up:       [263, 8,   83,  20],
-    mercy100: [8,   30,  83,  20],   // "+100%"
+    mercy100: [8,   30,  83,  20],
     recruit:  [93,  30,  83,  20],
     lost:     [178, 30,  83,  20],
     frozen:   [263, 30,  83,  20],
@@ -3103,8 +3043,7 @@ const MSG_RECTS = {
     awake:    [178, 52,  83,  20],
     doki:     [263, 52,  83,  20],
     purified: [8,   74,  90,  20],
-    oldman:   [8,   96,  140, 41],   // "RECRUITED BY OLDMAN"
-    // Japanese variants (select with  messageLang = jp  under [BATTLE])
+    oldman:   [8,   96,  140, 41],
     friend:   [8,   221, 83,  20],
     jiisan:   [8,   243, 140, 41],
     fell:     [8,   305, 84,  20],
@@ -3114,7 +3053,6 @@ const MSG_JP = { recruit: 'friend', oldman: 'jiisan', swoon: 'fell', doki: 'doki
 const MSG_ALIASES = { '100': 'mercy100', 'mercy': 'mercy100', 'recruited': 'recruit', 'recruitedbyoldman': 'oldman',
                       'down': 'down', 'downed': 'down', 'ko': 'down', 'fell': 'swoon' };
 
-// Text used when the sprite sheet isn't available
 const MSG_FALLBACK = {
     miss: ['miss', '#ffffff'],        down: ['down', '#ff3030'],     max: ['max', '#00ff00'],
     up: ['up', '#00ff00'],            mercy100: ['+100%', '#ffff00'], recruit: ['recruit', '#ffff00'],
@@ -3123,12 +3061,10 @@ const MSG_FALLBACK = {
     purified: ['purified', '#ffffff'], oldman: ['recruited by oldman', '#00ff21']
 };
 
-// Number font: 20x20 cells, 22px apart, starting at x = 8
 const NUM_X0 = 8, NUM_PITCH = 22, NUM_SIZE = 20, NUM_ADVANCE = 17;
 const NUM_ROWS = { white: 401, yellow: 425, pink: 447 };
 const NUM_CHARS = { white: '0123456789+-%', yellow: '0123456789+-%/F$', pink: '0123456789+-%/P$' };
 
-// Normalizes "+100%", "Recruited By Oldman", "FROZEN"... to a key of MSG_RECTS (or null)
 function resolveMsgKey(name) {
     let k = String(name || '').toLowerCase();
     if (k === '+100%') return 'mercy100';
@@ -3138,13 +3074,11 @@ function resolveMsgKey(name) {
     return MSG_RECTS[k] ? k : null;
 }
 
-// True only once the purple background has been keyed out (a canvas, not the raw <img>)
 function battleMessagesReady() {
     const img = msgSheet.img;
     return img.complete && img.naturalWidth > 0 && msgSheet.drawable !== img;
 }
 
-// The white digit row, multiplied by a color (heal = green, damage = the character's color)
 const tintedDigitCache = new Map();
 function tintedDigits(color) {
     let c = tintedDigitCache.get(color);
@@ -3159,13 +3093,12 @@ function tintedDigits(color) {
     g.globalCompositeOperation = 'multiply';
     g.fillStyle = color;
     g.fillRect(0, 0, c.width, c.height);
-    g.globalCompositeOperation = 'destination-in'; // restore the original transparency
+    g.globalCompositeOperation = 'destination-in';
     strip();
     tintedDigitCache.set(color, c);
     return c;
 }
 
-// Returns { w, h, draw(x, y) } for a popup's sprite version, or null to use font text
 function popupGraphic(p) {
     if (!battleMessagesReady()) return null;
     const sheet = msgSheet.drawable;
@@ -3181,7 +3114,7 @@ function popupGraphic(p) {
         const rowName = p.digits === 'yellow' || p.digits === 'pink' ? p.digits : 'white';
         const chars = NUM_CHARS[rowName];
         const text = String(p.text);
-        if (!text.length || [...text].some(ch => !chars.includes(ch))) return null; // e.g. "12.5%" -> font
+        if (!text.length || [...text].some(ch => !chars.includes(ch))) return null;
         const tint = rowName === 'white' && p.color.toLowerCase() !== '#ffffff';
         const w = (text.length - 1) * NUM_ADVANCE + NUM_SIZE;
         return {
@@ -3199,8 +3132,6 @@ function popupGraphic(p) {
     return null;
 }
 
-// owner groups popups so that new ones stack below the ones still showing.
-// opts: { msg: 'tired' }  -> battle message sprite    { digits: true | 'yellow' | 'pink' } -> number sprites
 function spawnPopup(owner, x, y, text, color, opts = {}) {
     const taken = new Set(popups.filter(p => p.owner === owner).map(p => p.slot));
     let slot = 0;
@@ -3221,8 +3152,6 @@ function popupOnMember(member, text, color, opts) {
     spawnPopup(member, PARTY_X + 70, feetY - 24, text, color, opts);
 }
 
-// Flash a named battle message (miss, down, max, up, tired, frozen, recruit, lost, ...).
-// Unknown names are ignored; without the sprite sheet the plain text version is shown.
 function popupMessageOnEnemy(enemy, name) {
     const key = resolveMsgKey(name);
     if (!key || !enemy) return;
@@ -3247,7 +3176,7 @@ function drawPopups() {
     ctx.font = DAMAGE_FONT;
     ctx.textAlign = 'center';
     popups.forEach(p => {
-        const intro = Math.min(1, p.age / 10);             // squashes in from wide and flat
+        const intro = Math.min(1, p.age / 10);
         const bounce = p.age < 24 ? Math.abs(Math.sin(p.age / 24 * Math.PI * 2)) * (24 - p.age) * 0.5 : 0;
         const out = Math.max(0, (p.age - (POPUP_LIFE - POPUP_FADE)) / POPUP_FADE);
         const gfx = popupGraphic(p);
@@ -3260,10 +3189,9 @@ function drawPopups() {
         ctx.scale(2 - intro, 0.4 + 0.6 * intro);
         ctx.globalAlpha = 1 - out;
         if (gfx) {
-            // the sprites carry their own black outline, so no drop shadow
             gfx.draw(-gfx.w / 2, -Math.round(gfx.h * 0.8));
         } else {
-            ctx.fillStyle = '#000000'; // drop shadow keeps light numbers readable on any background
+            ctx.fillStyle = '#000000';
             ctx.fillText(p.text, 2, 2);
             ctx.fillStyle = p.color;
             ctx.fillText(p.text, 0, 0);
@@ -3283,7 +3211,6 @@ function update() {
     updateEffects();
     updatePopups();
     if (muteNoticeFrames > 0) muteNoticeFrames--;
-    // ...
 
     if (delayed) {
         if (--delayed.frames <= 0) {
@@ -3312,7 +3239,6 @@ function drawHeart(cx, cy, r, color) {
     ctx.fill();
 }
 
-// Splits text into lines no wider than maxW, using the current ctx.font
 function wrapLines(text, maxW) {
     const lines = [];
     let line = '';
@@ -3397,7 +3323,6 @@ function drawSprites() {
 }
 
 function drawPartyUI() {
-    // Solid strip behind the half-height panels so nothing shows through under them
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, PANEL_BOTTOM - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
 
@@ -3409,11 +3334,9 @@ function drawPartyUI() {
         const choosing = currentState === STATES.ACTION_SELECT || currentState === STATES.SUB_MENU;
         const isActive = choosing && i === currentPartyIndex;
 
-        // Panel body grows upward from the bottom edge
         ctx.fillStyle = '#000000';
         ctx.fillRect(pX, top, 204, h);
 
-        // Colored top border (bright when raised, dim when lowered)
         ctx.fillStyle = member.color;
         ctx.globalAlpha = 0.35 + 0.65 * t;
         ctx.fillRect(pX, top, 204, 2);
@@ -3428,8 +3351,7 @@ function drawPartyUI() {
             ctx.font = `bold 12px ${FONT_FAMILY}`;
             ctx.fillText('TARGET', pX + 4, top - 4);
         }
-        
-// Header row: if this member has a queued command while waiting, replace their head icon with the action icon
+
         const queuedCmd = !isActive ? (member.pending || queuedCommands.find(c => c.member === member)) : null;
         if (queuedCmd) {
             if (!drawQueuedBadgeSprite(member.id, queuedCmd.action, pX + 10, top + 9)) {
@@ -3452,7 +3374,6 @@ function drawPartyUI() {
         ctx.fillStyle = member.color;
         ctx.fillRect(pX + 120, top + 24, (Math.max(0, member.hp) / member.maxHp) * 70, 8);
 
-            // Action buttons: only visible as the panel rises, clipped to the panel
         if (t > 0.05 && isActive) {
             ctx.save();
             ctx.beginPath();
@@ -3460,7 +3381,6 @@ function drawPartyUI() {
             ctx.clip();
             ctx.globalAlpha = Math.min(1, t * 1.5);
 
-            // Draw the active character's animated GIF behind the action buttons
             const bgGif = activePanelGifs[member.id];
             if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
                 const frames = bgGif.asset.frames;
@@ -3490,7 +3410,6 @@ function drawPartyUI() {
             ctx.font = `12px ${FONT_FAMILY}`;
             ctx.fillText('Down...', pX + 38, top + 36);
         }
-
     });
 }
 
@@ -3528,13 +3447,11 @@ function drawSpeechBubble() {
     const sp = pendingDialogue.speaker;
     const bw = 175, lineH = 17;
     ctx.font = BUBBLE_FONT;
-    // Sized from the full line, so the bubble doesn't grow while the text types out
     const lines = wrapLines(pendingDialogue.text, bw - 20).length;
     const bh = Math.max(86, lines * lineH + 18);
     const bx = Math.max(180, (sp ? sp.x : 470) - bw - 18);
     const by = Math.max(20, Math.min(PANEL_BOTTOM - PANEL_HALF_H - bh, sp ? sp.y : 80));
 
-    // White rounded speech bubble with tail pointing right toward the boss
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#000000';
     ctx.lineWidth = 2;
@@ -3583,7 +3500,6 @@ function drawStars() {
 }
 
 function drawBattleArena() {
-    // With a screen-wide soul there is no box to draw
     if (currentState === STATES.ENEMY_TURN && activeAttack && activeAttack.freeSoul) {
         drawAdvancedAttack();
         drawSoul();
@@ -3592,7 +3508,6 @@ function drawBattleArena() {
     ctx.fillStyle = '#000000';
     ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
 
-    // Draw active GIF/image attack clipped inside the battle box
     if (currentState === STATES.ENEMY_TURN && activeAttack && !activeAttack.advanced && activeAttack.asset && activeAttack.asset.frames.length > 0) {
         const frames = activeAttack.asset.frames;
         const fc = frames[activeAttack.frameIdx % frames.length].canvas;
@@ -3685,10 +3600,8 @@ function render() {
 // SERVERLESS MOD FOLDER LOADER (DRAG & DROP + TOP-RIGHT BUTTON)
 // ============================================================================
 const README_URL = 'https://github.com/TheBenAtor/thebenator.github.io';
-// Relative on purpose: resolves to https://thebenator.github.io/editor/ when hosted, and works on local servers too.
 const EDITOR_URL = 'editor/';
 
-// Top-right toolbar: README + EDITOR + LOAD MOD. Only created when no encounter was auto-loaded.
 function createToolbarButtons(applyFiles, applyZip) {
     const input = document.createElement('input');
     input.type = 'file';
@@ -3750,21 +3663,21 @@ function setupModLoaderUI(showButtons = true) {
     };
     if (showButtons) createToolbarButtons(applyFiles, applyZip);
 
-    // Drag-and-drop a mod folder or files onto the game window
     window.addEventListener('dragover', e => e.preventDefault());
     window.addEventListener('drop', async e => {
         e.preventDefault();
+        // When the Encounter Maker tab is open, drops add sprites to the selectable asset list instead
+        if (window.__makerMode) return;
+
         const items = e.dataTransfer && e.dataTransfer.items;
         if (!items) return;
 
-        // The item list is only valid synchronously, so grab every entry BEFORE any await.
         const entries = [];
         for (const item of items) {
             const entry = item.webkitGetAsEntry && item.webkitGetAsEntry();
             if (entry) entries.push(entry);
         }
 
-        // readEntries() returns at most ~100 entries per call; loop until empty.
         const readAllEntries = async (reader) => {
             const all = [];
             while (true) {
@@ -3800,25 +3713,21 @@ async function tryAutoLoadDefaultIni() {
             const res = await fetch(MOD_BASE + candidate);
             if (!res.ok) continue;
             const text = await res.text();
-            if (/^\s*</.test(text)) continue; // a server returned an HTML page instead of the file
+            if (/^\s*</.test(text)) continue;
             loadedModConfig = parseEncounterIni(text);
             return true;
-        } catch (_) {
-            // Running via file:// without a server; fall back to built-in battle
-        }
+        } catch (_) {}
     }
-    // No MOD/encounter.ini: try a MOD.zip shipped next to index.html
     try {
         const res = await fetch('MOD.zip');
         if (res.ok) {
             const ini = registerModFileList(await zipToFiles(await res.arrayBuffer()));
             if (ini) { loadedModConfig = parseEncounterIni(await ini.text()); return true; }
         }
-    } catch (_) { /* no MOD.zip, fall through to the built-in battle */ }
+    } catch (_) {}
     return false;
 }
 
-// Fixed 60 Hz logic step
 const STEP_MS = 1000 / 60;
 let lastTime = 0, accumulator = 0;
 function frame(now) {
@@ -3836,11 +3745,8 @@ Promise.all([
     tryAutoLoadDefaultIni().catch(() => false),
     loadDefaultBackground()
 ]).then(([autoLoaded]) => {
-    // A mod that ships with the page (auto-loaded encounter.ini) hides the README / EDITOR / LOAD MOD buttons.
     setupModLoaderUI(!autoLoaded);
     initBattle();
-    // Fonts live in GAME/ASSETS/fonts and are declared with @font-face in index.html.
-    // A font that fails to load falls back instead of stopping the game.
     Promise.allSettled([`bold 16px ${FONT_FAMILY}`, BUBBLE_FONT, DAMAGE_FONT].map(f => document.fonts.load(f)))
         .then(() => document.fonts.ready)
         .then(() => {
@@ -3853,14 +3759,12 @@ Promise.all([
 // MOBILE FLOATING 8-WAY JOYSTICK & Z/X/C CONTROLS
 // ============================================================================
 (function initMobileControls() {
-    // Only show on touch-capable devices (remove this check if testing on desktop mouse)
     const isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
     if (!isTouchDevice) return;
 
-    // Helper to trigger your engine's exact keydown/keyup logic and keys[] state
     function setVirtualKey(key, isDown) {
         const k = key.toLowerCase();
-        if (Boolean(keys[k]) === isDown) return; // Avoid duplicate spam
+        if (Boolean(keys[k]) === isDown) return;
         keys[k] = isDown;
         window.dispatchEvent(new KeyboardEvent(isDown ? 'keydown' : 'keyup', {
             key: key,
@@ -3868,7 +3772,6 @@ Promise.all([
         }));
     }
 
-    // 1. Floating Joystick Elements (Left Side)
     const joyZone = document.createElement('div');
     Object.assign(joyZone.style, {
         position: 'fixed', left: '0', top: '0', width: '55vw', height: '100vh',
@@ -3888,7 +3791,7 @@ Promise.all([
     Object.assign(joyNub.style, {
         position: 'absolute', left: '50%', top: '50%',
         width: '44px', height: '44px', borderRadius: '50%',
-        background: 'rgba(255, 0, 0, 0.85)', // Deltarune SOUL red
+        background: 'rgba(255, 0, 0, 0.85)',
         border: '2px solid #ffffff',
         transform: 'translate(-50%, -50%)'
     });
@@ -3959,7 +3862,6 @@ Promise.all([
     joyZone.addEventListener('pointerup', releaseJoystick);
     joyZone.addEventListener('pointercancel', releaseJoystick);
 
-    // 2. Z / X / C Action Buttons (Bottom-Right)
     const btnContainer = document.createElement('div');
     Object.assign(btnContainer.style, {
         position: 'fixed', right: '20px', bottom: '24px',
@@ -4003,7 +3905,6 @@ Promise.all([
         return btn;
     }
 
-    // C (Menu/Extra), X (Cancel / Slow SOUL), Z (Confirm / Attack)
     const btnC = createActionButton('C', 'c', 46, '#00ff21');
     const btnX = createActionButton('X', 'x', 54, '#00ffff');
     const btnZ = createActionButton('Z', 'z', 64, '#ffff00');
@@ -4023,7 +3924,126 @@ Promise.all([
     let selectedTurn = 1;
     let snapToGrid = true;
     let dragTarget = null;
-    let hoverTarget = null;
+
+    // Selectable Sprite Library (populated via drag-and-drop or file picker)
+    const spriteLibrary = new Map(); // filename -> { name, url, isAudio }
+    const activePickers = new Set();
+
+    function refreshAllSpritePickers() {
+        for (const refresh of activePickers) refresh();
+    }
+
+    function addFilesToSpriteLibrary(files, onFirstImage) {
+        let firstAdded = null;
+        for (const f of files) {
+            if (!f || !f.name) continue;
+            const norm = normalizeModPath(f.name);
+            modFiles.set(norm, f);
+            const isImg = /\.(png|gif|jpg|jpeg|webp|bmp)$/i.test(f.name);
+            const isAudio = /\.(ogg|wav|mp3|m4a)$/i.test(f.name);
+            if (isImg) {
+                const prev = spriteLibrary.get(f.name);
+                if (prev && prev.url) URL.revokeObjectURL(prev.url);
+                spriteLibrary.set(f.name, { name: f.name, url: URL.createObjectURL(f), isAudio: false });
+                if (!firstAdded) firstAdded = f.name;
+            } else if (isAudio) {
+                spriteLibrary.set(f.name, { name: f.name, url: '', isAudio: true });
+            }
+        }
+        assetCache.clear();
+        audioCache.clear();
+        refreshAllSpritePickers();
+        if (firstAdded) {
+            playSfx('spare');
+            if (onFirstImage) onFirstImage(firstAdded);
+        }
+    }
+
+    // Reusable Drag-and-Drop + Selectable Sprite List Widget for any sprite config menu
+    function mountSpritePicker(container, currentVal, placeholder, onSelect) {
+        container.innerHTML = `
+            <div class="dtm-spr-picker">
+                <div class="dtm-spr-row">
+                    <img class="dtm-spr-thumb" alt="">
+                    <select class="dtm-spr-sel"></select>
+                    <button type="button" class="dtm-btn dtm-spr-up" style="padding:2px 6px;" title="Browse image">+</button>
+                </div>
+                <div class="dtm-spr-drop">DROP PNG / GIF HERE TO ADD</div>
+                <input type="file" accept="image/*,.gif,.png,.jpg,.webp" multiple style="display:none;">
+            </div>
+        `;
+        const sel = container.querySelector('.dtm-spr-sel');
+        const thumb = container.querySelector('.dtm-spr-thumb');
+        const dropZone = container.querySelector('.dtm-spr-drop');
+        const fileInp = container.querySelector('input[type="file"]');
+        const upBtn = container.querySelector('.dtm-spr-up');
+
+        let val = currentVal || '';
+
+        const updateThumb = () => {
+            const entry = spriteLibrary.get(val) || [...spriteLibrary.values()].find(v => v.name.toLowerCase() === val.toLowerCase());
+            if (entry && entry.url) {
+                thumb.src = entry.url;
+                thumb.style.display = 'block';
+            } else {
+                thumb.style.display = 'none';
+            }
+        };
+
+        const rebuildOptions = () => {
+            const imgs = [...spriteLibrary.values()].filter(v => !v.isAudio);
+            let opts = `<option value="">-- None / Default --</option>`;
+            if (val && !imgs.some(i => i.name.toLowerCase() === val.toLowerCase())) {
+                opts += `<option value="${val}">${val}</option>`;
+            }
+            for (const item of imgs) {
+                const selected = item.name.toLowerCase() === val.toLowerCase() ? 'selected' : '';
+                opts += `<option value="${item.name}" ${selected}>${item.name}</option>`;
+            }
+            sel.innerHTML = opts;
+            sel.value = val;
+            updateThumb();
+        };
+
+        sel.onchange = () => {
+            val = sel.value;
+            updateThumb();
+            onSelect(val);
+        };
+
+        upBtn.onclick = () => fileInp.click();
+        fileInp.onchange = () => {
+            if (fileInp.files.length) {
+                addFilesToSpriteLibrary(fileInp.files, (picked) => {
+                    val = picked;
+                    rebuildOptions();
+                    onSelect(val);
+                });
+            }
+        };
+
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            dropZone.classList.add('over');
+        });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('over'));
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            dropZone.classList.remove('over');
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+                addFilesToSpriteLibrary(e.dataTransfer.files, (picked) => {
+                    val = picked;
+                    rebuildOptions();
+                    onSelect(val);
+                });
+            }
+        });
+
+        activePickers.add(rebuildOptions);
+        rebuildOptions();
+    }
 
     // In-Arena Bullet Maker State
     const bm = {
@@ -4032,14 +4052,12 @@ Promise.all([
         fps: 10,
         duration: 360,
         damage: 18,
-        // Frame-by-frame pixel canvases (matched to arena.w x arena.h)
         frames: [],
         curFrame: 0,
         onionSkin: true,
         brushColor: '#ffffff',
         brushSize: 4,
         painting: false,
-        // Trajectory Math + Asset Emitters
         emitters: [],
         selectedEmitter: 0,
         previewPlaying: false,
@@ -4089,7 +4107,6 @@ Promise.all([
             pointer-events: auto; background: #000; border: 3px solid #fff;
             box-shadow: 0 0 0 2px #000, 0 8px 24px rgba(0,0,0,0.9);
         }
-        /* Compact Top Pill */
         #dtm-top-pill {
             position: fixed; top: 8px; left: 8px;
             display: flex; align-items: center; gap: 6px; padding: 5px 8px;
@@ -4105,9 +4122,8 @@ Promise.all([
         .dtm-btn.danger { border-color: #ff3030; color: #ff3030; }
         .dtm-btn.danger:hover { background: #ff3030; color: #000; }
 
-        /* Right-Click Context Popover */
         #dtm-ctx-menu {
-            position: fixed; min-width: 240px; max-width: 310px; max-height: 78vh;
+            position: fixed; min-width: 255px; max-width: 325px; max-height: 78vh;
             overflow-y: auto; padding: 10px; z-index: 3000; display: none;
         }
         .dtm-ctx-title {
@@ -4120,14 +4136,36 @@ Promise.all([
         }
         .dtm-ctx-action:hover { color: #ffff00; background: #16161e; }
         .dtm-field { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 11px; }
-        .dtm-field label { flex: 0 0 76px; color: #aaa; }
+        .dtm-field label { flex: 0 0 74px; color: #aaa; }
         .dtm-field input, .dtm-field select, .dtm-field textarea {
             flex: 1; background: #0a0a0f; color: #fff; border: 2px solid #555;
             padding: 3px 5px; font-size: 11px; outline: none; min-width: 0;
         }
-        .dtm-field input:focus { border-color: #ffff00; }
+        .dtm-field input:focus, .dtm-field select:focus { border-color: #ffff00; }
 
-        /* Compact Bottom Turn Bar */
+        /* Selectable Sprite Picker + Drag-Drop Zone */
+        .dtm-spr-picker { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+        .dtm-spr-row { display: flex; align-items: center; gap: 4px; }
+        .dtm-spr-thumb {
+            width: 24px; height: 24px; object-fit: contain; image-rendering: pixelated;
+            border: 1px solid #555; background: #111; display: none; flex-shrink: 0;
+        }
+        .dtm-spr-drop {
+            border: 1px dashed #666; color: #888; font-size: 9px; text-align: center;
+            padding: 4px; cursor: pointer; transition: 0.1s;
+        }
+        .dtm-spr-drop.over, .dtm-spr-drop:hover {
+            border-color: #00ff21; color: #00ff21; background: rgba(0, 255, 33, 0.08);
+        }
+
+        /* Global Stage Drop Overlay */
+        #dtm-drop-overlay {
+            position: fixed; inset: 12px; border: 4px dashed #00ff21;
+            background: rgba(0, 0, 0, 0.78); color: #00ff21;
+            display: none; align-items: center; justify-content: center;
+            font-size: 18px; z-index: 4000; pointer-events: none;
+        }
+
         #dtm-bottom-bar {
             position: fixed; left: 8px; right: 8px; bottom: 8px; height: 74px;
             display: flex; align-items: center; gap: 8px; padding: 6px 10px;
@@ -4142,9 +4180,8 @@ Promise.all([
         }
         .dtm-turn-pill.selected { border-color: #ffff00; background: #191900; }
 
-        /* Floating In-Arena Bullet Maker HUD (Positioned next to the real bullet board) */
         #dtm-bm-hud {
-            position: fixed; top: 56px; right: 12px; width: 280px;
+            position: fixed; top: 56px; right: 12px; width: 286px;
             padding: 10px; display: none; flex-direction: column; gap: 8px; z-index: 2600;
         }
         .dtm-swatch {
@@ -4154,14 +4191,12 @@ Promise.all([
     `;
     document.head.appendChild(style);
 
-    // Play-mode subtle badge
     const playBadge = document.createElement('button');
     playBadge.className = 'dtm-btn play';
     Object.assign(playBadge.style, { position: 'fixed', top: '8px', left: '8px', zIndex: '2600' });
     playBadge.innerHTML = '♥ EDIT [TAB]';
     document.body.appendChild(playBadge);
 
-    // Main Maker UI Container
     const ui = document.createElement('div');
     ui.id = 'dtm-ui';
     ui.style.display = 'none';
@@ -4172,7 +4207,7 @@ Promise.all([
             <button class="dtm-btn" id="dtm-btn-bm">BULLET MAKER</button>
             <button class="dtm-btn" id="dtm-btn-files">FILES / .INI</button>
             <button class="dtm-btn" id="dtm-btn-grid">GRID: ON</button>
-            <span style="font-size:10px; color:#888; margin-left:4px;">RIGHT-CLICK ANYTHING TO EDIT</span>
+            <span style="font-size:10px; color:#888; margin-left:4px;">RIGHT-CLICK TO EDIT • DROP SPRITES ANYWHERE</span>
         </div>
 
         <div id="dtm-bm-hud" class="dtm-box">
@@ -4205,19 +4240,46 @@ Promise.all([
         </div>
 
         <div id="dtm-ctx-menu" class="dtm-box"></div>
+        <div id="dtm-drop-overlay">♥ DROP SPRITES / GIFS TO ADD TO ASSET LIST</div>
     `;
     document.body.appendChild(ui);
 
     const ctxMenu = ui.querySelector('#dtm-ctx-menu');
     const bmHud = ui.querySelector('#dtm-bm-hud');
+    const dropOverlay = ui.querySelector('#dtm-drop-overlay');
 
-    // --- Toggle Mode ---
+    // --- Global Window Drag-and-Drop in Maker Mode (Adds to Sprite Library) ---
+    let dragCounter = 0;
+    window.addEventListener('dragenter', (e) => {
+        if (!window.__makerMode) return;
+        dragCounter++;
+        dropOverlay.style.display = 'flex';
+    });
+    window.addEventListener('dragleave', () => {
+        if (!window.__makerMode) return;
+        dragCounter = Math.max(0, dragCounter - 1);
+        if (dragCounter === 0) dropOverlay.style.display = 'none';
+    });
+    window.addEventListener('drop', (e) => {
+        if (!window.__makerMode) return;
+        dragCounter = 0;
+        dropOverlay.style.display = 'none';
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+            addFilesToSpriteLibrary(e.dataTransfer.files);
+        }
+    });
+
+    // --- Toggle Mode (Never changes fullscreen state, only removes/re-arms listeners) ---
     function setMakerMode(enabled) {
         window.__makerMode = enabled;
         ui.style.display = enabled ? 'block' : 'none';
         playBadge.style.display = enabled ? 'none' : 'inline-flex';
         closeContextMenu();
         playSfx(enabled ? 'menu_select' : 'attack_start');
+
+        if (typeof window.__setFullscreenEnforcement === 'function') {
+            window.__setFullscreenEnforcement(!enabled);
+        }
 
         if (enabled) {
             ensureConfig();
@@ -4275,13 +4337,14 @@ Promise.all([
                 });
                 if (spriteChanged) {
                     rt.asset = null;
+                    rt.builtAnims = null;
+                    rt.anim = null;
                     setupEnemyVisuals(rt);
                 }
             });
         }
     }
 
-    // --- Coordinate Helpers ---
     function screenToVirtual(clientX, clientY) {
         const dpr = window.devicePixelRatio || 1;
         return {
@@ -4292,8 +4355,9 @@ Promise.all([
     const snapVal = v => snapToGrid ? Math.round(v / 5) * 5 : Math.round(v);
     const pointInRect = (px, py, rx, ry, rw, rh) => px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
 
-    // --- Context Menu Engine (Right-Click Anything!) ---
+    // --- Context Menu Engine ---
     function openContextMenu(clientX, clientY, title, buildFn) {
+        activePickers.clear();
         ctxMenu.innerHTML = `<div class="dtm-ctx-title"><span>${title}</span><span style="cursor:pointer;color:#888;" id="ctx-x">✕</span></div>`;
         const content = document.createElement('div');
         buildFn(content);
@@ -4311,10 +4375,10 @@ Promise.all([
     }
 
     function closeContextMenu() {
+        activePickers.clear();
         ctxMenu.style.display = 'none';
     }
 
-    // Close context menu when clicking outside
     window.addEventListener('pointerdown', (e) => {
         if (!window.__makerMode) return;
         if (ctxMenu.style.display === 'block' && !ctxMenu.contains(e.target)) {
@@ -4365,18 +4429,32 @@ Promise.all([
         openContextMenu(rect.left, rect.bottom + 6, 'ASSETS & EXPORT', (el) => {
             const cfg = ensureConfig();
             el.innerHTML = `
-                <div style="font-size:10px; color:#aaa; margin-bottom:6px;">Upload sprites, GIFs, or audio into memory:</div>
-                <input type="file" id="ctx-up" multiple style="width:100%; font-size:10px; margin-bottom:8px;">
+                <div class="dtm-spr-drop" id="files-drop" style="margin-bottom:8px; padding:8px;">
+                    DROP SPRITES, GIFS, OR AUDIO HERE (${spriteLibrary.size} LOADED)
+                </div>
+                <input type="file" id="ctx-up" multiple style="display:none;">
                 <div style="display:flex; gap:6px; margin-bottom:8px;">
+                    <button class="dtm-btn" id="ctx-browse" style="flex:1;">+ ADD FILES</button>
                     <button class="dtm-btn play" id="ctx-dl" style="flex:1;">EXPORT .INI</button>
-                    <button class="dtm-btn" id="ctx-rst">RESTART</button>
+                    <button class="dtm-btn" id="ctx-rst">RESET</button>
                 </div>
                 <textarea id="ctx-ini" rows="9" style="width:100%; background:#08080c; color:#0f0; border:1px solid #444; font-size:9px;"></textarea>
             `;
-            el.querySelector('#ctx-up').onchange = (ev) => {
-                for (const f of ev.target.files) modFiles.set(normalizeModPath(f.name), f);
-                assetCache.clear(); audioCache.clear();
-                playSfx('spare');
+            const fDrop = el.querySelector('#files-drop');
+            const fInp = el.querySelector('#ctx-up');
+            el.querySelector('#ctx-browse').onclick = () => fInp.click();
+            fInp.onchange = (ev) => {
+                addFilesToSpriteLibrary(ev.target.files);
+                fDrop.textContent = `LOADED (${spriteLibrary.size} ASSETS READY)`;
+            };
+            fDrop.ondragover = (ev) => { ev.preventDefault(); ev.stopPropagation(); fDrop.classList.add('over'); };
+            fDrop.ondragleave = () => fDrop.classList.remove('over');
+            fDrop.ondrop = (ev) => {
+                ev.preventDefault(); ev.stopPropagation(); fDrop.classList.remove('over');
+                if (ev.dataTransfer && ev.dataTransfer.files) {
+                    addFilesToSpriteLibrary(ev.dataTransfer.files);
+                    fDrop.textContent = `LOADED (${spriteLibrary.size} ASSETS READY)`;
+                }
             };
             const ta = el.querySelector('#ctx-ini');
             ta.value = serializeIni(cfg);
@@ -4396,9 +4474,7 @@ Promise.all([
         if (!window.__makerMode) return;
         e.preventDefault();
         const pt = screenToVirtual(e.clientX, e.clientY);
-        const cfg = ensureConfig();
 
-        // 1. Right-clicked an Enemy?
         for (let i = enemies.length - 1; i >= 0; i--) {
             const en = enemies[i];
             if (en.spared) continue;
@@ -4410,7 +4486,6 @@ Promise.all([
             }
         }
 
-        // 2. Right-clicked a Party Member?
         for (let i = 0; i < party.length; i++) {
             const fy = PARTY_FEET_Y[i];
             if (pointInRect(pt.x, pt.y, PARTY_X - 30, fy - 76, 60, 80)) {
@@ -4419,13 +4494,11 @@ Promise.all([
             }
         }
 
-        // 3. Right-clicked the Bullet Box?
         if (pointInRect(pt.x, pt.y, arena.x - 6, arena.y - 6, arena.w + 12, arena.h + 12)) {
             openArenaContextMenu(e.clientX, e.clientY);
             return;
         }
 
-        // 4. Right-clicked Stage / Background
         openStageContextMenu(e.clientX, e.clientY);
     });
 
@@ -4437,7 +4510,7 @@ Promise.all([
                 <div class="dtm-field"><label>Name</label><input type="text" data-k="name" value="${en.name}"></div>
                 <div class="dtm-field"><label>HP / DEF</label><input type="number" data-k="hp" value="${en.hp}"><input type="number" data-k="def" value="${en.def || 0}"></div>
                 <div class="dtm-field"><label>Scale</label><input type="number" step="0.5" data-k="scale" value="${en.scale || 2}"></div>
-                <div class="dtm-field"><label>Sprite</label><input type="text" data-k="sprite" value="${en.sprite || ''}" placeholder="boss.gif / sheet.png"></div>
+                <div class="dtm-field" style="align-items:flex-start;"><label style="padding-top:4px;">Sprite</label><div id="en-spr-slot" style="flex:1;"></div></div>
                 <div class="dtm-field"><label>Frame W/H</label><input type="number" data-k="frameW" value="${en.frameW || 0}"><input type="number" data-k="frameH" value="${en.frameH || 0}"></div>
                 <div class="dtm-field"><label>ACTs</label><input type="text" data-k="acts" value="${(en.acts || []).join(', ')}"></div>
                 <div class="dtm-field"><label>Flavor</label><input type="text" data-k="flavor" value="${(en.flavor && en.flavor[0]) || ''}"></div>
@@ -4446,6 +4519,10 @@ Promise.all([
                     ${cfg.enemies.length > 1 ? '<button class="dtm-btn danger" id="ctx-del-en">DELETE</button>' : ''}
                 </div>
             `;
+            mountSpritePicker(el.querySelector('#en-spr-slot'), en.sprite, 'Select or drop sprite', (newVal) => {
+                en.sprite = newVal;
+                syncRuntimeToConfig();
+            });
             el.querySelectorAll('[data-k]').forEach(inp => {
                 inp.oninput = () => {
                     const k = inp.dataset.k;
@@ -4535,12 +4612,15 @@ Promise.all([
         const cfg = ensureConfig();
         openContextMenu(cx, cy, 'STAGE & AUDIO', (el) => {
             el.innerHTML = `
-                <div class="dtm-field"><label>Background</label><input type="text" id="ctx-bg" value="${cfg.background || ''}" placeholder="bg.gif"></div>
+                <div class="dtm-field" style="align-items:flex-start;"><label style="padding-top:4px;">Background</label><div id="bg-spr-slot" style="flex:1;"></div></div>
                 <div class="dtm-field"><label>Music</label><input type="text" id="ctx-mus" value="${cfg.audio.music || ''}" placeholder="theme.ogg"></div>
                 <div class="dtm-field"><label>Victory Txt</label><input type="text" id="ctx-vic" value="${cfg.victoryText || ''}"></div>
                 <div class="dtm-field"><label>Game Over</label><input type="text" id="ctx-go" value="${cfg.gameOverText || ''}"></div>
             `;
-            el.querySelector('#ctx-bg').onchange = e => { cfg.background = e.target.value.trim(); setBattleBackground(cfg.background); };
+            mountSpritePicker(el.querySelector('#bg-spr-slot'), cfg.background, 'Select or drop background', (newVal) => {
+                cfg.background = newVal;
+                setBattleBackground(cfg.background);
+            });
             el.querySelector('#ctx-mus').onchange = e => { cfg.audio.music = e.target.value.trim(); playMusic(cfg.audio.music, true); };
             el.querySelector('#ctx-vic').oninput = e => cfg.victoryText = e.target.value;
             el.querySelector('#ctx-go').oninput = e => cfg.gameOverText = e.target.value;
@@ -4562,7 +4642,7 @@ Promise.all([
                 bm.emitters.push({
                     x: Math.round(arena.w / 2),
                     y: 20,
-                    pattern: 'radial', // 'radial' | 'aimed' | 'spiral' | 'rain' | 'sine'
+                    pattern: 'radial',
                     count: 6,
                     speed: 2.2,
                     interval: 18,
@@ -4688,13 +4768,16 @@ Promise.all([
                         <option value="#ff8c00" ${em.color==='#ff8c00'?'selected':''}>Orange (Still Hurt)</option>
                     </select>
                 </div>
-                <div class="dtm-field"><label>Sprite Asset</label>
-                    <input type="text" id="em-ast" value="${em.assetFile || ''}" placeholder="optional spear.png">
+                <div class="dtm-field" style="align-items:flex-start;"><label style="padding-top:4px;">Bullet Sprite</label>
+                    <div id="em-spr-slot" style="flex:1;"></div>
                 </div>
                 <button class="dtm-btn ${bm.previewPlaying?'active':''}" id="bm-sim-btn" style="width:100%;">
                     ${bm.previewPlaying ? '■ STOP LIVE PREVIEW' : '▶ PREVIEW TRAJECTORY IN BOX'}
                 </button>
             `;
+            mountSpritePicker(body.querySelector('#em-spr-slot'), em.assetFile, 'Optional bullet sprite', (newVal) => {
+                em.assetFile = newVal;
+            });
             body.querySelectorAll('[data-em]').forEach(b => b.onclick = () => { bm.selectedEmitter = Number(b.dataset.em); renderBulletMakerHud(); });
             body.querySelector('#bm-add-em').onclick = () => {
                 bm.emitters.push({ x: Math.round(arena.w / 2), y: Math.round(arena.h / 2), pattern: 'spiral', count: 4, speed: 2, interval: 12, spread: 360, color: '#ffffff', assetFile: '', size: 5 });
@@ -4707,7 +4790,6 @@ Promise.all([
             body.querySelector('#em-spd').oninput = e => em.speed = Number(e.target.value) || 2;
             body.querySelector('#em-sz').oninput = e => em.size = Number(e.target.value) || 5;
             body.querySelector('#em-col').onchange = e => em.color = e.target.value;
-            body.querySelector('#em-ast').onchange = e => em.assetFile = e.target.value.trim();
             body.querySelector('#bm-sim-btn').onclick = () => {
                 bm.previewPlaying = !bm.previewPlaying;
                 bm.previewTick = 0;
@@ -4722,7 +4804,6 @@ Promise.all([
         const simBullets = [];
         const bakedFrames = [];
 
-        // Preload any custom bullet sprites referenced by emitters
         const loadedSprites = new Map();
         for (const em of bm.emitters) {
             if (em.assetFile && !loadedSprites.has(em.assetFile)) {
@@ -4734,7 +4815,6 @@ Promise.all([
         const soulRelX = w / 2, soulRelY = h / 2;
 
         for (let t = 0; t < totalTicks; t++) {
-            // Spawn from each emitter
             bm.emitters.forEach((em, idx) => {
                 if (t % em.interval !== 0) return;
                 const baseAngle = em.pattern === 'aimed'
@@ -4767,7 +4847,6 @@ Promise.all([
                 }
             });
 
-            // Step bullets
             for (let i = simBullets.length - 1; i >= 0; i--) {
                 const b = simBullets[i];
                 b.age++;
@@ -4781,7 +4860,6 @@ Promise.all([
                 if (b.x < -20 || b.x > w + 20 || b.y < -20 || b.y > h + 20) simBullets.splice(i, 1);
             }
 
-            // Capture every 2nd tick at 30fps for crisp, lightweight playback
             if (t % 2 === 0) {
                 const fc = document.createElement('canvas');
                 fc.width = w; fc.height = h;
@@ -4807,7 +4885,6 @@ Promise.all([
         return bakedFrames;
     }
 
-    // Save & Playtest button inside Bullet Maker
     ui.querySelector('#bm-bake-test').onclick = async () => {
         const cfg = ensureConfig();
         const rawName = ui.querySelector('#bm-save-name').value.trim() || 'custom_atk';
@@ -4854,11 +4931,10 @@ Promise.all([
         playtestSingleAttack(fileName);
     };
 
-    // --- Pointer Interactions on Canvas (Paint Inside Arena / Drag Enemies / Resize Box) ---
+    // --- Pointer Interactions on Canvas ---
     function paintInArena(pt) {
         const fc = bm.frames[bm.curFrame];
         if (!fc) return;
-        // Resize canvas if user resized arena after creating frame
         if (fc.width !== arena.w || fc.height !== arena.h) {
             const resized = document.createElement('canvas');
             resized.width = arena.w; resized.height = arena.h;
@@ -4881,16 +4957,13 @@ Promise.all([
     canvas.addEventListener('pointerdown', (e) => {
         if (!window.__makerMode || e.button !== 0) return;
         const pt = screenToVirtual(e.clientX, e.clientY);
-        const cfg = ensureConfig();
 
-        // If In-Arena Bullet Maker is open and click is inside the green box:
         if (bm.open && pointInRect(pt.x, pt.y, arena.x, arena.y, arena.w, arena.h)) {
             if (bm.mode === 'frames') {
                 bm.painting = true;
                 paintInArena(pt);
                 return;
             } else if (bm.mode === 'math') {
-                // Drag math trajectory spawner inside the arena
                 for (let i = bm.emitters.length - 1; i >= 0; i--) {
                     const em = bm.emitters[i];
                     if (Math.hypot(pt.x - (arena.x + em.x), pt.y - (arena.y + em.y)) <= 14) {
@@ -4903,7 +4976,6 @@ Promise.all([
             }
         }
 
-        // Arena bottom-right resize handle
         const brX = arena.x + arena.w, brY = arena.y + arena.h;
         if (Math.hypot(pt.x - brX, pt.y - brY) <= 14) {
             dragTarget = { type: 'arena-br', startX: pt.x, startY: pt.y, origW: arena.w, origH: arena.h };
@@ -4911,7 +4983,6 @@ Promise.all([
             return;
         }
 
-        // Enemy drag
         for (let i = enemies.length - 1; i >= 0; i--) {
             const en = enemies[i];
             if (en.spared) continue;
@@ -4976,7 +5047,6 @@ Promise.all([
         ctx.translate(offsetX, offsetY);
         ctx.scale(scale, scale);
 
-        // Draw Bullet Arena preview box if not currently in ENEMY_TURN
         if (currentState !== STATES.ENEMY_TURN) {
             ctx.fillStyle = bm.open ? 'rgba(0, 0, 0, 0.85)' : 'rgba(0, 0, 0, 0.35)';
             ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
@@ -4987,7 +5057,6 @@ Promise.all([
             ctx.setLineDash([]);
         }
 
-        // Render active In-Arena Bullet Maker contents right inside the green box!
         if (bm.open) {
             ctx.save();
             ctx.beginPath();
@@ -4995,7 +5064,6 @@ Promise.all([
             ctx.clip();
 
             if (bm.mode === 'frames' && bm.frames.length > 0) {
-                // Onion skin of previous frame
                 if (bm.onionSkin && bm.frames.length > 1) {
                     const prevIdx = (bm.curFrame - 1 + bm.frames.length) % bm.frames.length;
                     ctx.globalAlpha = 0.25;
@@ -5004,7 +5072,6 @@ Promise.all([
                 }
                 ctx.drawImage(bm.frames[bm.curFrame], arena.x, arena.y);
             } else if (bm.mode === 'math') {
-                // Live Trajectory Preview + Spawner Crosshairs
                 if (bm.previewPlaying) {
                     bm.previewTick++;
                     bm.emitters.forEach((em, idx) => {
@@ -5036,7 +5103,6 @@ Promise.all([
             ctx.restore();
         }
 
-        // Green corner resize handle on the bullet box
         const hx = arena.x + arena.w, hy = arena.y + arena.h;
         ctx.fillStyle = '#00ff21';
         ctx.fillRect(hx - 6, hy - 6, 12, 12);
@@ -5044,7 +5110,6 @@ Promise.all([
         ctx.lineWidth = 1.5;
         ctx.strokeRect(hx - 6, hy - 6, 12, 12);
 
-        // Subtle dashed outlines around draggable enemies
         enemies.forEach(en => {
             if (en.spared) return;
             const w = en.asset ? en.asset.w * (en.scale || 2) : 40;
@@ -5059,7 +5124,7 @@ Promise.all([
         ctx.restore();
     };
 
-    // --- Compact Bottom Turn Strip (Left-click selects, Right-click edits) ---
+    // --- Compact Bottom Turn Strip ---
     function renderBottomTurns() {
         const cfg = ensureConfig();
         const listEl = ui.querySelector('#dtm-turn-list');
@@ -5083,8 +5148,9 @@ Promise.all([
             `;
             pill.onclick = (e) => {
                 if (e.target.dataset.run) {
-                    selectedTurn = tNum;
-                    playtestSingleAttack(pool[0] || null);
+                    e.stopPropagation();
+                    if (pool.length > 0) playtestSingleAttack(pool[0]);
+                    else { setMakerMode(false); prepareEnemyTurn(); }
                     return;
                 }
                 selectedTurn = tNum;
@@ -5101,38 +5167,6 @@ Promise.all([
         });
     }
 
-    function openTurnContextMenu(cx, cy, tNum) {
-        const cfg = ensureConfig();
-        const pool = cfg.attacks.turns[tNum] || [];
-        openContextMenu(cx, cy, `TURN ${tNum} ATTACKS`, (el) => {
-            el.innerHTML = `
-                <div class="dtm-field"><label>Attacks</label><input type="text" id="tc-pool" value="${pool.join(', ')}" placeholder="wave1.gif, laser.gif"></div>
-                <div class="dtm-field"><label>Loop From</label><input type="text" id="tc-loop" value="${cfg.attacks.loop ?? 'last'}" placeholder="last or turn #"></div>
-                <div style="display:flex; gap:6px; margin-top:6px;">
-                    <button class="dtm-btn play" id="tc-bm" style="flex:1;">PAINT IN ARENA</button>
-                    ${Object.keys(cfg.attacks.turns).length > 1 ? '<button class="dtm-btn danger" id="tc-del">DEL</button>' : ''}
-                </div>
-            `;
-            el.querySelector('#tc-pool').oninput = e => {
-                cfg.attacks.turns[tNum] = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
-                renderBottomTurns();
-            };
-            el.querySelector('#tc-loop').oninput = e => {
-                const v = e.target.value.trim();
-                cfg.attacks.loop = v === 'last' || isNaN(Number(v)) ? 'last' : Number(v);
-            };
-            el.querySelector('#tc-bm').onclick = () => { closeContextMenu(); toggleBulletMaker(true); };
-            if (el.querySelector('#tc-del')) {
-                el.querySelector('#tc-del').onclick = () => {
-                    delete cfg.attacks.turns[tNum];
-                    selectedTurn = Number(Object.keys(cfg.attacks.turns)[0]) || 1;
-                    renderBottomTurns();
-                    closeContextMenu();
-                };
-            }
-        });
-    }
-
     ui.querySelector('#dtm-add-turn').onclick = () => {
         const cfg = ensureConfig();
         const next = Math.max(0, ...Object.keys(cfg.attacks.turns).map(Number)) + 1;
@@ -5140,38 +5174,68 @@ Promise.all([
         cfg.attacks.maxTurn = next;
         selectedTurn = next;
         renderBottomTurns();
+        playSfx('menu_select');
     };
 
-    // --- Instant Playtest ---
+    function openTurnContextMenu(cx, cy, tNum) {
+        const cfg = ensureConfig();
+        const pool = cfg.attacks.turns[tNum] || [];
+        const allAttacks = Object.keys(cfg.attackMeta);
+
+        openContextMenu(cx, cy, `TURN ${tNum} ATTACKS`, (el) => {
+            el.innerHTML = `
+                <div style="font-size:10px; color:#aaa; margin-bottom:4px;">Assigned to Turn ${tNum}:</div>
+                <div id="turn-pool-list" style="margin-bottom:8px;"></div>
+                <div class="dtm-field">
+                    <select id="turn-add-sel">
+                        <option value="">-- Pick Attack --</option>
+                        ${allAttacks.map(a => `<option value="${a}">${a}</option>`).join('')}
+                    </select>
+                    <button class="dtm-btn play" id="turn-add-go">+</button>
+                </div>
+                <button class="dtm-btn" id="turn-open-bm" style="width:100%; margin-bottom:4px;">+ CREATE NEW IN BULLET MAKER</button>
+                <button class="dtm-btn danger" id="turn-del" style="width:100%;">DELETE TURN ${tNum}</button>
+            `;
+            const poolDiv = el.querySelector('#turn-pool-list');
+            pool.forEach((atk, i) => {
+                const r = document.createElement('div');
+                r.style.cssText = 'display:flex; justify-content:space-between; padding:2px 0; font-size:11px; color:#0ff;';
+                r.innerHTML = `<span>${atk}</span><button class="dtm-btn danger" style="padding:0 4px; font-size:9px;">X</button>`;
+                r.querySelector('button').onclick = () => {
+                    pool.splice(i, 1);
+                    renderBottomTurns();
+                    openTurnContextMenu(cx, cy, tNum);
+                };
+                poolDiv.appendChild(r);
+            });
+            el.querySelector('#turn-add-go').onclick = () => {
+                const v = el.querySelector('#turn-add-sel').value;
+                if (v && !pool.includes(v)) pool.push(v);
+                renderBottomTurns();
+                openTurnContextMenu(cx, cy, tNum);
+            };
+            el.querySelector('#turn-open-bm').onclick = () => { closeContextMenu(); toggleBulletMaker(true); };
+            el.querySelector('#turn-del').onclick = () => {
+                delete cfg.attacks.turns[tNum];
+                renderBottomTurns();
+                closeContextMenu();
+            };
+        });
+    }
+
     async function playtestSingleAttack(atkName) {
         const cfg = ensureConfig();
-        setMakerMode(false);
-
-        if (!atkName) {
-            activeAttack = null;
-            targetArena.w = cfg.arena.w || 180;
-            targetArena.h = cfg.arena.h || 150;
-            snapArenaToTarget();
-            beginEnemyTurnBullets();
-            return;
-        }
-
-        const meta = cfg.attackMeta[atkName.toLowerCase()] || { file: atkName };
+        const meta = cfg.attackMeta[atkName.toLowerCase()] || {};
         const asset = await loadAnimatedAsset(meta.file || atkName);
-        const autoW = asset ? asset.w : (cfg.arena.w || 180);
-        const autoH = asset ? asset.h : (cfg.arena.h || 150);
-
+        setMakerMode(false);
         activeAttack = {
             name: atkName, asset,
-            damage: meta.damage ?? 18,
-            duration: meta.duration ?? 480,
+            damage: meta.damage ?? 18, duration: meta.duration ?? 360,
             fps: meta.fps || null,
-            boxW: Math.max(48, Math.min(580, meta.boxW ?? autoW)),
-            boxH: Math.max(48, Math.min(245, meta.boxH ?? autoH)),
-            advanced: String(meta.mode || '').toLowerCase() === 'advanced',
-            freeSoul: false, warn: true, redShowing: false,
-            sound: meta.sound || '', bossAnim: meta.boss_anim || '',
-            dialogue: meta.dialogue || '', swoon: meta.swoon === true
+            boxW: meta.boxW ?? (asset ? asset.w : arena.w),
+            boxH: meta.boxH ?? (asset ? asset.h : arena.h),
+            advanced: false, freeSoul: false, warn: true, redShowing: false,
+            sound: meta.sound || '', bossAnim: meta.boss_anim || '', dialogue: '', swoon: false
         };
         targetArena.w = activeAttack.boxW;
         targetArena.h = activeAttack.boxH;
@@ -5179,50 +5243,51 @@ Promise.all([
         beginEnemyTurnBullets();
     }
 
-    // --- INI Serializer ---
+    // --- Clean INI Serializer ---
     function serializeIni(cfg) {
-        const out = ['[BATTLE]'];
-        if (cfg.background) out.push(`background = ${cfg.background}`);
-        if (cfg.victoryText) out.push(`victoryText = ${cfg.victoryText}`);
-        if (cfg.gameOverText) out.push(`gameOverText = ${cfg.gameOverText}`);
-        out.push(`\n[ARENA]\nw = ${cfg.arena.w || 180}\nh = ${cfg.arena.h || 150}`);
-        if (cfg.audio && cfg.audio.music) {
-            out.push(`\n[AUDIO]\nmusic = ${cfg.audio.music}\nmusicVolume = ${cfg.audio.musicvolume ?? 0.45}\nsfxVolume = ${cfg.audio.sfxvolume ?? 0.7}`);
+        const lines = ['# Generated by Deltarune Encounter Maker', '', '[BATTLE]'];
+        if (cfg.background) lines.push(`background = ${cfg.background}`);
+        if (cfg.victoryText) lines.push(`victoryText = ${cfg.victoryText}`);
+        if (cfg.gameOverText) lines.push(`gameOverText = ${cfg.gameOverText}`);
+
+        lines.push('', '[ARENA]', `w = ${cfg.arena.w}`, `h = ${cfg.arena.h}`);
+        if (cfg.audio && cfg.audio.music) lines.push('', '[AUDIO]', `music = ${cfg.audio.music}`);
+
+        for (const [id, p] of Object.entries(cfg.party || {})) {
+            lines.push('', `[PARTY_${id.toUpperCase()}]`);
+            if (p.maxHp !== undefined) lines.push(`maxHp = ${p.maxHp}`);
+            if (p.power !== undefined) lines.push(`power = ${p.power}`);
+            if (p.def !== undefined) lines.push(`def = ${p.def}`);
+            if (p.magic !== undefined) lines.push(`magic = ${p.magic}`);
         }
-        ['kris', 'susie', 'ralsei'].forEach(id => {
-            const p = cfg.party[id];
-            if (!p) return;
-            out.push(`\n[PARTY_${id.toUpperCase()}]`);
-            if (p.maxHp !== undefined) out.push(`maxHp = ${p.maxHp}`);
-            if (p.power !== undefined) out.push(`power = ${p.power}`);
-            if (p.def !== undefined) out.push(`def = ${p.def}`);
-            if (p.magic !== undefined) out.push(`magic = ${p.magic}`);
+
+        (cfg.enemies || []).forEach(e => {
+            lines.push('', '[ENEMY]', `name = ${e.name}`, `hp = ${e.hp}`, `def = ${e.def || 0}`,
+                `x = ${e.x}`, `y = ${e.y}`, `scale = ${e.scale || 2}`);
+            if (e.sprite) lines.push(`sprite = ${e.sprite}`);
+            if (e.frameW) lines.push(`frameW = ${e.frameW}`);
+            if (e.frameH) lines.push(`frameH = ${e.frameH}`);
+            if (e.acts && e.acts.length) lines.push(`acts = ${e.acts.join(', ')}`);
+            if (e.flavor && e.flavor[0]) lines.push(`flavor1 = ${e.flavor[0]}`);
         });
-        cfg.enemies.forEach(en => {
-            out.push(`\n[ENEMY]\nname = ${en.name}\nhp = ${en.hp}\ndef = ${en.def || 0}\nx = ${en.x}\ny = ${en.y}\nscale = ${en.scale || 2}`);
-            if (en.sprite) out.push(`sprite = ${en.sprite}`);
-            if (en.frameW) out.push(`frameW = ${en.frameW}`);
-            if (en.frameH) out.push(`frameH = ${en.frameH}`);
-            if (en.acts?.length) out.push(`acts = ${en.acts.join(', ')}`);
-            if (en.flavor?.length) en.flavor.forEach(f => out.push(`flavor = ${f}`));
+
+        for (const a of Object.values(cfg.acts || {})) {
+            lines.push('', `[ACT:${a.name}]`, `mercy = ${a.mercy || 0}`);
+            if (a.text) lines.push(`text = ${a.text}`);
+        }
+
+        lines.push('', '[ATTACKS]', `loop = ${cfg.attacks.loop || 'last'}`);
+        Object.keys(cfg.attacks.turns).map(Number).sort((a, b) => a - b).forEach(t => {
+            const list = cfg.attacks.turns[t];
+            if (list && list.length) lines.push(`${t} = ${list.join(', ')}`);
         });
-        Object.values(cfg.acts).forEach(a => {
-            out.push(`\n[ACT:${a.name}]\nmercy = ${a.mercy || 0}\ntired = ${Boolean(a.tired)}`);
-            if (a.text) out.push(`text = ${a.text}`);
-        });
-        out.push(`\n[ATTACKS]\nloop = ${cfg.attacks.loop ?? 'last'}`);
-        Object.entries(cfg.attacks.turns).forEach(([t, list]) => {
-            if (list.length) out.push(`${t} = ${list.join(', ')}`);
-        });
-        Object.values(cfg.attackMeta).forEach(m => {
-            out.push(`\n[ATTACK:${m.file}]`);
-            if (m.damage !== undefined) out.push(`damage = ${m.damage}`);
-            if (m.duration !== undefined) out.push(`duration = ${m.duration}`);
-            if (m.fps) out.push(`fps = ${m.fps}`);
-            if (m.boxW) out.push(`boxW = ${m.boxW}`);
-            if (m.boxH) out.push(`boxH = ${m.boxH}`);
-            if (m.dialogue) out.push(`dialogue = ${m.dialogue}`);
-        });
-        return out.join('\n');
+
+        for (const m of Object.values(cfg.attackMeta || {})) {
+            lines.push('', `[ATTACK:${m.file}]`, `damage = ${m.damage ?? 18}`, `duration = ${m.duration ?? 360}`);
+            if (m.fps) lines.push(`fps = ${m.fps}`);
+            if (m.boxW) lines.push(`boxW = ${m.boxW}`);
+            if (m.boxH) lines.push(`boxH = ${m.boxH}`);
+        }
+        return lines.join('\n');
     }
 })();
