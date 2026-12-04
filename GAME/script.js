@@ -3401,50 +3401,85 @@ function drawSprites() {
 }
 
 function drawPartyUI() {
-    // 1. When Maker Mode (TAB) is active, turn the Party Panel into the Party Editor
-    if (window.__makerMode) {
-        const top = PANEL_BOTTOM - PANEL_FULL_H; // y = 280
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, top, V_WIDTH, PANEL_FULL_H);
-
-        party.forEach((member, i) => {
-            const pX = 2 + i * 210;
-            const cfgMember = (loadedModConfig && loadedModConfig.party && loadedModConfig.party[member.id]) || {};
-            const maxHp = cfgMember.maxHp ?? member.maxHp;
-            const atk   = cfgMember.power ?? member.power;
-            const def   = cfgMember.def   ?? member.def;
-            const mag   = cfgMember.magic ?? member.magic;
-
-            // Card background & colored top border
-            ctx.fillStyle = '#0a0a12';
-            ctx.fillRect(pX, top, 204, PANEL_FULL_H);
-            ctx.fillStyle = member.color;
-            ctx.fillRect(pX, top, 204, 3);
-
-            // Head icon + Name
-            if (!drawPartyHeadSprite(member, pX + 6, top + 8)) {
-                ctx.fillStyle = member.color;
-                ctx.fillRect(pX + 8, top + 10, 20, 20);
-            }
-            ctx.fillStyle = '#ffffff';
-            ctx.font = `bold 14px ${FONT_FAMILY}`;
-            if (!drawNameImage(member, pX + 38, top + 12)) {
-                ctx.fillText(member.name, pX + 38, top + 24);
-            }
-
-            // Edit badge
-            ctx.fillStyle = '#ffff00';
-            ctx.font = `10px ${FONT_FAMILY}`;
-            ctx.fillText('[CLICK TO EDIT]', pX + 106, top + 22);
-
-            // Live Editable Stats Row
-            ctx.fillStyle = '#cccccc';
-            ctx.font = `11px ${FONT_FAMILY}`;
-            ctx.fillText(`HP:${maxHp}  ATK:${atk}`, pX + 10, top + 48);
-            ctx.fillText(`DEF:${def}  MAG:${mag}`, pX + 10, top + 66);
-        });
+    if (window.__makerMode && window.__drawMakerPartyTabs) {
+        window.__drawMakerPartyTabs();
         return;
     }
+
+    // Solid strip behind the half-height panels so nothing shows through under them
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, PANEL_BOTTOM - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
+
+    party.forEach((member, i) => {
+        const pX = 2 + i * 210;
+        const t = member.panelT ?? 0;
+        const h = PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * t;
+        const top = Math.round(PANEL_BOTTOM - h);
+        const choosing = currentState === STATES.ACTION_SELECT || currentState === STATES.SUB_MENU;
+        const isActive = choosing && i === currentPartyIndex;
+
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(pX, top, 204, h);
+
+        ctx.fillStyle = member.color;
+        ctx.globalAlpha = 0.35 + 0.65 * t;
+        ctx.fillRect(pX, top, 204, 2);
+        ctx.globalAlpha = 1;
+
+        if (currentState === STATES.ENEMY_TURN && !member.downed &&
+            enemies.some(e => !e.spared && e.target === member)) {
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(pX, top + 1, 204, h - 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = `bold 12px ${FONT_FAMILY}`;
+            ctx.fillText('TARGET', pX + 4, top - 4);
+        }
+
+        const queuedCmd = !isActive ? (member.pending || queuedCommands.find(c => c.member === member)) : null;
+        if (queuedCmd) {
+            if (!drawQueuedBadgeSprite(member.id, queuedCmd.action, pX + 10, top + 9)) {
+                ctx.fillStyle = '#ff9900';
+                ctx.font = `bold 12px ${FONT_FAMILY}`; ctx.fillText(queuedCmd.action, pX + 8, top + 22); } } else if (!drawPartyHeadSprite(member, pX + 4, top + 6)) { ctx.fillStyle = member.downed ? '#ff0000' : member.color; ctx.fillRect(pX + 8, top + 8, 20, 20); }  ctx.fillStyle = '#ffffff'; ctx.font = `bold 14px ${FONT_FAMILY}`;
+        if (!drawNameImage(member, pX + 38, top + 10)) ctx.fillText(member.name, pX + 38, top + 22);
+        ctx.fillText(member.downed ? 'DOWN' : `${member.hp}/${member.maxHp}`, pX + 130, top + 20);
+
+        ctx.fillStyle = '#800000';
+        ctx.fillRect(pX + 120, top + 24, 70, 8);
+        ctx.fillStyle = member.color;
+        ctx.fillRect(pX + 120, top + 24, (Math.max(0, member.hp) / member.maxHp) * 70, 8);
+
+        if (t > 0.05 && isActive) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(pX, top, 204, h);
+            ctx.clip();
+            ctx.globalAlpha = Math.min(1, t * 1.5);
+
+            const bgGif = activePanelGifs[member.id];
+            if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
+                const frames = bgGif.asset.frames;
+                const fc = frames[bgGif.frameIdx % frames.length].canvas;
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(fc, pX, top + 34, 204, 44);
+            }
+
+            ACTIONS_BY_MEMBER[member.id].forEach((act, a) => {
+                const btnX = pX + 8 + a * 38, btnY = top + 36;
+                const isSelected = a === selectedAction;
+                const isDisabled = act === 'ITEM' && !items.some(i => i.count > 0);
+                if (!drawActionButtonSprite(act, btnX, btnY, isSelected, isDisabled)) {
+                    ctx.fillStyle = isSelected ? '#331100' : '#000000';
+                    ctx.fillRect(btnX, btnY, 32, 28);
+                    ctx.strokeStyle = isSelected ? '#ffff00' : '#d16000';
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(btnX, btnY, 32, 28);
+                    ctx.fillStyle = '#ff9900';
+                    ctx.font = `bold 14px ${FONT_FAMILY}`; ctx.fillText(ACTION_ICONS[act], btnX + 12, btnY + 18); } }); ctx.restore(); } else if (!isActive && !queuedCmd && member.downed) { ctx.fillStyle = '#888888'; ctx.font = `12px ${FONT_FAMILY}`;
+            ctx.fillText('Down...', pX + 38, top + 36);
+        }
+    });
+}
 
     // 2. Normal Battle Party UI (keep your existing drawPartyUI code below this line)
     ctx.fillStyle = '#000000';
@@ -4037,12 +4072,18 @@ Promise.all([
 })();
 
 // ============================================================================
-// DELTARUNE ENCOUNTER MAKER — CLUTTER-FREE RIGHT-CLICK & IN-ARENA STUDIO
-// Toggle anytime with TAB or F2
+// DELTARUNE ENCOUNTER MAKER — 3-TAB PARTY PANEL STUDIO (TAB / F2)
+// Tab 1 (Kris Slot): Phases & Attacks
+// Tab 2 (Susie Slot): Party & Enemies
+// Tab 3 (Ralsei Slot): File Management
 // ============================================================================
 (function initCleanEncounterMaker() {
     window.__makerMode = false;
+    let activePanelTab = 0; // 0 = Phases & Attacks, 1 = Party & Enemies, 2 = File Management
     let selectedTurn = 1;
+    let selectedPhaseIdx = 0;
+    let selectedEnemyIdx = 0;
+    let selectedPartyId = 'kris';
     let snapToGrid = true;
     let dragTarget = null;
 
@@ -4053,19 +4094,23 @@ Promise.all([
         fps: 10,
         duration: 360,
         damage: 18,
-        // Frame-by-frame pixel canvases (matched to arena.w x arena.h)
         frames: [],
         curFrame: 0,
         onionSkin: true,
         brushColor: '#ffffff',
         brushSize: 4,
         painting: false,
-        // Trajectory Math + Asset Emitters
         emitters: [],
         selectedEmitter: 0,
         previewPlaying: false,
         previewTick: 0
     };
+
+    const PANEL_TABS = [
+        { label: 'PHASES & ATTACKS', sub: 'Turns, Phases & Bullets', color: '#00ffff' },
+        { label: 'PARTY & ENEMIES',  sub: 'Stats, Sprites & ACTs',   color: '#ff00ff' },
+        { label: 'FILE MANAGEMENT',  sub: 'Assets, Audio & .INI',    color: '#00ff21' }
+    ];
 
     function ensureConfig() {
         if (!loadedModConfig) {
@@ -4098,7 +4143,7 @@ Promise.all([
         return loadedModConfig;
     }
 
-    // --- Minimalist Deltarune UI Styles ---
+    // --- Styles ---
     const style = document.createElement('style');
     style.textContent = `
         #dtm-ui {
@@ -4107,17 +4152,16 @@ Promise.all([
         }
         #dtm-ui * { box-sizing: border-box; font-family: ${FONT_FAMILY}; }
         .dtm-box {
-            pointer-events: auto; background: #000; border: 3px solid #fff;
-            box-shadow: 0 0 0 2px #000, 0 8px 24px rgba(0,0,0,0.9);
+            pointer-events: auto; background: #000; border: 2px solid #fff;
+            box-shadow: 0 0 0 2px #000;
         }
-        /* Compact Top Pill */
         #dtm-top-pill {
             position: fixed; top: 8px; left: 8px;
-            display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+            display: flex; align-items: center; gap: 6px; padding: 4px 8px;
         }
         .dtm-btn {
             pointer-events: auto; background: #000; color: #fff; border: 2px solid #fff;
-            padding: 4px 9px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+            padding: 3px 8px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
         }
         .dtm-btn:hover { border-color: #ffff00; color: #ffff00; }
         .dtm-btn.play { border-color: #00ff21; color: #00ff21; font-weight: bold; }
@@ -4126,124 +4170,173 @@ Promise.all([
         .dtm-btn.danger { border-color: #ff3030; color: #ff3030; }
         .dtm-btn.danger:hover { background: #ff3030; color: #000; }
 
-        /* Right-Click Context Popover */
-        #dtm-ctx-menu {
-            position: fixed; min-width: 240px; max-width: 310px; max-height: 78vh;
-            overflow-y: auto; padding: 10px; z-index: 3000; display: none;
+        /* Docked Editor Deck aligned with the bottom dialogue box (y = 362..476) */
+        #dtm-dock-deck {
+            position: fixed;
+            display: flex; gap: 10px; padding: 8px 10px;
+            overflow: hidden;
         }
-        .dtm-ctx-title {
-            color: #ffff00; font-size: 12px; border-bottom: 2px solid #444;
-            padding-bottom: 5px; margin-bottom: 8px; display: flex; justify-content: space-between;
+        .dtm-col {
+            flex: 1; display: flex; flex-direction: column; gap: 5px;
+            overflow-y: auto; padding-right: 4px; border-right: 1px solid #333;
         }
-        .dtm-ctx-action {
-            width: 100%; text-align: left; background: none; border: none; color: #fff;
-            padding: 5px 4px; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px;
+        .dtm-col:last-child { border-right: none; padding-right: 0; }
+        .dtm-sec-title {
+            color: #ffff00; font-size: 11px; border-bottom: 1px solid #444;
+            padding-bottom: 3px; margin-bottom: 2px; display: flex; justify-content: space-between; align-items: center;
         }
-        .dtm-ctx-action:hover { color: #ffff00; background: #16161e; }
-        .dtm-field { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 11px; }
-        .dtm-field label { flex: 0 0 76px; color: #aaa; }
+        .dtm-field { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+        .dtm-field label { flex: 0 0 74px; color: #aaa; white-space: nowrap; }
         .dtm-field input, .dtm-field select, .dtm-field textarea {
-            flex: 1; background: #0a0a0f; color: #fff; border: 2px solid #555;
-            padding: 3px 5px; font-size: 11px; outline: none; min-width: 0;
+            flex: 1; background: #0a0a0f; color: #fff; border: 1px solid #555;
+            padding: 2px 5px; font-size: 11px; outline: none; min-width: 0;
         }
-        .dtm-field input:focus { border-color: #ffff00; }
+        .dtm-field input:focus, .dtm-field select:focus, .dtm-field textarea:focus { border-color: #ffff00; }
 
-        /* Compact Bottom Turn Bar */
-        #dtm-bottom-bar {
-            position: fixed; left: 8px; right: 8px; bottom: 8px; height: 74px;
-            display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+        .dtm-chip-row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+        .dtm-chip {
+            background: #0d0d14; border: 1px solid #555; color: #ccc;
+            padding: 2px 6px; font-size: 10px; cursor: pointer;
         }
-        .dtm-turn-list {
-            flex: 1; display: flex; align-items: center; gap: 6px; overflow-x: auto; height: 100%;
-        }
-        .dtm-turn-pill {
-            flex: 0 0 132px; height: 54px; border: 2px solid #666; background: #07070c;
-            padding: 4px 6px; display: flex; flex-direction: column; justify-content: space-between;
-            cursor: pointer; font-size: 10px;
-        }
-        .dtm-turn-pill.selected { border-color: #ffff00; background: #191900; }
+        .dtm-chip.active { border-color: #ffff00; color: #ffff00; background: #1e1e00; }
 
-        /* Floating In-Arena Bullet Maker HUD (Positioned next to the real bullet board) */
+        /* Floating In-Arena Bullet Maker HUD */
         #dtm-bm-hud {
-            position: fixed; top: 56px; right: 12px; width: 280px;
-            padding: 10px; display: none; flex-direction: column; gap: 8px; z-index: 2600;
+            position: fixed; top: 48px; right: 12px; width: 275px;
+            padding: 8px; display: none; flex-direction: column; gap: 6px; z-index: 2600;
         }
         .dtm-swatch {
-            width: 20px; height: 20px; border: 2px solid #666; cursor: pointer; display: inline-block;
+            width: 18px; height: 18px; border: 2px solid #666; cursor: pointer; display: inline-block;
         }
         .dtm-swatch.active { border-color: #ffff00; transform: scale(1.15); }
     `;
     document.head.appendChild(style);
 
-    // Play-mode subtle badge
+    // Play-mode badge
     const playBadge = document.createElement('button');
     playBadge.className = 'dtm-btn play';
     Object.assign(playBadge.style, { position: 'fixed', top: '8px', left: '8px', zIndex: '2600' });
     playBadge.innerHTML = '♥ EDIT [TAB]';
     document.body.appendChild(playBadge);
 
-    // Main Maker UI Container
+    // Main UI Container
     const ui = document.createElement('div');
     ui.id = 'dtm-ui';
     ui.style.display = 'none';
     ui.innerHTML = `
         <div id="dtm-top-pill" class="dtm-box">
             <button class="dtm-btn play" id="dtm-btn-play">♥ PLAY [TAB]</button>
-            <button class="dtm-btn" id="dtm-btn-add">+ ADD</button>
             <button class="dtm-btn" id="dtm-btn-bm">BULLET MAKER</button>
-            <button class="dtm-btn" id="dtm-btn-files">FILES / .INI</button>
             <button class="dtm-btn" id="dtm-btn-grid">GRID: ON</button>
-            <span style="font-size:10px; color:#888; margin-left:4px;">RIGHT-CLICK ANYTHING TO EDIT</span>
+            <span style="font-size:10px; color:#888;">CLICK A PARTY PANEL TAB BELOW</span>
         </div>
 
         <div id="dtm-bm-hud" class="dtm-box">
-            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #444; padding-bottom:4px;">
-                <span style="color:#00ff21; font-size:12px;">IN-ARENA BULLET MAKER</span>
-                <button class="dtm-btn danger" id="bm-close" style="padding:1px 6px;">X</button>
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #444; padding-bottom:4px;">
+                <span style="color:#00ff21; font-size:11px;">IN-ARENA BULLET MAKER</span>
+                <button class="dtm-btn danger" id="bm-close" style="padding:1px 5px; font-size:10px;">X</button>
             </div>
             <div style="display:flex; gap:4px;">
-                <button class="dtm-btn active" id="bm-tab-frames" style="flex:1;">FRAME PAINTER</button>
-                <button class="dtm-btn" id="bm-tab-math" style="flex:1;">MATH + ASSET</button>
+                <button class="dtm-btn active" id="bm-tab-frames" style="flex:1; font-size:10px;">FRAME PAINTER</button>
+                <button class="dtm-btn" id="bm-tab-math" style="flex:1; font-size:10px;">MATH + ASSET</button>
             </div>
             <div id="bm-body"></div>
-            <div style="border-top:2px solid #333; padding-top:6px; display:flex; flex-direction:column; gap:5px;">
-                <div class="dtm-field" style="margin:0;">
-                    <label>Attack Name</label>
+            <div style="border-top:1px solid #333; padding-top:5px; display:flex; flex-direction:column; gap:4px;">
+                <div class="dtm-field">
+                    <label>Attack File</label>
                     <input type="text" id="bm-save-name" value="custom_atk_1">
                 </div>
-                <div style="display:flex; gap:5px;">
-                    <button class="dtm-btn play" id="bm-bake-test" style="flex:1;">▶ SAVE & PLAYTEST</button>
-                </div>
+                <button class="dtm-btn play" id="bm-bake-test" style="width:100%; justify-content:center;">▶ SAVE & PLAYTEST</button>
             </div>
         </div>
 
-        <div id="dtm-bottom-bar" class="dtm-box">
-            <div style="display:flex; flex-direction:column; gap:4px; border-right:2px solid #333; padding-right:8px;">
-                <span style="color:#ffff00; font-size:11px;">TURNS</span>
-                <button class="dtm-btn" id="dtm-add-turn" style="padding:2px 6px; font-size:10px;">+ TURN</button>
-            </div>
-            <div class="dtm-turn-list" id="dtm-turn-list"></div>
-        </div>
-
-        <div id="dtm-ctx-menu" class="dtm-box"></div>
+        <div id="dtm-dock-deck" class="dtm-box"></div>
     `;
     document.body.appendChild(ui);
 
-    const ctxMenu = ui.querySelector('#dtm-ctx-menu');
+    const dockDeck = ui.querySelector('#dtm-dock-deck');
     const bmHud = ui.querySelector('#dtm-bm-hud');
+
+    // Keep the bottom editor deck perfectly aligned to the virtual canvas letterbox
+    function positionDockDeck() {
+        const dpr = window.devicePixelRatio || 1;
+        const left = (offsetX + 2 * scale) / dpr;
+        const top = (offsetY + (PANEL_BOTTOM + 2) * scale) / dpr;
+        const width = (636 * scale) / dpr;
+        const height = ((V_HEIGHT - PANEL_BOTTOM - 4) * scale) / dpr;
+        Object.assign(dockDeck.style, {
+            left: `${Math.round(left)}px`,
+            top: `${Math.round(top)}px`,
+            width: `${Math.round(width)}px`,
+            height: `${Math.max(96, Math.round(height))}px`
+        });
+    }
+    window.addEventListener('resize', positionDockDeck);
+
+    // --- Render the 3 Party Panel Tabs Directly on the Canvas (y = 280..360) ---
+    window.__drawMakerPartyTabs = function () {
+        const fullTop = PANEL_BOTTOM - PANEL_FULL_H; // 280
+        const halfTop = PANEL_BOTTOM - PANEL_HALF_H; // 320
+
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, halfTop, V_WIDTH, PANEL_HALF_H);
+
+        PANEL_TABS.forEach((tab, i) => {
+            const pX = 2 + i * 210;
+            const isActive = i === activePanelTab;
+            const top = isActive ? fullTop : halfTop;
+            const h = isActive ? PANEL_FULL_H : PANEL_HALF_H;
+
+            // Tab card body
+            ctx.fillStyle = isActive ? '#0a0a12' : '#050508';
+            ctx.fillRect(pX, top, 204, h);
+
+            // Colored top border matching the party slot
+            ctx.fillStyle = isActive ? '#ffff00' : tab.color;
+            ctx.globalAlpha = isActive ? 1 : 0.55;
+            ctx.fillRect(pX, top, 204, isActive ? 3 : 2);
+            ctx.globalAlpha = 1;
+
+            // Side borders for active raised tab
+            if (isActive) {
+                ctx.strokeStyle = '#ffff00';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(pX + 1, top + 1, 202, h - 1);
+            }
+
+            // Tab Header Number + Title
+            ctx.fillStyle = isActive ? '#ffff00' : tab.color;
+            ctx.font = `bold 11px ${FONT_FAMILY}`;
+            ctx.fillText(`TAB ${i + 1}`, pX + 8, top + 15);
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = `bold 13px ${FONT_FAMILY}`;
+            ctx.fillText(tab.label, pX + 8, top + 31);
+
+            if (isActive) {
+                ctx.fillStyle = '#aaaaaa';
+                ctx.font = `10px ${FONT_FAMILY}`;
+                ctx.fillText(tab.sub, pX + 8, top + 48);
+
+                ctx.fillStyle = '#00ff21';
+                ctx.font = `10px ${FONT_FAMILY}`;
+                ctx.fillText('▼ ACTIVE EDITOR', pX + 8, top + 68);
+            }
+        });
+    };
 
     // --- Toggle Mode ---
     function setMakerMode(enabled) {
         window.__makerMode = enabled;
         ui.style.display = enabled ? 'block' : 'none';
         playBadge.style.display = enabled ? 'none' : 'inline-flex';
-        closeContextMenu();
         playSfx(enabled ? 'menu_select' : 'attack_start');
 
         if (enabled) {
             ensureConfig();
             syncRuntimeToConfig();
-            renderBottomTurns();
+            positionDockDeck();
+            renderActiveTabDock();
         } else {
             bm.open = false;
             bmHud.style.display = 'none';
@@ -4263,11 +4356,10 @@ Promise.all([
         const isEditingText = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
         if ((e.key === 'Tab' && !isEditingText) || e.key === 'F2') {
             e.preventDefault();
+            e.stopImmediatePropagation();
             setMakerMode(!window.__makerMode);
-        } else if (e.key === 'Escape' && window.__makerMode) {
-            closeContextMenu();
         }
-    });
+    }, true);
 
     function syncRuntimeToConfig() {
         const cfg = ensureConfig();
@@ -4304,6 +4396,265 @@ Promise.all([
         }
     }
 
+    // ========================================================================
+    // RENDER DOCKED EDITOR CONTENT FOR THE ACTIVE PARTY PANEL TAB
+    // ========================================================================
+    function renderActiveTabDock() {
+        const cfg = ensureConfig();
+        dockDeck.innerHTML = '';
+
+        // --------------------------------------------------------------------
+        // TAB 1: PHASES & ATTACKS
+        // --------------------------------------------------------------------
+        if (activePanelTab === 0) {
+            const turns = Object.keys(cfg.attacks.turns).map(Number).sort((a, b) => a - b);
+            if (!turns.includes(selectedTurn)) selectedTurn = turns[0] || 1;
+            const pool = cfg.attacks.turns[selectedTurn] || [];
+
+            // Col 1: Turn Sequence & Arena Box
+            const col1 = document.createElement('div');
+            col1.className = 'dtm-col';
+            col1.innerHTML = `
+                <div class="dtm-sec-title">
+                    <span>TURN ATTACKS</span>
+                    <button class="dtm-btn" id="t1-add-turn" style="padding:1px 5px; font-size:9px;">+ TURN</button>
+                </div>
+                <div class="dtm-chip-row">
+                    ${turns.map(t => `<button class="dtm-chip ${t===selectedTurn?'active':''}" data-turn="${t}">T${t}</button>`).join('')}
+                </div>
+                <div class="dtm-field">
+                    <label>Turn ${selectedTurn} GIFs</label>
+                    <input type="text" id="t1-pool" value="${pool.join(', ')}" placeholder="wave1.gif, laser.gif">
+                </div>
+                <div class="dtm-field">
+                    <label>Loop / Box</label>
+                    <input type="text" id="t1-loop" value="${cfg.attacks.loop ?? 'last'}" title="Loop from turn # or 'last'">
+                    <input type="number" id="t1-aw" value="${cfg.arena.w}" title="Arena Width">
+                    <input type="number" id="t1-ah" value="${cfg.arena.h}" title="Arena Height">
+                </div>
+                <div style="display:flex; gap:5px; margin-top:2px;">
+                    <button class="dtm-btn play" id="t1-test" style="flex:1; justify-content:center;">▶ TEST TURN ${selectedTurn}</button>
+                    <button class="dtm-btn" id="t1-paint">PAINT IN BOX</button>
+                </div>
+            `;
+            col1.querySelectorAll('[data-turn]').forEach(b => b.onclick = () => { selectedTurn = Number(b.dataset.turn); renderActiveTabDock(); });
+            col1.querySelector('#t1-add-turn').onclick = () => {
+                const next = Math.max(0, ...turns) + 1;
+                cfg.attacks.turns[next] = [];
+                cfg.attacks.maxTurn = next;
+                selectedTurn = next;
+                renderActiveTabDock();
+            };
+            col1.querySelector('#t1-pool').oninput = e => {
+                cfg.attacks.turns[selectedTurn] = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
+            };
+            col1.querySelector('#t1-loop').oninput = e => {
+                const v = e.target.value.trim();
+                cfg.attacks.loop = (v === 'last' || isNaN(Number(v))) ? 'last' : Number(v);
+            };
+            col1.querySelector('#t1-aw').oninput = e => { cfg.arena.w = Number(e.target.value) || 180; syncRuntimeToConfig(); };
+            col1.querySelector('#t1-ah').oninput = e => { cfg.arena.h = Number(e.target.value) || 150; syncRuntimeToConfig(); };
+            col1.querySelector('#t1-test').onclick = () => playtestSingleAttack((cfg.attacks.turns[selectedTurn] || [])[0] || null);
+            col1.querySelector('#t1-paint').onclick = () => toggleBulletMaker(true);
+
+            // Col 2: Boss Phases
+            const col2 = document.createElement('div');
+            col2.className = 'dtm-col';
+            const ph = cfg.phases[selectedPhaseIdx] || null;
+            col2.innerHTML = `
+                <div class="dtm-sec-title">
+                    <span>BOSS PHASES (${cfg.phases.length})</span>
+                    <button class="dtm-btn" id="t1-add-ph" style="padding:1px 5px; font-size:9px;">+ PHASE</button>
+                </div>
+                <div class="dtm-chip-row">
+                    ${cfg.phases.map((p, idx) => `<button class="dtm-chip ${idx===selectedPhaseIdx?'active':''}" data-ph="${idx}">P${p.num}</button>`).join('')}
+                    ${ph ? `<button class="dtm-btn danger" id="t1-del-ph" style="padding:1px 5px; font-size:9px;">DEL</button>` : ''}
+                </div>
+                ${ph ? `
+                    <div class="dtm-field"><label>Trigger</label><input type="text" id="ph-trig" value="${ph.trigger || ''}" placeholder="hp_below:50% or turn:3"></div>
+                    <div class="dtm-field"><label>Dialogue</label><input type="text" id="ph-dlg" value="${ph.dialogue || ''}" placeholder="Boss speech bubble..."></div>
+                    <div class="dtm-field"><label>Phase Music</label><input type="text" id="ph-mus" value="${ph.music || ''}" placeholder="phase2.ogg"></div>
+                ` : `<div style="color:#777; font-size:10px; margin-top:8px;">Click + PHASE to add HP/Turn phase transitions.</div>`}
+            `;
+            col2.querySelector('#t1-add-ph').onclick = () => {
+                const num = cfg.phases.length + 1;
+                cfg.phases.push({ num, trigger: num === 1 ? '' : 'hp_below:50%', dialogue: '', music: '', boss_anim: '', flavor: [], attacks: null });
+                selectedPhaseIdx = cfg.phases.length - 1;
+                renderActiveTabDock();
+            };
+            col2.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => { selectedPhaseIdx = Number(b.dataset.ph); renderActiveTabDock(); });
+            if (ph) {
+                col2.querySelector('#t1-del-ph').onclick = () => {
+                    cfg.phases.splice(selectedPhaseIdx, 1);
+                    selectedPhaseIdx = Math.max(0, selectedPhaseIdx - 1);
+                    renderActiveTabDock();
+                };
+                col2.querySelector('#ph-trig').oninput = e => ph.trigger = e.target.value;
+                col2.querySelector('#ph-dlg').oninput = e => ph.dialogue = e.target.value;
+                col2.querySelector('#ph-mus').oninput = e => ph.music = e.target.value;
+            }
+
+            dockDeck.appendChild(col1);
+            dockDeck.appendChild(col2);
+        }
+
+        // --------------------------------------------------------------------
+        // TAB 2: PARTY & ENEMIES
+        // --------------------------------------------------------------------
+        else if (activePanelTab === 1) {
+            cfg.party[selectedPartyId] = cfg.party[selectedPartyId] || {};
+            const p = cfg.party[selectedPartyId];
+
+            // Col 1: Party Member Stats
+            const col1 = document.createElement('div');
+            col1.className = 'dtm-col';
+            col1.innerHTML = `
+                <div class="dtm-sec-title"><span>PARTY STATS</span></div>
+                <div class="dtm-chip-row">
+                    ${['kris', 'susie', 'ralsei'].map(id => `<button class="dtm-chip ${id===selectedPartyId?'active':''}" data-pid="${id}">${id.toUpperCase()}</button>`).join('')}
+                </div>
+                <div class="dtm-field"><label>Max HP</label><input type="number" id="p-hp" value="${p.maxHp ?? 90}"></div>
+                <div class="dtm-field"><label>Attack</label><input type="number" id="p-atk" value="${p.power ?? 35}"></div>
+                <div class="dtm-field"><label>Def / Mag</label>
+                    <input type="number" id="p-def" value="${p.def ?? 0}" title="Defense">
+                    <input type="number" id="p-mag" value="${p.magic ?? 10}" title="Magic">
+                </div>
+            `;
+            col1.querySelectorAll('[data-pid]').forEach(b => b.onclick = () => { selectedPartyId = b.dataset.pid; renderActiveTabDock(); });
+            col1.querySelector('#p-hp').oninput = e => { p.maxHp = Number(e.target.value); syncRuntimeToConfig(); };
+            col1.querySelector('#p-atk').oninput = e => { p.power = Number(e.target.value); syncRuntimeToConfig(); };
+            col1.querySelector('#p-def').oninput = e => { p.def = Number(e.target.value); syncRuntimeToConfig(); };
+            col1.querySelector('#p-mag').oninput = e => { p.magic = Number(e.target.value); syncRuntimeToConfig(); };
+
+            // Col 2: Enemies & ACTs
+            if (selectedEnemyIdx >= cfg.enemies.length) selectedEnemyIdx = 0;
+            const en = cfg.enemies[selectedEnemyIdx];
+            const col2 = document.createElement('div');
+            col2.className = 'dtm-col';
+            col2.innerHTML = `
+                <div class="dtm-sec-title">
+                    <span>ENEMIES (DRAG ON STAGE)</span>
+                    <button class="dtm-btn" id="t2-add-en" style="padding:1px 5px; font-size:9px;">+ ENEMY</button>
+                </div>
+                <div class="dtm-chip-row">
+                    ${cfg.enemies.map((e, idx) => `<button class="dtm-chip ${idx===selectedEnemyIdx?'active':''}" data-eidx="${idx}">${e.name}</button>`).join('')}
+                    ${cfg.enemies.length > 1 ? `<button class="dtm-btn danger" id="t2-del-en" style="padding:1px 5px; font-size:9px;">DEL</button>` : ''}
+                </div>
+                ${en ? `
+                    <div class="dtm-field"><label>Name / HP</label>
+                        <input type="text" id="en-name" value="${en.name}">
+                        <input type="number" id="en-hp" value="${en.hp}" style="max-width:65px;">
+                    </div>
+                    <div class="dtm-field"><label>Sprite</label>
+                        <input type="text" id="en-spr" value="${en.sprite || ''}" placeholder="boss.gif / sheet.png">
+                        <input type="number" step="0.5" id="en-scl" value="${en.scale || 2}" style="max-width:48px;" title="Scale">
+                    </div>
+                    <div class="dtm-field"><label>ACTs</label>
+                        <input type="text" id="en-acts" value="${(en.acts || []).join(', ')}" placeholder="Check, Flatter">
+                    </div>
+                ` : ''}
+            `;
+            col2.querySelectorAll('[data-eidx]').forEach(b => b.onclick = () => { selectedEnemyIdx = Number(b.dataset.eidx); renderActiveTabDock(); });
+            col2.querySelector('#t2-add-en').onclick = () => {
+                cfg.enemies.push({
+                    name: 'Enemy ' + (cfg.enemies.length + 1), hp: 120, def: 0,
+                    x: 460, y: 50 + cfg.enemies.length * 60, scale: 2,
+                    sprite: '', frameW: 0, frameH: 0, fps: 8, anims: {},
+                    flavor: ['* A new foe draws near!'], acts: ['Check', 'Flatter'], canTire: true
+                });
+                selectedEnemyIdx = cfg.enemies.length - 1;
+                initBattle();
+                renderActiveTabDock();
+            };
+            if (col2.querySelector('#t2-del-en')) {
+                col2.querySelector('#t2-del-en').onclick = () => {
+                    cfg.enemies.splice(selectedEnemyIdx, 1);
+                    selectedEnemyIdx = 0;
+                    initBattle();
+                    renderActiveTabDock();
+                };
+            }
+            if (en) {
+                col2.querySelector('#en-name').oninput = e => { en.name = e.target.value; syncRuntimeToConfig(); };
+                col2.querySelector('#en-hp').oninput = e => { en.hp = Number(e.target.value); syncRuntimeToConfig(); };
+                col2.querySelector('#en-spr').onchange = e => { en.sprite = e.target.value.trim(); syncRuntimeToConfig(); };
+                col2.querySelector('#en-scl').oninput = e => { en.scale = Number(e.target.value) || 2; syncRuntimeToConfig(); };
+                col2.querySelector('#en-acts').oninput = e => {
+                    en.acts = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
+                    en.acts.forEach(a => {
+                        if (!cfg.acts[a.toLowerCase()]) cfg.acts[a.toLowerCase()] = { name: a, mercy: 50, tired: false, text: `* You used ${a}!` };
+                    });
+                    syncRuntimeToConfig();
+                };
+            }
+
+            dockDeck.appendChild(col1);
+            dockDeck.appendChild(col2);
+        }
+
+        // --------------------------------------------------------------------
+        // TAB 3: FILE MANAGEMENT
+        // --------------------------------------------------------------------
+        else if (activePanelTab === 2) {
+            // Col 1: Asset Loader, Background & Music
+            const col1 = document.createElement('div');
+            col1.className = 'dtm-col';
+            col1.innerHTML = `
+                <div class="dtm-sec-title"><span>MOD ASSETS & STAGE</span></div>
+                <div class="dtm-field">
+                    <label>Load Files</label>
+                    <input type="file" id="t3-files" multiple style="font-size:10px;">
+                </div>
+                <div class="dtm-field">
+                    <label>Background</label>
+                    <input type="text" id="t3-bg" value="${cfg.background || ''}" placeholder="bg.gif">
+                </div>
+                <div class="dtm-field">
+                    <label>Music</label>
+                    <input type="text" id="t3-mus" value="${cfg.audio.music || ''}" placeholder="theme.ogg">
+                </div>
+                <div style="display:flex; gap:5px; margin-top:2px;">
+                    <button class="dtm-btn play" id="t3-export" style="flex:1; justify-content:center;">DOWNLOAD encounter.ini</button>
+                    <button class="dtm-btn" id="t3-restart">RESTART BATTLE</button>
+                </div>
+            `;
+            col1.querySelector('#t3-files').onchange = (ev) => {
+                for (const f of ev.target.files) modFiles.set(normalizeModPath(f.name), f);
+                assetCache.clear();
+                audioCache.clear();
+                playSfx('spare');
+                renderActiveTabDock();
+            };
+            col1.querySelector('#t3-bg').onchange = e => { cfg.background = e.target.value.trim(); setBattleBackground(cfg.background); };
+            col1.querySelector('#t3-mus').onchange = e => { cfg.audio.music = e.target.value.trim(); playMusic(cfg.audio.music, true); };
+            col1.querySelector('#t3-export').onclick = () => {
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob([serializeIni(cfg)], { type: 'text/plain' }));
+                a.download = 'encounter.ini';
+                a.click();
+            };
+            col1.querySelector('#t3-restart').onclick = () => { initBattle(); renderActiveTabDock(); };
+
+            // Col 2: Live encounter.ini Preview & Import
+            const col2 = document.createElement('div');
+            col2.className = 'dtm-col';
+            col2.innerHTML = `
+                <div class="dtm-sec-title"><span>LIVE ENCOUNTER.INI (PASTE OR EDIT)</span></div>
+                <textarea id="t3-ini" style="flex:1; width:100%; background:#08080c; color:#0f0; border:1px solid #444; font-size:10px; resize:none;"></textarea>
+            `;
+            const ta = col2.querySelector('#t3-ini');
+            ta.value = serializeIni(cfg);
+            ta.onchange = () => {
+                loadedModConfig = parseEncounterIni(ta.value);
+                initBattle();
+                renderActiveTabDock();
+            };
+
+            dockDeck.appendChild(col1);
+            dockDeck.appendChild(col2);
+        }
+    }
+
     // --- Coordinate Helpers ---
     function screenToVirtual(clientX, clientY) {
         const dpr = window.devicePixelRatio || 1;
@@ -4314,261 +4665,6 @@ Promise.all([
     }
     const snapVal = v => snapToGrid ? Math.round(v / 5) * 5 : Math.round(v);
     const pointInRect = (px, py, rx, ry, rw, rh) => px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
-
-    // --- Context Menu Engine (Right-Click Anything!) ---
-    function openContextMenu(clientX, clientY, title, buildFn) {
-        ctxMenu.innerHTML = `<div class="dtm-ctx-title"><span>${title}</span><span style="cursor:pointer;color:#888;" id="ctx-x">✕</span></div>`;
-        const content = document.createElement('div');
-        buildFn(content);
-        ctxMenu.appendChild(content);
-
-        ctxMenu.style.display = 'block';
-        const rect = ctxMenu.getBoundingClientRect();
-        const left = Math.min(window.innerWidth - rect.width - 10, Math.max(10, clientX));
-        const top = Math.min(window.innerHeight - rect.height - 10, Math.max(10, clientY));
-        ctxMenu.style.left = `${left}px`;
-        ctxMenu.style.top = `${top}px`;
-
-        ctxMenu.querySelector('#ctx-x').onclick = closeContextMenu;
-        playSfx('menu_select');
-    }
-
-    function closeContextMenu() {
-        ctxMenu.style.display = 'none';
-    }
-
-    // Close context menu when clicking outside
-    window.addEventListener('pointerdown', (e) => {
-        if (!window.__makerMode) return;
-        if (ctxMenu.style.display === 'block' && !ctxMenu.contains(e.target)) {
-            closeContextMenu();
-        }
-    });
-
-    // --- "+ ADD" Quick Menu ---
-    ui.querySelector('#dtm-btn-add').onclick = (e) => {
-        const rect = e.target.getBoundingClientRect();
-        openContextMenu(rect.left, rect.bottom + 6, '+ ADD TO ENCOUNTER', (el) => {
-            const cfg = ensureConfig();
-            const addBtn = (label, fn) => {
-                const b = document.createElement('button');
-                b.className = 'dtm-ctx-action';
-                b.innerHTML = `<span style="color:#ff0000;">♥</span> ${label}`;
-                b.onclick = () => { fn(); closeContextMenu(); };
-                el.appendChild(b);
-            };
-            addBtn('Add New Enemy', () => {
-                cfg.enemies.push({
-                    name: 'Enemy ' + (cfg.enemies.length + 1), hp: 120, def: 0,
-                    x: 460, y: 50 + cfg.enemies.length * 65, scale: 2,
-                    sprite: '', frameW: 0, frameH: 0, fps: 8, anims: {},
-                    flavor: ['* A new foe draws near!'], acts: ['Check', 'Flatter'], canTire: true
-                });
-                initBattle();
-            });
-            addBtn('Add Attack Turn', () => {
-                const next = Math.max(0, ...Object.keys(cfg.attacks.turns).map(Number)) + 1;
-                cfg.attacks.turns[next] = [];
-                cfg.attacks.maxTurn = next;
-                selectedTurn = next;
-                renderBottomTurns();
-            });
-            addBtn('Add Custom ACT Command', () => {
-                const name = 'ACT_' + (Object.keys(cfg.acts).length + 1);
-                cfg.acts[name.toLowerCase()] = { name, mercy: 50, tired: false, text: `* You used ${name}!` };
-                openActsEditor(rect.left, rect.bottom + 6);
-            });
-            addBtn('Open In-Arena Bullet Maker', () => toggleBulletMaker(true));
-        });
-    };
-
-    // --- "FILES / .INI" Menu ---
-    ui.querySelector('#dtm-btn-files').onclick = (e) => {
-        const rect = e.target.getBoundingClientRect();
-        openContextMenu(rect.left, rect.bottom + 6, 'ASSETS & EXPORT', (el) => {
-            const cfg = ensureConfig();
-            el.innerHTML = `
-                <div style="font-size:10px; color:#aaa; margin-bottom:6px;">Upload sprites, GIFs, or audio into memory:</div>
-                <input type="file" id="ctx-up" multiple style="width:100%; font-size:10px; margin-bottom:8px;">
-                <div style="display:flex; gap:6px; margin-bottom:8px;">
-                    <button class="dtm-btn play" id="ctx-dl" style="flex:1;">EXPORT .INI</button>
-                    <button class="dtm-btn" id="ctx-rst">RESTART</button>
-                </div>
-                <textarea id="ctx-ini" rows="9" style="width:100%; background:#08080c; color:#0f0; border:1px solid #444; font-size:9px;"></textarea>
-            `;
-            el.querySelector('#ctx-up').onchange = (ev) => {
-                for (const f of ev.target.files) modFiles.set(normalizeModPath(f.name), f);
-                assetCache.clear(); audioCache.clear();
-                playSfx('spare');
-            };
-            const ta = el.querySelector('#ctx-ini');
-            ta.value = serializeIni(cfg);
-            ta.onchange = () => { loadedModConfig = parseEncounterIni(ta.value); initBattle(); renderBottomTurns(); };
-            el.querySelector('#ctx-dl').onclick = () => {
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(new Blob([ta.value], { type: 'text/plain' }));
-                a.download = 'encounter.ini';
-                a.click();
-            };
-            el.querySelector('#ctx-rst').onclick = () => { initBattle(); closeContextMenu(); };
-        });
-    };
-
-    // --- Canvas Right-Click Inspector ---
-    canvas.addEventListener('contextmenu', (e) => {
-        if (!window.__makerMode) return;
-        e.preventDefault();
-        const pt = screenToVirtual(e.clientX, e.clientY);
-        const cfg = ensureConfig();
-
-        // 1. Right-clicked an Enemy?
-        for (let i = enemies.length - 1; i >= 0; i--) {
-            const en = enemies[i];
-            if (en.spared) continue;
-            const w = en.asset ? en.asset.w * (en.scale || 2) : 44;
-            const h = en.asset ? en.asset.h * (en.scale || 2) : 44;
-            if (pointInRect(pt.x, pt.y, en.x - 4, en.y - 4, w + 8, h + 8)) {
-                openEnemyContextMenu(e.clientX, e.clientY, i);
-                return;
-            }
-        }
-
-        // 2. Right-clicked a Party Member?
-        for (let i = 0; i < party.length; i++) {
-            const fy = PARTY_FEET_Y[i];
-            if (pointInRect(pt.x, pt.y, PARTY_X - 30, fy - 76, 60, 80)) {
-                openPartyContextMenu(e.clientX, e.clientY, party[i].id);
-                return;
-            }
-        }
-
-        // 3. Right-clicked the Bullet Box?
-        if (pointInRect(pt.x, pt.y, arena.x - 6, arena.y - 6, arena.w + 12, arena.h + 12)) {
-            openArenaContextMenu(e.clientX, e.clientY);
-            return;
-        }
-
-        // 4. Right-clicked Stage / Background
-        openStageContextMenu(e.clientX, e.clientY);
-    });
-
-    function openEnemyContextMenu(cx, cy, idx) {
-        const cfg = ensureConfig();
-        const en = cfg.enemies[idx];
-        openContextMenu(cx, cy, `ENEMY: ${en.name}`, (el) => {
-            el.innerHTML = `
-                <div class="dtm-field"><label>Name</label><input type="text" data-k="name" value="${en.name}"></div>
-                <div class="dtm-field"><label>HP / DEF</label><input type="number" data-k="hp" value="${en.hp}"><input type="number" data-k="def" value="${en.def || 0}"></div>
-                <div class="dtm-field"><label>Scale</label><input type="number" step="0.5" data-k="scale" value="${en.scale || 2}"></div>
-                <div class="dtm-field"><label>Sprite</label><input type="text" data-k="sprite" value="${en.sprite || ''}" placeholder="boss.gif / sheet.png"></div>
-                <div class="dtm-field"><label>Frame W/H</label><input type="number" data-k="frameW" value="${en.frameW || 0}"><input type="number" data-k="frameH" value="${en.frameH || 0}"></div>
-                <div class="dtm-field"><label>ACTs</label><input type="text" data-k="acts" value="${(en.acts || []).join(', ')}"></div>
-                <div class="dtm-field"><label>Flavor</label><input type="text" data-k="flavor" value="${(en.flavor && en.flavor[0]) || ''}"></div>
-                <div style="display:flex; gap:6px; margin-top:6px;">
-                    <button class="dtm-btn" id="ctx-edit-acts" style="flex:1;">EDIT ACT OUTCOMES</button>
-                    ${cfg.enemies.length > 1 ? '<button class="dtm-btn danger" id="ctx-del-en">DELETE</button>' : ''}
-                </div>
-            `;
-            el.querySelectorAll('[data-k]').forEach(inp => {
-                inp.oninput = () => {
-                    const k = inp.dataset.k;
-                    if (['hp', 'def', 'scale', 'frameW', 'frameH'].includes(k)) en[k] = Number(inp.value);
-                    else if (k === 'acts') en.acts = inp.value.split(',').map(s => s.trim()).filter(Boolean);
-                    else if (k === 'flavor') en.flavor = [inp.value];
-                    else en[k] = inp.value;
-                    syncRuntimeToConfig();
-                };
-            });
-            el.querySelector('#ctx-edit-acts').onclick = () => openActsEditor(cx, cy);
-            if (el.querySelector('#ctx-del-en')) {
-                el.querySelector('#ctx-del-en').onclick = () => {
-                    cfg.enemies.splice(idx, 1);
-                    initBattle();
-                    closeContextMenu();
-                };
-            }
-        });
-    }
-
-    function openActsEditor(cx, cy) {
-        const cfg = ensureConfig();
-        openContextMenu(cx, cy, 'ACT OUTCOMES', (el) => {
-            Object.entries(cfg.acts).forEach(([k, a]) => {
-                const row = document.createElement('div');
-                row.style.cssText = 'border-bottom:1px solid #333; padding-bottom:6px; margin-bottom:6px;';
-                row.innerHTML = `
-                    <div style="display:flex; justify-content:space-between; color:#00ff21; font-size:11px; margin-bottom:4px;">
-                        <span>${a.name}</span>
-                        <button class="dtm-btn danger" data-del="${k}" style="padding:0 4px; font-size:9px;">X</button>
-                    </div>
-                    <div class="dtm-field"><label>Mercy +%</label><input type="number" data-f="mercy" value="${a.mercy || 0}"></div>
-                    <div class="dtm-field"><label>Text</label><input type="text" data-f="text" value="${a.text || ''}"></div>
-                `;
-                row.querySelector('[data-del]').onclick = () => { delete cfg.acts[k]; openActsEditor(cx, cy); };
-                row.querySelectorAll('[data-f]').forEach(inp => {
-                    inp.oninput = () => a[inp.dataset.f] = inp.type === 'number' ? Number(inp.value) : inp.value;
-                });
-                el.appendChild(row);
-            });
-            const addR = document.createElement('div');
-            addR.className = 'dtm-field';
-            addR.innerHTML = `<input type="text" id="new-act-inp" placeholder="New ACT name"><button class="dtm-btn play" id="new-act-go">+</button>`;
-            addR.querySelector('#new-act-go').onclick = () => {
-                const name = addR.querySelector('#new-act-inp').value.trim();
-                if (!name) return;
-                cfg.acts[name.toLowerCase()] = { name, mercy: 50, tired: false, text: `* You used ${name}!` };
-                openActsEditor(cx, cy);
-            };
-            el.appendChild(addR);
-        });
-    }
-
-    function openPartyContextMenu(cx, cy, memberId) {
-        const cfg = ensureConfig();
-        cfg.party[memberId] = cfg.party[memberId] || {};
-        const p = cfg.party[memberId];
-        openContextMenu(cx, cy, `PARTY: ${memberId.toUpperCase()}`, (el) => {
-            el.innerHTML = `
-                <div class="dtm-field"><label>Max HP</label><input type="number" data-k="maxHp" value="${p.maxHp ?? 90}"></div>
-                <div class="dtm-field"><label>Attack</label><input type="number" data-k="power" value="${p.power ?? 35}"></div>
-                <div class="dtm-field"><label>Defense</label><input type="number" data-k="def" value="${p.def ?? 0}"></div>
-                <div class="dtm-field"><label>Magic</label><input type="number" data-k="magic" value="${p.magic ?? 10}"></div>
-            `;
-            el.querySelectorAll('[data-k]').forEach(inp => {
-                inp.oninput = () => { p[inp.dataset.k] = Number(inp.value); syncRuntimeToConfig(); };
-            });
-        });
-    }
-
-    function openArenaContextMenu(cx, cy) {
-        const cfg = ensureConfig();
-        openContextMenu(cx, cy, 'BULLET ARENA', (el) => {
-            el.innerHTML = `
-                <div class="dtm-field"><label>Width</label><input type="number" id="ctx-aw" value="${cfg.arena.w}"></div>
-                <div class="dtm-field"><label>Height</label><input type="number" id="ctx-ah" value="${cfg.arena.h}"></div>
-                <button class="dtm-btn play" id="ctx-open-bm" style="width:100%; margin-top:4px;">OPEN BULLET MAKER HERE</button>
-            `;
-            el.querySelector('#ctx-aw').oninput = e => { cfg.arena.w = Number(e.target.value) || 180; syncRuntimeToConfig(); };
-            el.querySelector('#ctx-ah').oninput = e => { cfg.arena.h = Number(e.target.value) || 150; syncRuntimeToConfig(); };
-            el.querySelector('#ctx-open-bm').onclick = () => { closeContextMenu(); toggleBulletMaker(true); };
-        });
-    }
-
-    function openStageContextMenu(cx, cy) {
-        const cfg = ensureConfig();
-        openContextMenu(cx, cy, 'STAGE & AUDIO', (el) => {
-            el.innerHTML = `
-                <div class="dtm-field"><label>Background</label><input type="text" id="ctx-bg" value="${cfg.background || ''}" placeholder="bg.gif"></div>
-                <div class="dtm-field"><label>Music</label><input type="text" id="ctx-mus" value="${cfg.audio.music || ''}" placeholder="theme.ogg"></div>
-                <div class="dtm-field"><label>Victory Txt</label><input type="text" id="ctx-vic" value="${cfg.victoryText || ''}"></div>
-                <div class="dtm-field"><label>Game Over</label><input type="text" id="ctx-go" value="${cfg.gameOverText || ''}"></div>
-            `;
-            el.querySelector('#ctx-bg').onchange = e => { cfg.background = e.target.value.trim(); setBattleBackground(cfg.background); };
-            el.querySelector('#ctx-mus').onchange = e => { cfg.audio.music = e.target.value.trim(); playMusic(cfg.audio.music, true); };
-            el.querySelector('#ctx-vic').oninput = e => cfg.victoryText = e.target.value;
-            el.querySelector('#ctx-go').oninput = e => cfg.gameOverText = e.target.value;
-        });
-    }
 
     // ========================================================================
     // IN-ARENA BULLET MAKER (FRAME PAINTER + TRAJECTORY MATH + ASSET)
@@ -4583,16 +4679,9 @@ Promise.all([
             if (bm.frames.length === 0) initBlankFrame();
             if (bm.emitters.length === 0) {
                 bm.emitters.push({
-                    x: Math.round(arena.w / 2),
-                    y: 20,
-                    pattern: 'radial', // 'radial' | 'aimed' | 'spiral' | 'rain' | 'sine'
-                    count: 6,
-                    speed: 2.2,
-                    interval: 18,
-                    spread: 360,
-                    color: '#ffffff',
-                    assetFile: '',
-                    size: 5
+                    x: Math.round(arena.w / 2), y: 20, pattern: 'radial',
+                    count: 6, speed: 2.2, interval: 18, spread: 360,
+                    color: '#ffffff', assetFile: '', size: 5
                 });
             }
             renderBulletMakerHud();
@@ -4608,8 +4697,7 @@ Promise.all([
 
     function initBlankFrame() {
         const c = document.createElement('canvas');
-        c.width = arena.w;
-        c.height = arena.h;
+        c.width = arena.w; c.height = arena.h;
         bm.frames.push(c);
         bm.curFrame = bm.frames.length - 1;
     }
@@ -4621,7 +4709,7 @@ Promise.all([
 
         if (bm.mode === 'frames') {
             body.innerHTML = `
-                <div style="font-size:10px; color:#aaa;">Draw directly inside the green bullet box on screen!</div>
+                <div style="font-size:10px; color:#aaa;">Paint directly inside the green bullet box!</div>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin:4px 0;">
                     <div>
                         <span class="dtm-swatch ${bm.brushColor==='#ffffff'?'active':''}" data-c="#ffffff" style="background:#fff;" title="White (Hurt)"></span>
@@ -4636,12 +4724,12 @@ Promise.all([
                         <option value="8" ${bm.brushSize===8?'selected':''}>8px</option>
                     </select>
                 </div>
-                <div style="display:flex; align-items:center; justify-content:space-between; background:#111; padding:4px 6px; border:1px solid #333;">
-                    <button class="dtm-btn" id="bm-prev" style="padding:2px 6px;">◀</button>
-                    <span style="font-size:11px; color:#ffff00;">FRAME ${bm.curFrame + 1} / ${bm.frames.length}</span>
-                    <button class="dtm-btn" id="bm-next" style="padding:2px 6px;">▶</button>
+                <div style="display:flex; align-items:center; justify-content:space-between; background:#111; padding:3px 6px; border:1px solid #333;">
+                    <button class="dtm-btn" id="bm-prev" style="padding:1px 6px;">◀</button>
+                    <span style="font-size:10px; color:#ffff00;">FRAME ${bm.curFrame + 1} / ${bm.frames.length}</span>
+                    <button class="dtm-btn" id="bm-next" style="padding:1px 6px;">▶</button>
                 </div>
-                <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                <div style="display:flex; gap:4px; margin-top:4px;">
                     <button class="dtm-btn" id="bm-add-f" style="flex:1;">+ FRAME</button>
                     <button class="dtm-btn" id="bm-dup-f" style="flex:1;">DUP</button>
                     <button class="dtm-btn danger" id="bm-del-f">DEL</button>
@@ -4652,9 +4740,7 @@ Promise.all([
                     <button class="dtm-btn ${bm.onionSkin?'active':''}" id="bm-onion" style="padding:2px 6px;">ONION</button>
                 </div>
             `;
-            body.querySelectorAll('.dtm-swatch').forEach(s => {
-                s.onclick = () => { bm.brushColor = s.dataset.c; renderBulletMakerHud(); };
-            });
+            body.querySelectorAll('.dtm-swatch').forEach(s => { s.onclick = () => { bm.brushColor = s.dataset.c; renderBulletMakerHud(); }; });
             body.querySelector('#bm-bsize').onchange = e => bm.brushSize = Number(e.target.value);
             body.querySelector('#bm-prev').onclick = () => { bm.curFrame = (bm.curFrame - 1 + bm.frames.length) % bm.frames.length; renderBulletMakerHud(); };
             body.querySelector('#bm-next').onclick = () => { bm.curFrame = (bm.curFrame + 1) % bm.frames.length; renderBulletMakerHud(); };
@@ -4669,12 +4755,8 @@ Promise.all([
                 renderBulletMakerHud();
             };
             body.querySelector('#bm-del-f').onclick = () => {
-                if (bm.frames.length <= 1) {
-                    bm.frames[0].getContext('2d').clearRect(0, 0, bm.frames[0].width, bm.frames[0].height);
-                } else {
-                    bm.frames.splice(bm.curFrame, 1);
-                    bm.curFrame = Math.min(bm.curFrame, bm.frames.length - 1);
-                }
+                if (bm.frames.length <= 1) bm.frames[0].getContext('2d').clearRect(0, 0, bm.frames[0].width, bm.frames[0].height);
+                else { bm.frames.splice(bm.curFrame, 1); bm.curFrame = Math.min(bm.curFrame, bm.frames.length - 1); }
                 renderBulletMakerHud();
             };
             body.querySelector('#bm-fps').oninput = e => bm.fps = Math.max(1, Number(e.target.value) || 10);
@@ -4682,40 +4764,33 @@ Promise.all([
         } else {
             const em = bm.emitters[bm.selectedEmitter] || bm.emitters[0];
             body.innerHTML = `
-                <div style="font-size:10px; color:#aaa;">Drag the crosshair inside the arena to move spawner!</div>
-                <div style="display:flex; gap:4px; margin:4px 0;">
-                    ${bm.emitters.map((_, i) => `<button class="dtm-btn ${i===bm.selectedEmitter?'active':''}" data-em="${i}" style="padding:2px 6px;">#${i+1}</button>`).join('')}
-                    <button class="dtm-btn" id="bm-add-em" style="padding:2px 6px;">+ SPAWNER</button>
+                <div style="font-size:10px; color:#aaa;">Drag crosshair in arena to move spawner!</div>
+                <div style="display:flex; gap:4px; margin:3px 0;">
+                    ${bm.emitters.map((_, i) => `<button class="dtm-btn ${i===bm.selectedEmitter?'active':''}" data-em="${i}" style="padding:1px 6px;">#${i+1}</button>`).join('')}
+                    <button class="dtm-btn" id="bm-add-em" style="padding:1px 6px;">+ SPAWNER</button>
                 </div>
                 <div class="dtm-field"><label>Trajectory</label>
                     <select id="em-pat">
                         <option value="radial" ${em.pattern==='radial'?'selected':''}>Radial Ring</option>
                         <option value="spiral" ${em.pattern==='spiral'?'selected':''}>Spinning Spiral</option>
-                        <option value="aimed" ${em.pattern==='aimed'?'selected':''}>Aimed Fan at Soul</option>
+                        <option value="aimed" ${em.pattern==='aimed'?'selected':''}>Aimed Fan</option>
                         <option value="rain" ${em.pattern==='rain'?'selected':''}>Top-Down Rain</option>
-                        <option value="sine" ${em.pattern==='sine'?'selected':''}>Sine Wave Stream</option>
+                        <option value="sine" ${em.pattern==='sine'?'selected':''}>Sine Wave</option>
                     </select>
                 </div>
                 <div class="dtm-field"><label>Count / Rate</label>
-                    <input type="number" id="em-cnt" value="${em.count}" min="1" max="36" title="Bullets per burst">
-                    <input type="number" id="em-int" value="${em.interval}" min="3" max="120" title="Frames between bursts">
+                    <input type="number" id="em-cnt" value="${em.count}" min="1" max="36">
+                    <input type="number" id="em-int" value="${em.interval}" min="3" max="120">
                 </div>
                 <div class="dtm-field"><label>Speed / Size</label>
                     <input type="number" step="0.2" id="em-spd" value="${em.speed}" min="0.2" max="10">
                     <input type="number" id="em-sz" value="${em.size}" min="2" max="24">
                 </div>
-                <div class="dtm-field"><label>Bullet Color</label>
-                    <select id="em-col">
-                        <option value="#ffffff" ${em.color==='#ffffff'?'selected':''}>White (Normal)</option>
-                        <option value="#00f0ff" ${em.color==='#00f0ff'?'selected':''}>Cyan (Move Hurt)</option>
-                        <option value="#ff8c00" ${em.color==='#ff8c00'?'selected':''}>Orange (Still Hurt)</option>
-                    </select>
-                </div>
                 <div class="dtm-field"><label>Sprite Asset</label>
                     <input type="text" id="em-ast" value="${em.assetFile || ''}" placeholder="optional spear.png">
                 </div>
-                <button class="dtm-btn ${bm.previewPlaying?'active':''}" id="bm-sim-btn" style="width:100%;">
-                    ${bm.previewPlaying ? '■ STOP LIVE PREVIEW' : '▶ PREVIEW TRAJECTORY IN BOX'}
+                <button class="dtm-btn ${bm.previewPlaying?'active':''}" id="bm-sim-btn" style="width:100%; justify-content:center;">
+                    ${bm.previewPlaying ? '■ STOP PREVIEW' : '▶ PREVIEW TRAJECTORY'}
                 </button>
             `;
             body.querySelectorAll('[data-em]').forEach(b => b.onclick = () => { bm.selectedEmitter = Number(b.dataset.em); renderBulletMakerHud(); });
@@ -4729,82 +4804,39 @@ Promise.all([
             body.querySelector('#em-int').oninput = e => em.interval = Math.max(2, Number(e.target.value) || 15);
             body.querySelector('#em-spd').oninput = e => em.speed = Number(e.target.value) || 2;
             body.querySelector('#em-sz').oninput = e => em.size = Number(e.target.value) || 5;
-            body.querySelector('#em-col').onchange = e => em.color = e.target.value;
             body.querySelector('#em-ast').onchange = e => em.assetFile = e.target.value.trim();
-            body.querySelector('#bm-sim-btn').onclick = () => {
-                bm.previewPlaying = !bm.previewPlaying;
-                bm.previewTick = 0;
-                renderBulletMakerHud();
-            };
+            body.querySelector('#bm-sim-btn').onclick = () => { bm.previewPlaying = !bm.previewPlaying; bm.previewTick = 0; renderBulletMakerHud(); };
         }
     }
 
-    // --- Simulate & Bake Trajectory Math + Asset into Playable Frames ---
     async function simulateMathFrames(totalTicks = 180) {
         const w = arena.w, h = arena.h;
-        const simBullets = [];
-        const bakedFrames = [];
-
-        // Preload any custom bullet sprites referenced by emitters
-        const loadedSprites = new Map();
+        const simBullets = [], bakedFrames = [], loadedSprites = new Map();
         for (const em of bm.emitters) {
             if (em.assetFile && !loadedSprites.has(em.assetFile)) {
                 const asset = await loadAnimatedAsset(em.assetFile);
                 if (asset && asset.frames[0]) loadedSprites.set(em.assetFile, asset.frames[0].canvas);
             }
         }
-
-        const soulRelX = w / 2, soulRelY = h / 2;
-
         for (let t = 0; t < totalTicks; t++) {
-            // Spawn from each emitter
             bm.emitters.forEach((em, idx) => {
                 if (t % em.interval !== 0) return;
-                const baseAngle = em.pattern === 'aimed'
-                    ? Math.atan2(soulRelY - em.y, soulRelX - em.x)
-                    : (em.pattern === 'spiral' ? (t * 0.12 + idx) : 0);
-
+                const baseAngle = em.pattern === 'aimed' ? Math.atan2(h / 2 - em.y, w / 2 - em.x) : (em.pattern === 'spiral' ? (t * 0.12 + idx) : 0);
                 for (let c = 0; c < em.count; c++) {
-                    let ang = baseAngle;
-                    let sx = em.x, sy = em.y;
-                    if (em.pattern === 'radial' || em.pattern === 'spiral') {
-                        ang = baseAngle + (Math.PI * 2 * c) / em.count;
-                    } else if (em.pattern === 'aimed') {
-                        const spreadRad = 0.55;
-                        ang = baseAngle + (em.count > 1 ? ((c / (em.count - 1)) - 0.5) * spreadRad : 0);
-                    } else if (em.pattern === 'rain') {
-                        sx = ((c + 0.5) / em.count) * w;
-                        sy = 4;
-                        ang = Math.PI / 2;
-                    } else if (em.pattern === 'sine') {
-                        ang = baseAngle + ((c / Math.max(1, em.count)) * Math.PI * 2);
-                    }
-                    simBullets.push({
-                        x: sx, y: sy,
-                        vx: Math.cos(ang) * em.speed,
-                        vy: Math.sin(ang) * em.speed,
-                        age: 0, pattern: em.pattern,
-                        color: em.color, size: em.size,
-                        sprite: loadedSprites.get(em.assetFile) || null
-                    });
+                    let ang = baseAngle, sx = em.x, sy = em.y;
+                    if (em.pattern === 'radial' || em.pattern === 'spiral') ang = baseAngle + (Math.PI * 2 * c) / em.count;
+                    else if (em.pattern === 'aimed') ang = baseAngle + (em.count > 1 ? ((c / (em.count - 1)) - 0.5) * 0.55 : 0);
+                    else if (em.pattern === 'rain') { sx = ((c + 0.5) / em.count) * w; sy = 4; ang = Math.PI / 2; }
+                    else if (em.pattern === 'sine') ang = baseAngle + ((c / Math.max(1, em.count)) * Math.PI * 2);
+                    simBullets.push({ x: sx, y: sy, vx: Math.cos(ang) * em.speed, vy: Math.sin(ang) * em.speed, age: 0, pattern: em.pattern, color: em.color, size: em.size, sprite: loadedSprites.get(em.assetFile) || null });
                 }
             });
-
-            // Step bullets
             for (let i = simBullets.length - 1; i >= 0; i--) {
-                const b = simBullets[i];
-                b.age++;
-                if (b.pattern === 'sine') {
-                    b.x += b.vx + Math.cos(b.age * 0.15) * 1.4;
-                    b.y += b.vy + Math.sin(b.age * 0.15) * 1.4;
-                } else {
-                    b.x += b.vx;
-                    b.y += b.vy;
-                }
+                const b = simBullets[i]; b.age++;
+                if (b.pattern === 'sine') { b.x += b.vx + Math.cos(b.age * 0.15) * 1.4; b.y += b.vy + Math.sin(b.age * 0.15) * 1.4; }
+                else { b.x += b.vx; b.y += b.vy; }
                 if (b.x < -20 || b.x > w + 20 || b.y < -20 || b.y > h + 20) simBullets.splice(i, 1);
             }
-
-            // Capture every 2nd tick at 30fps for crisp, lightweight playback
             if (t % 2 === 0) {
                 const fc = document.createElement('canvas');
                 fc.width = w; fc.height = h;
@@ -4812,16 +4844,10 @@ Promise.all([
                 fctx.imageSmoothingEnabled = false;
                 for (const b of simBullets) {
                     if (b.sprite) {
-                        fctx.save();
-                        fctx.translate(Math.round(b.x), Math.round(b.y));
-                        fctx.rotate(Math.atan2(b.vy, b.vx));
-                        fctx.drawImage(b.sprite, -b.sprite.width / 2, -b.sprite.height / 2);
-                        fctx.restore();
+                        fctx.save(); fctx.translate(Math.round(b.x), Math.round(b.y)); fctx.rotate(Math.atan2(b.vy, b.vx));
+                        fctx.drawImage(b.sprite, -b.sprite.width / 2, -b.sprite.height / 2); fctx.restore();
                     } else {
-                        fctx.fillStyle = b.color;
-                        fctx.beginPath();
-                        fctx.arc(b.x, b.y, b.size, 0, Math.PI * 2);
-                        fctx.fill();
+                        fctx.fillStyle = b.color; fctx.beginPath(); fctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); fctx.fill();
                     }
                 }
                 bakedFrames.push({ canvas: fc, delayMs: 33 });
@@ -4830,14 +4856,11 @@ Promise.all([
         return bakedFrames;
     }
 
-    // Save & Playtest button inside Bullet Maker
     ui.querySelector('#bm-bake-test').onclick = async () => {
         const cfg = ensureConfig();
         const rawName = ui.querySelector('#bm-save-name').value.trim() || 'custom_atk';
         const fileName = rawName.endsWith('.gif') || rawName.endsWith('.png') ? rawName : `${rawName}.gif`;
-
-        let finalFrames = [];
-        let fpsOverride = null;
+        let finalFrames = [], fpsOverride = null;
 
         if (bm.mode === 'frames') {
             finalFrames = bm.frames.map(c => {
@@ -4852,36 +4875,20 @@ Promise.all([
             fpsOverride = 30;
         }
 
-        const key = `attack|${normalizeModPath(fileName)}|0`;
-        assetCache.set(key, Promise.resolve({
-            frames: finalFrames,
-            w: arena.w,
-            h: arena.h
-        }));
-
-        cfg.attackMeta[fileName.toLowerCase()] = {
-            file: fileName,
-            damage: bm.damage,
-            duration: bm.duration,
-            fps: fpsOverride,
-            boxW: arena.w,
-            boxH: arena.h
-        };
+        assetCache.set(`attack|${normalizeModPath(fileName)}|0`, Promise.resolve({ frames: finalFrames, w: arena.w, h: arena.h }));
+        cfg.attackMeta[fileName.toLowerCase()] = { file: fileName, damage: bm.damage, duration: bm.duration, fps: fpsOverride, boxW: arena.w, boxH: arena.h };
         cfg.attacks.turns[selectedTurn] = cfg.attacks.turns[selectedTurn] || [];
-        if (!cfg.attacks.turns[selectedTurn].includes(fileName)) {
-            cfg.attacks.turns[selectedTurn].push(fileName);
-        }
+        if (!cfg.attacks.turns[selectedTurn].includes(fileName)) cfg.attacks.turns[selectedTurn].push(fileName);
         cfg.attacks.maxTurn = Math.max(cfg.attacks.maxTurn, selectedTurn);
 
-        renderBottomTurns();
+        renderActiveTabDock();
         playtestSingleAttack(fileName);
     };
 
-    // --- Pointer Interactions on Canvas (Paint Inside Arena / Drag Enemies / Resize Box) ---
+    // --- Canvas Pointer Interactions (Switch Party Panel Tabs / Paint / Drag Enemies) ---
     function paintInArena(pt) {
         const fc = bm.frames[bm.curFrame];
         if (!fc) return;
-        // Resize canvas if user resized arena after creating frame
         if (fc.width !== arena.w || fc.height !== arena.h) {
             const resized = document.createElement('canvas');
             resized.width = arena.w; resized.height = arena.h;
@@ -4889,16 +4896,9 @@ Promise.all([
             bm.frames[bm.curFrame] = resized;
         }
         const fctx = bm.frames[bm.curFrame].getContext('2d');
-        const lx = Math.floor(pt.x - arena.x);
-        const ly = Math.floor(pt.y - arena.y);
-        if (bm.brushColor === 'erase') {
-            fctx.clearRect(lx - bm.brushSize, ly - bm.brushSize, bm.brushSize * 2, bm.brushSize * 2);
-        } else {
-            fctx.fillStyle = bm.brushColor;
-            fctx.beginPath();
-            fctx.arc(lx, ly, bm.brushSize / 2, 0, Math.PI * 2);
-            fctx.fill();
-        }
+        const lx = Math.floor(pt.x - arena.x), ly = Math.floor(pt.y - arena.y);
+        if (bm.brushColor === 'erase') fctx.clearRect(lx - bm.brushSize, ly - bm.brushSize, bm.brushSize * 2, bm.brushSize * 2);
+        else { fctx.fillStyle = bm.brushColor; fctx.beginPath(); fctx.arc(lx, ly, bm.brushSize / 2, 0, Math.PI * 2); fctx.fill(); }
     }
 
     canvas.addEventListener('pointerdown', (e) => {
@@ -4906,27 +4906,34 @@ Promise.all([
         const pt = screenToVirtual(e.clientX, e.clientY);
         const cfg = ensureConfig();
 
-        // If In-Arena Bullet Maker is open and click is inside the green box:
+        // 1. Check if user clicked one of the 3 Party Panel Tabs (y = 280..360)
+        const tabTop = PANEL_BOTTOM - PANEL_FULL_H;
+        if (pt.y >= tabTop && pt.y <= PANEL_BOTTOM) {
+            for (let i = 0; i < 3; i++) {
+                const pX = 2 + i * 210;
+                if (pointInRect(pt.x, pt.y, pX, tabTop, 204, PANEL_FULL_H)) {
+                    activePanelTab = i;
+                    playSfx('menu_move');
+                    renderActiveTabDock();
+                    return;
+                }
+            }
+        }
+
+        // 2. Inside Bullet Maker Arena
         if (bm.open && pointInRect(pt.x, pt.y, arena.x, arena.y, arena.w, arena.h)) {
-            if (bm.mode === 'frames') {
-                bm.painting = true;
-                paintInArena(pt);
-                return;
-            } else if (bm.mode === 'math') {
-                // Drag math trajectory spawner inside the arena
+            if (bm.mode === 'frames') { bm.painting = true; paintInArena(pt); return; }
+            else if (bm.mode === 'math') {
                 for (let i = bm.emitters.length - 1; i >= 0; i--) {
                     const em = bm.emitters[i];
                     if (Math.hypot(pt.x - (arena.x + em.x), pt.y - (arena.y + em.y)) <= 14) {
-                        bm.selectedEmitter = i;
-                        dragTarget = { type: 'emitter', idx: i };
-                        renderBulletMakerHud();
-                        return;
+                        bm.selectedEmitter = i; dragTarget = { type: 'emitter', idx: i }; renderBulletMakerHud(); return;
                     }
                 }
             }
         }
 
-        // Arena bottom-right resize handle
+        // 3. Arena bottom-right resize handle
         const brX = arena.x + arena.w, brY = arena.y + arena.h;
         if (Math.hypot(pt.x - brX, pt.y - brY) <= 14) {
             dragTarget = { type: 'arena-br', startX: pt.x, startY: pt.y, origW: arena.w, origH: arena.h };
@@ -4934,7 +4941,7 @@ Promise.all([
             return;
         }
 
-        // Enemy drag
+        // 4. Drag Enemies on Stage (also selects them in Tab 2)
         for (let i = enemies.length - 1; i >= 0; i--) {
             const en = enemies[i];
             if (en.spared) continue;
@@ -4942,6 +4949,8 @@ Promise.all([
             const h = en.asset ? en.asset.h * (en.scale || 2) : 44;
             if (pointInRect(pt.x, pt.y, en.x - 4, en.y - 4, w + 8, h + 8)) {
                 dragTarget = { type: 'enemy', idx: i, startX: pt.x, startY: pt.y, origX: en.x, origY: en.y };
+                selectedEnemyIdx = i;
+                if (activePanelTab === 1) renderActiveTabDock();
                 playSfx('menu_select');
                 return;
             }
@@ -4952,12 +4961,7 @@ Promise.all([
         if (!window.__makerMode) return;
         const pt = screenToVirtual(e.clientX, e.clientY);
         const cfg = ensureConfig();
-
-        if (bm.painting) {
-            paintInArena(pt);
-            return;
-        }
-
+        if (bm.painting) { paintInArena(pt); return; }
         if (!dragTarget) return;
 
         if (dragTarget.type === 'emitter') {
@@ -4969,10 +4973,7 @@ Promise.all([
             const ny = snapVal(dragTarget.origY + (pt.y - dragTarget.startY));
             enemies[dragTarget.idx].x = nx;
             enemies[dragTarget.idx].y = ny;
-            if (cfg.enemies[dragTarget.idx]) {
-                cfg.enemies[dragTarget.idx].x = nx;
-                cfg.enemies[dragTarget.idx].y = ny;
-            }
+            if (cfg.enemies[dragTarget.idx]) { cfg.enemies[dragTarget.idx].x = nx; cfg.enemies[dragTarget.idx].y = ny; }
         } else if (dragTarget.type === 'arena-br') {
             const dx = (pt.x - dragTarget.startX) * 2;
             const dy = (pt.y - dragTarget.startY) * 2;
@@ -4981,13 +4982,11 @@ Promise.all([
             targetArena.w = cfg.arena.w;
             targetArena.h = cfg.arena.h;
             snapArenaToTarget();
+            if (activePanelTab === 0) renderActiveTabDock();
         }
     });
 
-    window.addEventListener('pointerup', () => {
-        bm.painting = false;
-        dragTarget = null;
-    });
+    window.addEventListener('pointerup', () => { bm.painting = false; dragTarget = null; });
 
     // --- Render Live In-Arena Canvas Overlays ---
     const origRender = render;
@@ -4999,7 +4998,6 @@ Promise.all([
         ctx.translate(offsetX, offsetY);
         ctx.scale(scale, scale);
 
-        // Draw Bullet Arena preview box if not currently in ENEMY_TURN
         if (currentState !== STATES.ENEMY_TURN) {
             ctx.fillStyle = bm.open ? 'rgba(0, 0, 0, 0.85)' : 'rgba(0, 0, 0, 0.35)';
             ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
@@ -5010,7 +5008,6 @@ Promise.all([
             ctx.setLineDash([]);
         }
 
-        // Render active In-Arena Bullet Maker contents right inside the green box!
         if (bm.open) {
             ctx.save();
             ctx.beginPath();
@@ -5018,7 +5015,6 @@ Promise.all([
             ctx.clip();
 
             if (bm.mode === 'frames' && bm.frames.length > 0) {
-                // Onion skin of previous frame
                 if (bm.onionSkin && bm.frames.length > 1) {
                     const prevIdx = (bm.curFrame - 1 + bm.frames.length) % bm.frames.length;
                     ctx.globalAlpha = 0.25;
@@ -5027,7 +5023,6 @@ Promise.all([
                 }
                 ctx.drawImage(bm.frames[bm.curFrame], arena.x, arena.y);
             } else if (bm.mode === 'math') {
-                // Live Trajectory Preview + Spawner Crosshairs
                 if (bm.previewPlaying) {
                     bm.previewTick++;
                     bm.emitters.forEach((em, idx) => {
@@ -5035,16 +5030,13 @@ Promise.all([
                         for (let c = 0; c < em.count; c++) {
                             const ang = baseAng + (Math.PI * 2 * c) / em.count;
                             const dist = (bm.previewTick * em.speed) % Math.max(arena.w, arena.h);
-                            const bx = arena.x + em.x + Math.cos(ang) * dist;
-                            const by = arena.y + em.y + Math.sin(ang) * dist;
                             ctx.fillStyle = em.color;
                             ctx.beginPath();
-                            ctx.arc(bx, by, em.size, 0, Math.PI * 2);
+                            ctx.arc(arena.x + em.x + Math.cos(ang) * dist, arena.y + em.y + Math.sin(ang) * dist, em.size, 0, Math.PI * 2);
                             ctx.fill();
                         }
                     });
                 }
-
                 bm.emitters.forEach((em, i) => {
                     const sx = arena.x + em.x, sy = arena.y + em.y;
                     ctx.strokeStyle = i === bm.selectedEmitter ? '#ffff00' : '#00ffff';
@@ -5067,12 +5059,12 @@ Promise.all([
         ctx.lineWidth = 1.5;
         ctx.strokeRect(hx - 6, hy - 6, 12, 12);
 
-        // Subtle dashed outlines around draggable enemies
-        enemies.forEach(en => {
+        // Dashed outlines around draggable enemies
+        enemies.forEach((en, idx) => {
             if (en.spared) return;
             const w = en.asset ? en.asset.w * (en.scale || 2) : 40;
             const h = en.asset ? en.asset.h * (en.scale || 2) : 40;
-            ctx.strokeStyle = 'rgba(255, 255, 0, 0.45)';
+            ctx.strokeStyle = (activePanelTab === 1 && idx === selectedEnemyIdx) ? '#ffff00' : 'rgba(255, 255, 0, 0.45)';
             ctx.setLineDash([3, 3]);
             ctx.lineWidth = 1.5;
             ctx.strokeRect(en.x - 2, en.y - 2, w + 4, h + 4);
@@ -5080,89 +5072,6 @@ Promise.all([
         });
 
         ctx.restore();
-    };
-
-    // --- Compact Bottom Turn Strip (Left-click selects, Right-click edits) ---
-    function renderBottomTurns() {
-        const cfg = ensureConfig();
-        const listEl = ui.querySelector('#dtm-turn-list');
-        listEl.innerHTML = '';
-
-        const turns = Object.keys(cfg.attacks.turns).map(Number).sort((a, b) => a - b);
-        if (turns.length === 0) { cfg.attacks.turns[1] = []; turns.push(1); }
-
-        turns.forEach(tNum => {
-            const pool = cfg.attacks.turns[tNum] || [];
-            const pill = document.createElement('div');
-            pill.className = 'dtm-turn-pill' + (tNum === selectedTurn ? ' selected' : '');
-            pill.innerHTML = `
-                <div style="display:flex; justify-content:space-between; color:#ffff00;">
-                    <span>TURN ${tNum}</span>
-                    <button class="dtm-btn play" data-run="1" style="padding:0 5px; font-size:9px;">▶ TEST</button>
-                </div>
-                <div style="color:#00ffff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-                    ${pool.length ? pool.join(', ') : '(Default Bullets)'}
-                </div>
-            `;
-            pill.onclick = (e) => {
-                if (e.target.dataset.run) {
-                    selectedTurn = tNum;
-                    playtestSingleAttack(pool[0] || null);
-                    return;
-                }
-                selectedTurn = tNum;
-                renderBottomTurns();
-            };
-            pill.oncontextmenu = (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                selectedTurn = tNum;
-                renderBottomTurns();
-                openTurnContextMenu(e.clientX, e.clientY, tNum);
-            };
-            listEl.appendChild(pill);
-        });
-    }
-
-    function openTurnContextMenu(cx, cy, tNum) {
-        const cfg = ensureConfig();
-        const pool = cfg.attacks.turns[tNum] || [];
-        openContextMenu(cx, cy, `TURN ${tNum} ATTACKS`, (el) => {
-            el.innerHTML = `
-                <div class="dtm-field"><label>Attacks</label><input type="text" id="tc-pool" value="${pool.join(', ')}" placeholder="wave1.gif, laser.gif"></div>
-                <div class="dtm-field"><label>Loop From</label><input type="text" id="tc-loop" value="${cfg.attacks.loop ?? 'last'}" placeholder="last or turn #"></div>
-                <div style="display:flex; gap:6px; margin-top:6px;">
-                    <button class="dtm-btn play" id="tc-bm" style="flex:1;">PAINT IN ARENA</button>
-                    ${Object.keys(cfg.attacks.turns).length > 1 ? '<button class="dtm-btn danger" id="tc-del">DEL</button>' : ''}
-                </div>
-            `;
-            el.querySelector('#tc-pool').oninput = e => {
-                cfg.attacks.turns[tNum] = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
-                renderBottomTurns();
-            };
-            el.querySelector('#tc-loop').oninput = e => {
-                const v = e.target.value.trim();
-                cfg.attacks.loop = v === 'last' || isNaN(Number(v)) ? 'last' : Number(v);
-            };
-            el.querySelector('#tc-bm').onclick = () => { closeContextMenu(); toggleBulletMaker(true); };
-            if (el.querySelector('#tc-del')) {
-                el.querySelector('#tc-del').onclick = () => {
-                    delete cfg.attacks.turns[tNum];
-                    selectedTurn = Number(Object.keys(cfg.attacks.turns)[0]) || 1;
-                    renderBottomTurns();
-                    closeContextMenu();
-                };
-            }
-        });
-    }
-
-    ui.querySelector('#dtm-add-turn').onclick = () => {
-        const cfg = ensureConfig();
-        const next = Math.max(0, ...Object.keys(cfg.attacks.turns).map(Number)) + 1;
-        cfg.attacks.turns[next] = [];
-        cfg.attacks.maxTurn = next;
-        selectedTurn = next;
-        renderBottomTurns();
     };
 
     // --- Instant Playtest ---
@@ -5232,6 +5141,12 @@ Promise.all([
         Object.values(cfg.acts).forEach(a => {
             out.push(`\n[ACT:${a.name}]\nmercy = ${a.mercy || 0}\ntired = ${Boolean(a.tired)}`);
             if (a.text) out.push(`text = ${a.text}`);
+        });
+        cfg.phases.forEach(ph => {
+            out.push(`\n[PHASE_${ph.num}]`);
+            if (ph.trigger) out.push(`trigger = ${ph.trigger}`);
+            if (ph.dialogue) out.push(`dialogue = ${ph.dialogue}`);
+            if (ph.music) out.push(`music = ${ph.music}`);
         });
         out.push(`\n[ATTACKS]\nloop = ${cfg.attacks.loop ?? 'last'}`);
         Object.entries(cfg.attacks.turns).forEach(([t, list]) => {
