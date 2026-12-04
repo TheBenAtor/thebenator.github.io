@@ -3440,57 +3440,6 @@ function drawPartyUI() {
         if (queuedCmd) {
             if (!drawQueuedBadgeSprite(member.id, queuedCmd.action, pX + 10, top + 9)) {
                 ctx.fillStyle = '#ff9900';
-                ctx.font = `bold 12px ${FONT_FAMILY}`; ctx.fillText(queuedCmd.action, pX + 8, top + 22); } } else if (!drawPartyHeadSprite(member, pX + 4, top + 6)) { ctx.fillStyle = member.downed ? '#ff0000' : member.color; ctx.fillRect(pX + 8, top + 8, 20, 20); }  ctx.fillStyle = '#ffffff'; ctx.font = `bold 14px ${FONT_FAMILY}`;
-        if (!drawNameImage(member, pX + 38, top + 10)) ctx.fillText(member.name, pX + 38, top + 22);
-        ctx.fillText(member.downed ? 'DOWN' : `${member.hp}/${member.maxHp}`, pX + 130, top + 20);
-
-        ctx.fillStyle = '#800000';
-        ctx.fillRect(pX + 120, top + 24, 70, 8);
-        ctx.fillStyle = member.color;
-        ctx.fillRect(pX + 120, top + 24, (Math.max(0, member.hp) / member.maxHp) * 70, 8);
-
-        if (t > 0.05 && isActive) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(pX, top, 204, h);
-            ctx.clip();
-            ctx.globalAlpha = Math.min(1, t * 1.5);
-
-            const bgGif = activePanelGifs[member.id];
-            if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
-                const frames = bgGif.asset.frames;
-                const fc = frames[bgGif.frameIdx % frames.length].canvas;
-                ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(fc, pX, top + 34, 204, 44);
-            }
-
-            ACTIONS_BY_MEMBER[member.id].forEach((act, a) => {
-                const btnX = pX + 8 + a * 38, btnY = top + 36;
-                const isSelected = a === selectedAction;
-                const isDisabled = act === 'ITEM' && !items.some(i => i.count > 0);
-                if (!drawActionButtonSprite(act, btnX, btnY, isSelected, isDisabled)) {
-                    ctx.fillStyle = isSelected ? '#331100' : '#000000';
-                    ctx.fillRect(btnX, btnY, 32, 28);
-                    ctx.strokeStyle = isSelected ? '#ffff00' : '#d16000';
-                    ctx.lineWidth = 2;
-                    ctx.strokeRect(btnX, btnY, 32, 28);
-                    ctx.fillStyle = '#ff9900';
-                    ctx.font = `bold 14px ${FONT_FAMILY}`; ctx.fillText(ACTION_ICONS[act], btnX + 12, btnY + 18); } }); ctx.restore(); } else if (!isActive && !queuedCmd && member.downed) { ctx.fillStyle = '#888888'; ctx.font = `12px ${FONT_FAMILY}`;
-            ctx.fillText('Down...', pX + 38, top + 36);
-        }
-    });
-}
-
-    // 2. Normal Battle Party UI (keep your existing drawPartyUI code below this line)
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, PANEL_BOTTOM - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
-    // ... rest of your existing drawPartyUI() ...
-        
-// Header row: if this member has a queued command while waiting, replace their head icon with the action icon
-        const queuedCmd = !isActive ? (member.pending || queuedCommands.find(c => c.member === member)) : null;
-        if (queuedCmd) {
-            if (!drawQueuedBadgeSprite(member.id, queuedCmd.action, pX + 10, top + 9)) {
-                ctx.fillStyle = '#ff9900';
                 ctx.font = `bold 12px ${FONT_FAMILY}`;
                 ctx.fillText(queuedCmd.action, pX + 8, top + 22);
             }
@@ -3509,7 +3458,6 @@ function drawPartyUI() {
         ctx.fillStyle = member.color;
         ctx.fillRect(pX + 120, top + 24, (Math.max(0, member.hp) / member.maxHp) * 70, 8);
 
-            // Action buttons: only visible as the panel rises, clipped to the panel
         if (t > 0.05 && isActive) {
             ctx.save();
             ctx.beginPath();
@@ -3517,7 +3465,6 @@ function drawPartyUI() {
             ctx.clip();
             ctx.globalAlpha = Math.min(1, t * 1.5);
 
-            // Draw the active character's animated GIF behind the action buttons
             const bgGif = activePanelGifs[member.id];
             if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
                 const frames = bgGif.asset.frames;
@@ -3547,7 +3494,6 @@ function drawPartyUI() {
             ctx.font = `12px ${FONT_FAMILY}`;
             ctx.fillText('Down...', pX + 38, top + 36);
         }
-
     });
 }
 
