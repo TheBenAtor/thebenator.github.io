@@ -3401,37 +3401,55 @@ function drawSprites() {
 }
 
 function drawPartyUI() {
-    // Solid strip behind the half-height panels so nothing shows through under them
+    // 1. When Maker Mode (TAB) is active, turn the Party Panel into the Party Editor
+    if (window.__makerMode) {
+        const top = PANEL_BOTTOM - PANEL_FULL_H; // y = 280
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, top, V_WIDTH, PANEL_FULL_H);
+
+        party.forEach((member, i) => {
+            const pX = 2 + i * 210;
+            const cfgMember = (loadedModConfig && loadedModConfig.party && loadedModConfig.party[member.id]) || {};
+            const maxHp = cfgMember.maxHp ?? member.maxHp;
+            const atk   = cfgMember.power ?? member.power;
+            const def   = cfgMember.def   ?? member.def;
+            const mag   = cfgMember.magic ?? member.magic;
+
+            // Card background & colored top border
+            ctx.fillStyle = '#0a0a12';
+            ctx.fillRect(pX, top, 204, PANEL_FULL_H);
+            ctx.fillStyle = member.color;
+            ctx.fillRect(pX, top, 204, 3);
+
+            // Head icon + Name
+            if (!drawPartyHeadSprite(member, pX + 6, top + 8)) {
+                ctx.fillStyle = member.color;
+                ctx.fillRect(pX + 8, top + 10, 20, 20);
+            }
+            ctx.fillStyle = '#ffffff';
+            ctx.font = `bold 14px ${FONT_FAMILY}`;
+            if (!drawNameImage(member, pX + 38, top + 12)) {
+                ctx.fillText(member.name, pX + 38, top + 24);
+            }
+
+            // Edit badge
+            ctx.fillStyle = '#ffff00';
+            ctx.font = `10px ${FONT_FAMILY}`;
+            ctx.fillText('[CLICK TO EDIT]', pX + 106, top + 22);
+
+            // Live Editable Stats Row
+            ctx.fillStyle = '#cccccc';
+            ctx.font = `11px ${FONT_FAMILY}`;
+            ctx.fillText(`HP:${maxHp}  ATK:${atk}`, pX + 10, top + 48);
+            ctx.fillText(`DEF:${def}  MAG:${mag}`, pX + 10, top + 66);
+        });
+        return;
+    }
+
+    // 2. Normal Battle Party UI (keep your existing drawPartyUI code below this line)
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, PANEL_BOTTOM - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
-
-    party.forEach((member, i) => {
-        const pX = 2 + i * 210;
-        const t = member.panelT ?? 0;
-        const h = PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * t;
-        const top = Math.round(PANEL_BOTTOM - h);
-        const choosing = currentState === STATES.ACTION_SELECT || currentState === STATES.SUB_MENU;
-        const isActive = choosing && i === currentPartyIndex;
-
-        // Panel body grows upward from the bottom edge
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(pX, top, 204, h);
-
-        // Colored top border (bright when raised, dim when lowered)
-        ctx.fillStyle = member.color;
-        ctx.globalAlpha = 0.35 + 0.65 * t;
-        ctx.fillRect(pX, top, 204, 2);
-        ctx.globalAlpha = 1;
-
-        if (currentState === STATES.ENEMY_TURN && !member.downed &&
-            enemies.some(e => !e.spared && e.target === member)) {
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(pX, top + 1, 204, h - 2);
-            ctx.fillStyle = '#ffffff';
-            ctx.font = `bold 12px ${FONT_FAMILY}`;
-            ctx.fillText('TARGET', pX + 4, top - 4);
-        }
+    // ... rest of your existing drawPartyUI() ...
         
 // Header row: if this member has a queued command while waiting, replace their head icon with the action icon
         const queuedCmd = !isActive ? (member.pending || queuedCommands.find(c => c.member === member)) : null;
