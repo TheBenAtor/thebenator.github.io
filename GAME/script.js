@@ -5271,5 +5271,3 @@ Promise.all([
         return out.join('\n');
     }
 })();
-    }
-})();
