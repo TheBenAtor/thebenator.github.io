@@ -3411,7 +3411,7 @@ function drawPartyUI() {
     ctx.fillRect(0, PANEL_BOTTOM - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
 
     party.forEach((member, i) => {
-        const pX = 2 + i * 210;
+        const pX = 4 + i * 214;
         const t = member.panelT ?? 0;
         const h = PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * t;
         const top = Math.round(PANEL_BOTTOM - h);
@@ -3470,11 +3470,11 @@ function drawPartyUI() {
                 const frames = bgGif.asset.frames;
                 const fc = frames[bgGif.frameIdx % frames.length].canvas;
                 ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(fc, pX, top + 34, 204, 44);
+                ctx.drawImage(fc, pX, top + PANEL_HALF_H, 204, PANEL_HALF_H);
             }
 
             ACTIONS_BY_MEMBER[member.id].forEach((act, a) => {
-                const btnX = pX + 8 + a * 38, btnY = top + 36;
+                const btnX = pX + 8 + a * 38, btnY = top + 42;
                 const isSelected = a === selectedAction;
                 const isDisabled = act === 'ITEM' && !items.some(i => i.count > 0);
                 if (!drawActionButtonSprite(act, btnX, btnY, isSelected, isDisabled)) {
@@ -4267,7 +4267,7 @@ Promise.all([
 
     function makerTabRect(i) {
         const h = PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * makerTabT[i];
-        return { x: 2 + i * 210, y: Math.round(PANEL_BOTTOM - h), w: 204, h };
+        return { x: 4 + i * 214, y: Math.round(PANEL_BOTTOM - h), w: 204, h };
     }
 
     // --- Render the 3 Party Panel Tabs Directly on the Canvas (bottom edge at y = 360) ---
@@ -4316,7 +4316,7 @@ Promise.all([
                     const frames = bgGif.asset.frames;
                     const fc = frames[bgGif.frameIdx % frames.length].canvas;
                     ctx.imageSmoothingEnabled = false;
-                    ctx.drawImage(fc, pX, top + 34, w, 44);
+                    ctx.drawImage(fc, pX, top + PANEL_HALF_H, w, PANEL_HALF_H);
                 }
 
                 ctx.fillStyle = '#ffffff';
