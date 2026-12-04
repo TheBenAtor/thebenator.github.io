@@ -4220,26 +4220,17 @@ Promise.all([
     window.addEventListener('resize', positionDockDeck);
 
     // --- Animated tab state: 0 = collapsed (half height), 1 = raised (full height) ---
-    // Same easing as the battle party panels, so switching tabs rises/lowers them smoothly.
-    const makerTabT = PANEL_TABS.map((_, i) => (i === activePanelTab ? 1 : 0));
+    const makerTabT = [0, 0, 0];
+    const TAB_GIF_KEYS = ['kris', 'susie', 'ralsei'];
 
     function stepMakerTabs() {
         PANEL_TABS.forEach((_, i) => {
-            const target = i === activePanelTab ? 1 : 0;
+            const target = (window.__makerMode && i === activePanelTab) ? 1 : 0;
             const t = makerTabT[i];
             makerTabT[i] = Math.abs(target - t) < 0.01 ? target : t + (target - t) * PANEL_SNAP;
         });
     }
 
-    // Advance on the same fixed 60 Hz step as updatePartyPanels()
-    const origUpdate = update;
-    update = function () {
-        origUpdate();
-        stepMakerTabs();
-    };
-
-    // The rectangle a tab occupies on screen right now.
-    // Shared by drawing and click hit-testing so what you see is what you can click.
     function makerTabRect(i) {
         const h = PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * makerTabT[i];
         return { x: 2 + i * 210, y: Math.round(PANEL_BOTTOM - h), w: 204, h };
@@ -4247,40 +4238,34 @@ Promise.all([
 
     // --- Render the 3 Party Panel Tabs Directly on the Canvas (bottom edge at y = 360) ---
     window.__drawMakerPartyTabs = function () {
+        stepMakerTabs();
+
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, PANEL_BOTTOM - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
 
         PANEL_TABS.forEach((tab, i) => {
             const t = makerTabT[i];
             const { x: pX, y: top, w, h } = makerTabRect(i);
+            const isActive = i === activePanelTab;
 
             // Tab card body
-            ctx.fillStyle = t > 0.5 ? '#0a0a12' : '#050508';
+            ctx.fillStyle = '#000000';
             ctx.fillRect(pX, top, w, h);
 
-            // Colored top border (party-slot color), cross-fading to the yellow "active" border
-            ctx.fillStyle = tab.color;
-            ctx.globalAlpha = 0.55;
+            // Top colored bar (matches original drawPartyUI alpha ramp 0.35 -> 1.0)
+            ctx.fillStyle = isActive ? '#ffff00' : tab.color;
+            ctx.globalAlpha = 0.35 + 0.65 * t;
             ctx.fillRect(pX, top, w, 2);
-            ctx.fillStyle = '#ffff00';
-            ctx.globalAlpha = t;
-            ctx.fillRect(pX, top, w, 3);
-
-            // Side borders fade in as the tab rises
-            if (t > 0.05) {
-                ctx.strokeStyle = '#ffff00';
-                ctx.lineWidth = 2;
-                ctx.strokeRect(pX + 1, top + 1, w - 2, h - 1);
-            }
             ctx.globalAlpha = 1;
 
-            // Everything inside the tab moves with it and is clipped to its rectangle
+            // Clip everything inside the rising/lowering panel
             ctx.save();
             ctx.beginPath();
             ctx.rect(pX, top, w, h);
             ctx.clip();
 
-            ctx.fillStyle = t > 0.5 ? '#ffff00' : tab.color;
+            // Header text (moves smoothly with `top` just like the party member row)
+            ctx.fillStyle = isActive ? '#ffff00' : tab.color;
             ctx.font = `bold 11px ${FONT_FAMILY}`;
             ctx.fillText(`TAB ${i + 1}`, pX + 8, top + 15);
 
@@ -4288,15 +4273,26 @@ Promise.all([
             ctx.font = `bold 13px ${FONT_FAMILY}`;
             ctx.fillText(tab.label, pX + 8, top + 31);
 
+            // Lower expanded section (fades in and reveals the animated party GIF background)
             if (t > 0.05) {
                 ctx.globalAlpha = Math.min(1, t * 1.5);
-                ctx.fillStyle = '#aaaaaa';
+
+                const bgGif = activePanelGifs[TAB_GIF_KEYS[i]];
+                if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
+                    const frames = bgGif.asset.frames;
+                    const fc = frames[bgGif.frameIdx % frames.length].canvas;
+                    ctx.imageSmoothingEnabled = false;
+                    ctx.drawImage(fc, pX, top + 34, w, 44);
+                }
+
+                ctx.fillStyle = '#ffffff';
                 ctx.font = `10px ${FONT_FAMILY}`;
-                ctx.fillText(tab.sub, pX + 8, top + 48);
+                ctx.fillText(tab.sub, pX + 8, top + 50);
 
                 ctx.fillStyle = '#00ff21';
                 ctx.fillText('▼ ACTIVE EDITOR', pX + 8, top + 68);
             }
+
             ctx.restore();
         });
     };
@@ -4309,6 +4305,7 @@ Promise.all([
         playSfx(enabled ? 'menu_select' : 'attack_start');
 
         if (enabled) {
+            makerTabT.fill(0);
             ensureConfig();
             syncRuntimeToConfig();
             positionDockDeck();
@@ -4882,10 +4879,7 @@ Promise.all([
         const pt = screenToVirtual(e.clientX, e.clientY);
         const cfg = ensureConfig();
 
-        // Hit-test in the same order things are drawn on screen (top-most first), so a click
-        // goes to whatever you can actually see under the cursor.
-
-        // 1. Arena bottom-right resize handle (drawn last, on top of everything, even over the tabs)
+        // 1. Arena bottom-right resize handle (drawn last, on top of everything)
         const brX = arena.x + arena.w, brY = arena.y + arena.h;
         if (Math.hypot(pt.x - brX, pt.y - brY) <= 14) {
             dragTarget = { type: 'arena-br', startX: pt.x, startY: pt.y, origW: arena.w, origH: arena.h };
@@ -4893,7 +4887,7 @@ Promise.all([
             return;
         }
 
-        // 2. Inside the bullet maker arena (its overlay is drawn over the tabs while open)
+        // 2. Inside the bullet maker arena
         if (bm.open && pointInRect(pt.x, pt.y, arena.x, arena.y, arena.w, arena.h)) {
             if (bm.mode === 'frames') { bm.painting = true; paintInArena(pt); return; }
             else if (bm.mode === 'math') {
@@ -4907,7 +4901,6 @@ Promise.all([
         }
 
         // 3. The 3 party panel tabs, using each tab's CURRENT visible rectangle
-        //    (inactive tabs are only half height, so the empty space above them is not clickable)
         for (let i = 0; i < PANEL_TABS.length; i++) {
             const r = makerTabRect(i);
             if (pointInRect(pt.x, pt.y, r.x, r.y, r.w, r.h)) {
