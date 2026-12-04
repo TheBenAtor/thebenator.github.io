@@ -1,9 +1,9 @@
 function enablePersistentFullscreen() {
   const elem = document.documentElement;
-  let active = false;
 
   const tryFullscreen = () => {
-    if (window.__makerMode) return;
+    window.removeEventListener('pointerdown', tryFullscreen);
+    window.removeEventListener('keydown', tryFullscreen);
     if (!document.fullscreenElement && !document.webkitFullscreenElement) {
       if (elem.requestFullscreen) {
         elem.requestFullscreen().catch(() => {});
@@ -14,33 +14,16 @@ function enablePersistentFullscreen() {
   };
 
   const armListeners = () => {
-    if (active || window.__makerMode) return;
-    active = true;
-    window.addEventListener('pointerdown', tryFullscreen, { once: true });
-    window.addEventListener('keydown', tryFullscreen, { once: true });
+    window.addEventListener('pointerdown', tryFullscreen);
+    window.addEventListener('keydown', tryFullscreen);
   };
 
-  const disarmListeners = () => {
-    active = false;
-    window.removeEventListener('pointerdown', tryFullscreen);
-    window.removeEventListener('keydown', tryFullscreen);
-  };
-
-  window.__setFullscreenEnforcement = (enabled) => {
-    if (enabled) {
-      if (!document.fullscreenElement && !document.webkitFullscreenElement) armListeners();
-    } else {
-      disarmListeners();
-    }
-  };
-
+  // Re-attach listeners whenever the user exits fullscreen
   document.addEventListener('fullscreenchange', () => {
-    active = false;
-    if (!document.fullscreenElement && !window.__makerMode) {
-      armListeners();
-    }
+    if (!document.fullscreenElement) armListeners();
   });
 
+  // Initial trigger
   armListeners();
 }
 
@@ -52,9 +35,13 @@ const ctx = canvas.getContext('2d');
 const V_WIDTH = 640;
 const V_HEIGHT = 480;
 const FONT_FAMILY = '"Determination", monospace';
+// Both are declared with @font-face in index.html. The sizes are multiples that keep the pixels crisp.
 const BUBBLE_FONT = '13px "Determination Speech", "Determination", monospace';
 const DAMAGE_FONT = '21px "Determination Damage", "Determination", monospace';
 
+// Folder layout (all URLs are relative to index.html, which sits in the project root):
+//   GAME/ASSETS/  base game assets (party sprite sheets, fonts, background.gif, ...)
+//   MOD/          encounter.ini + ENEMY/ (enemy sprites) + ATTACKS/ (attack gifs / strip pngs) + BG/ (optional backgrounds)
 const ASSET_BASE = 'GAME/ASSETS/';
 const DEFAULT_BG_PATH = ASSET_BASE + 'background.gif';
 const MOD_BASE = 'MOD/';
@@ -71,6 +58,7 @@ const STATES = {
     GAME_OVER:      'GAME_OVER'
 };
 
+// Kris is the only one who can ACT. Susie and Ralsei get MAGIC instead.
 const ACTIONS_BY_MEMBER = {
     kris:   ['FIGHT', 'ACT',   'ITEM', 'SPARE', 'DEFEND'],
     susie:  ['FIGHT', 'MAGIC', 'ITEM', 'SPARE', 'DEFEND'],
@@ -78,6 +66,7 @@ const ACTIONS_BY_MEMBER = {
 };
 const ACTION_ICONS = { FIGHT: 'F', ACT: 'A', MAGIC: 'M', ITEM: 'I', SPARE: 'S', DEFEND: 'D' };
 
+// kind: damage | pacify | heal | mercy. 'mercy' spells are the S/R-Action "standard ACTs".
 const SPELLS = {
     kris:   [],
     susie:  [
@@ -91,13 +80,14 @@ const SPELLS = {
     ]
 };
 
+// Command order: 1 immediate (DEFEND), 2 ACT, 3 MAGIC/SPARE/ITEM, 4 FIGHT
 const PHASE = { DEFEND: 1, ACT: 2, MAGIC: 3, SPARE: 3, ITEM: 3, FIGHT: 4 };
 
 // ============================================================================
 // MOD ASSET REGISTRY & PURE-JS GIF DECODER
 // ============================================================================
-const modFiles = new Map();
-const assetCache = new Map();
+const modFiles = new Map(); // normalized relative path -> File object (from folder drop/picker)
+const assetCache = new Map(); // path -> { type: 'frames', frames: [{canvas, delayMs}], w, h }
 
 function normalizeModPath(p) {
     return p.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
@@ -113,9 +103,11 @@ function registerModFileList(fileList) {
     for (const file of fileList) {
         const rel = file.webkitRelativePath || file.name;
         const parts = rel.split('/');
+        // Strip top-level folder name if a directory was dropped/selected
         const stripped = parts.length > 1 ? parts.slice(1).join('/') : parts[0];
         const norm = normalizeModPath(stripped);
         modFiles.set(norm, file);
+        // Also index by basename as a convenient fallback
         const base = normalizeModPath(parts[parts.length - 1]);
         if (!modFiles.has(base)) modFiles.set(base, file);
 
@@ -127,7 +119,9 @@ function registerModFileList(fileList) {
 }
 
 // ============================================================================
-// ZIP MOD LOADER
+// ZIP MOD LOADER  (paste into GAME/script.js, right after registerModFileList)
+// Reads a .zip fully in the browser and hands the files to the same code path
+// that folder loading uses, so lookups stay case-insensitive with filename fallback.
 // ============================================================================
 async function inflateRaw(data) {
     if (typeof DecompressionStream === 'undefined') {
@@ -137,16 +131,19 @@ async function inflateRaw(data) {
     return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
+// Returns File objects whose webkitRelativePath looks like "MOD/<path inside the mod>".
 async function zipToFiles(buffer) {
     const u8 = new Uint8Array(buffer);
     const dv = new DataView(buffer);
 
+    // 1. Find the End Of Central Directory record
     let eocd = -1;
     for (let i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65535); i--) {
         if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
     if (eocd < 0) throw new Error('Not a valid ZIP file.');
 
+    // 2. Read the central directory
     const count = dv.getUint16(eocd + 10, true);
     let p = dv.getUint32(eocd + 16, true);
     const decoder = new TextDecoder();
@@ -168,11 +165,13 @@ async function zipToFiles(buffer) {
         entries.push({ name, method, csize, localOffset });
     }
 
+    // 3. Work out where the mod root is (the folder that holds encounter.ini)
     const iniEntry = entries
         .filter(e => /(^|\/)encounter\.(ini|txt)$/i.test(e.name))
         .sort((a, b) => a.name.length - b.name.length)[0];
     const root = iniEntry ? iniEntry.name.slice(0, iniEntry.name.lastIndexOf('/') + 1) : '';
 
+    // 4. Extract everything
     const files = [];
     for (const e of entries) {
         const lh = e.localOffset;
@@ -185,6 +184,7 @@ async function zipToFiles(buffer) {
 
         const rel = e.name.startsWith(root) ? e.name.slice(root.length) : e.name;
         const file = new File([data], rel.split('/').pop());
+        // registerModFileList() strips the first path segment (the folder name), so give it one.
         Object.defineProperty(file, 'webkitRelativePath', { value: 'MOD/' + rel });
         files.push(file);
     }
@@ -201,6 +201,9 @@ function isAbsoluteUrl(p) {
     return /^(https?:|data:|blob:|\/)/i.test(p);
 }
 
+// URLs to try when a mod asset is fetched over HTTP, most specific first.
+// "ENEMY/boss.png" -> MOD/ENEMY/boss.png. A bare "boss.png" also tries MOD/ENEMY/boss.png
+// (or MOD/ATTACKS/ for attacks, MOD/BG/ for backgrounds) so mods can skip the folder name.
 function modUrlCandidates(path, kind) {
     if (isAbsoluteUrl(path)) return [path];
     const clean = path.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -284,7 +287,7 @@ function decodeGifBuffer(buffer) {
     const width = readU16();
     const height = readU16();
     const lsdPacked = readByte();
-    pos += 2;
+    pos += 2; // bgColorIndex, pixelAspect
 
     const gct = (lsdPacked & 0x80) ? readColorTable(1 << ((lsdPacked & 0x07) + 1)) : null;
 
@@ -299,18 +302,18 @@ function decodeGifBuffer(buffer) {
 
     while (pos < bytes.length) {
         const blockType = readByte();
-        if (blockType === 0x3B) break;
+        if (blockType === 0x3B) break; // Trailer
 
-        if (blockType === 0x21) {
+        if (blockType === 0x21) { // Extension
             const label = readByte();
-            if (label === 0xF9) {
-                readByte();
+            if (label === 0xF9) { // Graphic Control Extension
+                readByte(); // block size (4)
                 const packed = readByte();
                 gce.disposal = (packed >> 2) & 0x07;
                 gce.hasTrans = (packed & 0x01) !== 0;
                 gce.delay = readU16();
                 gce.transIndex = readByte();
-                readByte();
+                readByte(); // terminator
             } else {
                 let len;
                 while ((len = readByte()) > 0) pos += len;
@@ -318,7 +321,7 @@ function decodeGifBuffer(buffer) {
             continue;
         }
 
-        if (blockType === 0x2C) {
+        if (blockType === 0x2C) { // Image Descriptor
             const left = readU16();
             const top = readU16();
             const w = readU16();
@@ -334,6 +337,7 @@ function decodeGifBuffer(buffer) {
 
             const prevSnapshot = gce.disposal === 3 ? new Uint8ClampedArray(masterImg.data) : null;
 
+            // De-interlace row mapping if needed
             const rowMap = new Int32Array(h);
             if (!interlaced) {
                 for (let y = 0; y < h; y++) rowMap[y] = y;
@@ -373,6 +377,7 @@ function decodeGifBuffer(buffer) {
                 delayMs: Math.max(20, (gce.delay || 6) * 10)
             });
 
+            // Disposal
             if (gce.disposal === 2) {
                 for (let y = 0; y < h; y++) {
                     const dy = top + y;
@@ -462,6 +467,7 @@ function lzwDecode(minCodeSize, data, pixelCount) {
     return out;
 }
 
+// Loads a .gif (all frames), a _stripN.png, or a single image into uniform frame canvases
 async function loadAnimatedAsset(path, stripCountHint = 0, kind = 'attack') {
     if (!path) return null;
     const key = `${kind}|${normalizeModPath(path)}|${stripCountHint}`;
@@ -498,10 +504,10 @@ async function loadAnimatedAsset(path, stripCountHint = 0, kind = 'attack') {
 }
 
 // ============================================================================
-// BATTLE BACKGROUND LOADER
+// BATTLE BACKGROUND LOADER (MOD GIF/PNG WITH FALLBACK TO GAME/ASSETS/background.gif)
 // ============================================================================
 let defaultBgAsset = null;
-let activeBg = null;
+let activeBg = null; // { asset, frameIdx, frameTimerMs, fps }
 
 async function loadDefaultBackground() {
     if (defaultBgAsset) return defaultBgAsset;
@@ -512,7 +518,9 @@ async function loadDefaultBackground() {
             defaultBgAsset = decodeGifBuffer(buf);
             return defaultBgAsset;
         }
-    } catch (_) {}
+    } catch (_) {
+        // Fallback for file:// where fetch() may be blocked by browser CORS
+    }
     try {
         const img = await loadImageUrl(DEFAULT_BG_PATH);
         defaultBgAsset = {
@@ -531,6 +539,7 @@ async function setBattleBackground(path = null, fps = null) {
     const fallback = await loadDefaultBackground();
     if (epoch !== battleEpoch) return;
 
+    // Immediately show default background so there is no blank frame while a mod background loads
     if (!activeBg && fallback) {
         activeBg = { asset: fallback, frameIdx: 0, frameTimerMs: 0, fps: null };
     }
@@ -575,6 +584,10 @@ function drawBackground() {
 // ============================================================================
 // AUDIO: MUSIC, SOUND EFFECTS & ATTACK WARNINGS
 // ============================================================================
+// Each sound is picked in this order:
+//   1. the mod's file from the [AUDIO] section of its INI
+//   2. the base game file GAME/ASSETS/<sound name>.wav, .ogg or .mp3
+// With neither, that sound is silent.
 const BASE_AUDIO_EXTENSIONS = ['wav', 'ogg', 'mp3'];
 
 const SOUND_NAMES = [
@@ -586,19 +599,21 @@ const SOUND_NAMES = [
     'rude_buster_swing', 'rude_buster_hit'
 ];
 
+// Sounds that fall back to an older sound when they have no file of their own,
+// so mods and base sets made before these existed keep working.
 const SFX_FALLBACKS = {
-    rude_buster_swing: 'magic',
-    rude_buster_hit:   'enemy_hit'
+    rude_buster_swing: 'magic',     // Susie casts Rude Buster
+    rude_buster_hit:   'enemy_hit'  // the Rude Buster wave lands
 };
 
 const audioPrefs = { muted: false };
 try { audioPrefs.muted = localStorage.getItem('battleMuted') === '1'; } catch (_) {}
 
 let audioCtx = null, masterGain = null, musicGain = null, sfxGain = null;
-const audioCache = new Map();
-const sfxOverrides = new Map();
-const baseCache = new Map();
-const baseSfx = new Map();
+const audioCache = new Map(); // mod path -> Promise<AudioBuffer|null>
+const sfxOverrides = new Map(); // sound name -> AudioBuffer | 'none'
+const baseCache = new Map(); // sound name -> Promise<AudioBuffer|null>
+const baseSfx = new Map(); // sound name -> AudioBuffer from GAME/ASSETS
 let musicSource = null, musicKey = null, musicToken = 0;
 let muteNoticeFrames = 0;
 
@@ -617,6 +632,7 @@ function getAudioContext() {
     return audioCtx;
 }
 
+// Browsers keep audio locked until the first key press, click or tap.
 function unlockAudio() {
     const ac = getAudioContext();
     if (ac && ac.state !== 'running' && !document.hidden) ac.resume().catch(() => {});
@@ -684,6 +700,7 @@ function playBuffer(buffer) {
 }
 
 function playSfx(name) {
+    // Skipped while locked, otherwise queued sounds would all burst out on unlock
     if (!audioCtx || audioCtx.state !== 'running') return;
     const override = sfxOverrides.get(name);
     if (override === 'none') return;
@@ -692,6 +709,7 @@ function playSfx(name) {
     else if (SFX_FALLBACKS[name]) playSfx(SFX_FALLBACKS[name]);
 }
 
+// One-off sound given by file path (per-attack "sound = ..." setting)
 async function playFileSfx(path) {
     if (!getAudioContext() || isNone(path)) return;
     const epoch = battleEpoch;
@@ -711,6 +729,7 @@ function stopMusic() {
     }
 }
 
+// path: a file in MOD/AUDIO/, empty for the base game music, or "none" for silence
 async function playMusic(path, restart = false) {
     if (!getAudioContext()) return;
     const key = path ? String(path) : 'base';
@@ -720,7 +739,7 @@ async function playMusic(path, restart = false) {
     const token = musicToken;
     if (isNone(key)) return;
     let buffer = key === 'base' ? null : await loadModAudio(key);
-    if (token !== musicToken) return;
+    if (token !== musicToken) return; // another track was requested while loading
     if (!buffer) buffer = await loadBaseAudio('music');
     if (token !== musicToken) return;
     if (!buffer) return;
@@ -731,6 +750,7 @@ async function playMusic(path, restart = false) {
     musicSource.start();
 }
 
+// Reads [AUDIO] for the current mod and preloads its files
 function setupBattleAudio(mod, music) {
     if (!getAudioContext()) return;
     const cfg = (mod && mod.audio) || {};
@@ -756,6 +776,7 @@ function setupBattleAudio(mod, music) {
     playMusic(music, true);
 }
 
+// --- Red (#FF0000) warning pixels -------------------------------------------
 function frameHasWarning(frame) {
     if (frame.hasWarning === undefined) {
         const { width, height } = frame.canvas;
@@ -771,6 +792,7 @@ function frameHasWarning(frame) {
     return frame.hasWarning;
 }
 
+// Plays when red appears; red held across several frames only warns once
 function updateAttackWarning() {
     const a = activeAttack;
     if (!a || !a.asset || !a.warn) return;
@@ -990,6 +1012,8 @@ const susieSheet = loadSheet(
     assets(['susie-sheet.png', 'susie-sheet_4.png', 'susie-sheet_4.jpg', 'susie-sheet_3.png', 'susie-sheet_3.jpg', 'susie-sheet.jpg'])
 );
 
+// Party panel name labels: one sheet with KRIS / SUSIE / RALSEI side by side (white pixel text).
+// Rects are [sx, sy, sw, sh] in the sheet's native pixels.
 const namesSheet = loadSheet(assets(['names.png']));
 const NAME_RECTS = {
     kris:   [1,   1, 43, 15],
@@ -998,6 +1022,8 @@ const NAME_RECTS = {
 };
 const DEFAULT_NAMES = { kris: 'KRIS', susie: 'SUSIE', ralsei: 'RALSEI' };
 
+// Draws the pixel-art name image; returns false (so the caller can use font text) if the
+// image isn't loaded or the INI renamed the member (custom names have no image).
 function drawNameImage(member, x, y) {
     const r = NAME_RECTS[member.id];
     const img = namesSheet.img;
@@ -1013,6 +1039,7 @@ function drawNameImage(member, x, y) {
 // ============================================================================
 const battleSprSheet = loadSheet(assets(['battlespr.png']));
 
+// [sx, sy, sw, sh] in spritesheet.png
 const ACTION_SPRITES = {
     FIGHT:  { normal: [64,  87,  31, 26], active: [0,  54, 31, 32], off: [32,  120, 31, 26] },
     ACT:    { normal: [102, 0,   31, 26], active: [32, 54, 31, 32], off: [64,  120, 31, 26] },
@@ -1037,6 +1064,7 @@ function drawActionButtonSprite(act, x, y, isSelected, isDisabled = false) {
     return true;
 }
 
+// Party panel head icons [sx, sy, sw, sh] from spritesheet.png
 const PARTY_HEAD_SPRITES = {
     kris:   { normal: [134, 81, 30, 25], down: [134, 107, 30, 25] },
     susie:  { normal: [35,  26, 33, 25], down: [35,  0,   34, 25] },
@@ -1058,30 +1086,32 @@ function drawPartyHeadSprite(member, x, y) {
     return true;
 }
 
+// Queued action mini-icons [sx, sy, sw, sh]
+// Supports per-member color variants (cyan = Kris, pink = Susie, green = Ralsei)
 const QUEUED_ACTION_SPRITES = {
     kris: {
-        FIGHT:  [105, 147, 19, 20],
-        ACT:    [166, 98,  16, 18],
-        ITEM:   [166, 0,   17, 19],
-        SPARE:  [166, 117, 15, 15],
-        DEFEND: [84,  147, 20, 20],
-        MAGIC:  [0,   147, 20, 22]
+        FIGHT:  [105, 147, 19, 20], // F-k
+        ACT:    [166, 98,  16, 18], // K-A
+        ITEM:   [166, 0,   17, 19], // K-I
+        SPARE:  [166, 117, 15, 15], // K-S
+        DEFEND: [84,  147, 20, 20], // K-D
+        MAGIC:  [0,   147, 20, 22]  // fallback to R-M if ever needed
     },
     susie: {
-        FIGHT:  [125, 147, 19, 20],
-        ACT:    [166, 60,  16, 18],
-        ITEM:   [166, 20,  17, 19],
-        SPARE:  [166, 133, 15, 15],
-        DEFEND: [63,  147, 20, 20],
-        MAGIC:  [21,  147, 20, 22]
+        FIGHT:  [125, 147, 19, 20], // S-F
+        ACT:    [166, 60,  16, 18], // S-A
+        ITEM:   [166, 20,  17, 19], // S-I
+        SPARE:  [166, 133, 15, 15], // S-S
+        DEFEND: [63,  147, 20, 20], // S-D
+        MAGIC:  [21,  147, 20, 22]  // S-M
     },
     ralsei: {
-        FIGHT:  [145, 147, 19, 20],
-        ACT:    [166, 79,  16, 18],
-        ITEM:   [166, 40,  17, 19],
-        SPARE:  [166, 149, 15, 15],
-        DEFEND: [42,  147, 20, 20],
-        MAGIC:  [0,   147, 20, 22]
+        FIGHT:  [145, 147, 19, 20], // R-F
+        ACT:    [166, 79,  16, 18], // R-A
+        ITEM:   [166, 40,  17, 19], // R-I
+        SPARE:  [166, 149, 15, 15], // R-S
+        DEFEND: [42,  147, 20, 20], // R-D
+        MAGIC:  [0,   147, 20, 22]  // R-M
     }
 };
 
@@ -1111,6 +1141,7 @@ const activePanelGifs = {
     ralsei: { file: 'rals-active.gif',  asset: null, frameIdx: 0, timerMs: 0 }
 };
 
+// Decode all three GIFs using the engine's built-in GIF decoder
 Object.values(activePanelGifs).forEach(async (entry) => {
     try {
         const res = await fetch(ASSET_BASE + entry.file);
@@ -1118,6 +1149,7 @@ Object.values(activePanelGifs).forEach(async (entry) => {
             entry.asset = decodeGifBuffer(await res.arrayBuffer());
         }
     } catch (_) {
+        // Fallback if opened via file:// where fetch() is blocked
         const img = await loadImageUrl(ASSET_BASE + entry.file).catch(() => null);
         if (img) {
             entry.asset = { frames: [{ canvas: img, delayMs: 80 }], w: img.naturalWidth, h: img.naturalHeight };
@@ -1138,9 +1170,9 @@ function updateActivePanelGifs() {
     });
 }
 
-const SPRITE_SCALE = 2;
-const PARTY_X = 135;
-const PARTY_FEET_Y = [98, 182, 266];
+const SPRITE_SCALE = 2;            // the sheets are native-res; the game draws them at 2x
+const PARTY_X = 135;               // x of the party's feet (clear of the TP meter and Susie's axe)
+const PARTY_FEET_Y = [98, 182, 266]; // 84px apart: idle sprites are ~76-86px tall, so nobody overlaps
 
 // --- Frame & Animation Definitions -------------------------------------------
 const KRIS_FRAMES = {
@@ -1544,15 +1576,14 @@ function stepAnimation(m) {
     m.sx += (target - m.sx) * 0.194;
 }
 
+// Party panel heights: active member = full (1), everyone else = half (0).
 const PANEL_FULL_H = 80, PANEL_HALF_H = 40, PANEL_BOTTOM = 360;
-const PANEL_SNAP = 0.35;
+const PANEL_SNAP = 0.35; // higher = snappier (0.2 smooth, 0.5 very abrupt)
 
 function updatePartyPanels() {
     const choosing = currentState === STATES.ACTION_SELECT || currentState === STATES.SUB_MENU;
     party.forEach((m, i) => {
-        const target = window.__makerMode
-            ? (i === (window.__makerTabIndex ?? 0) ? 1 : 0)
-            : ((choosing && i === currentPartyIndex) ? 1 : 0);
+        const target = (choosing && i === currentPartyIndex) ? 1 : 0;
         const t = m.panelT ?? 0;
         m.panelT = Math.abs(target - t) < 0.01 ? target : t + (target - t) * PANEL_SNAP;
     });
@@ -1634,6 +1665,7 @@ async function setupEnemyVisuals(enemy) {
     if (!asset || asset.frames.length === 0) return;
     enemy.asset = asset;
 
+    // Build named animations from [ENEMY_ANIM:name] blocks or default to all frames
     const builtAnims = {};
     for (const [animName, def] of Object.entries(enemy.anims || {})) {
         builtAnims[animName] = {
@@ -1708,16 +1740,17 @@ let stepQueue, fightQueue, stepTimer, delayed;
 let attackTracks, starParticles;
 let bullets, enemyTurnTimer, soulInvuln, soulGrazing;
 let effects = [];
-let popups = [];
+let popups = []; // floating damage / heal / miss / mercy text
 const queuedCommands = [];
 
+// Phase & GIF attack state
 let totalTurn = 1;
 let phaseTurn = 1;
 let currentPhaseIndex = 0;
 let triggeredPhaseNums = new Set();
-let pendingDialogue = null;
+let pendingDialogue = null; // { text, speaker, onDone }
 let dialogueCharCount = 0;
-let activeAttack = null;
+let activeAttack = null; // { file, asset, damage, duration, fps, elapsedMs, frameIdx, frameTimerMs }
 let targetArena = { w: 180, h: 150 };
 
 const TARGET_LINE_X = 110;
@@ -1725,6 +1758,7 @@ const arena = { x: 230, y: 115, w: 180, h: 150 };
 const soul = { x: 320, y: 190, radius: 6, speed: 1.5 };
 const keys = {};
 
+// Offscreen collision canvas sized strictly to the battle arena
 const hitCanvas = document.createElement('canvas');
 const hitCtx = hitCanvas.getContext('2d', { willReadFrequently: true });
 
@@ -1733,10 +1767,12 @@ function initBattle() {
     battleEpoch++;
     preparingEnemyTurn = false;
 
+    // 0. Load mod background (.gif or .png) or fall back to GAME/ASSETS/background.gif
     const modBg = mod && (mod.background || mod.bg);
     const modBgFps = mod && (mod.bgFps || mod.backgroundFps);
     setBattleBackground(modBg, modBgFps);
 
+    // 1. Party setup (supports INI overrides for maxHp, power, def, magic, color, name)
     const baseParty = [
         { id: 'kris',   name: 'KRIS',   hp: 90,  maxHp: 90,  power: 35, def: 0, magic: 0,  color: '#00ffff' },
         { id: 'susie',  name: 'SUSIE',  hp: 110, maxHp: 110, power: 50, def: 0, magic: 10, color: '#ff00ff' },
@@ -1759,6 +1795,7 @@ function initBattle() {
         };
     });
 
+    // 2. Enemies / Boss setup
     if (mod && mod.enemies.length > 0) {
         enemies = mod.enemies.map(e => ({
             ...e,
@@ -1783,6 +1820,7 @@ function initBattle() {
         ];
     }
 
+    // 3. Arena defaults
     targetArena.w = (mod && mod.arena.w) || 180;
     targetArena.h = (mod && mod.arena.h) || 150;
     arena.w = targetArena.w;
@@ -1829,6 +1867,7 @@ function initBattle() {
     soulInvuln = 0;
     soulGrazing = false;
 
+    // Preload attack GIFs referenced in the INI so there is zero stutter mid-battle
     if (mod) {
         const allFiles = new Set();
         const collectSeq = seq => {
@@ -1881,12 +1920,15 @@ function resizeCanvas() {
     const cssW = window.innerWidth;
     const cssH = window.innerHeight;
 
+    // 1. Set the internal drawing buffer to native physical pixels
     canvas.width = Math.round(cssW * dpr);
     canvas.height = Math.round(cssH * dpr);
 
+    // 2. Keep the CSS layout size matched to the viewport
     canvas.style.width = `${cssW}px`;
     canvas.style.height = `${cssH}px`;
 
+    // 3. Recompute virtual-to-physical scale and centering offsets
     scale = Math.min(canvas.width / V_WIDTH, canvas.height / V_HEIGHT);
     offsetX = (canvas.width - V_WIDTH * scale) / 2;
     offsetY = (canvas.height - V_HEIGHT * scale) / 2;
@@ -1896,7 +1938,7 @@ resizeCanvas();
 
 // --- Keyboard ---
 window.addEventListener('keydown', (e) => {
-    if (window.__makerMode || (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName))) return;
+    if (window.__makerMode) return;
     const key = e.key.toLowerCase();
     keys[key] = true;
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) e.preventDefault();
@@ -2200,6 +2242,7 @@ function runSpell(cmd) {
     switch (s.kind) {
         case 'damage': {
             playSfx('rude_buster_swing');
+            // Scales with Susie's magic stat (default magic=10 gives original 2.5x multiplier)
             const mult = 2.5 + Math.max(0, (m.magic || 0) - 10) * 0.05;
             spawnRudeBusterWave(m, t, hitTarget => {
                 applyDamage(m, hitTarget, mult, 'rude_buster_hit');
@@ -2211,6 +2254,7 @@ function runSpell(cmd) {
             if (t.tired) spareEnemy(t);
             break;
         case 'heal':
+            // Scales with Ralsei's magic stat (default magic=20 heals 40 HP)
             healMember(t, 20 + (m.magic || 0));
             playSfx('heal');
             break;
@@ -2238,6 +2282,7 @@ function healMember(member, amount) {
     else popupOnMember(member, amount, POPUP_COLORS.heal, { digits: true });
 }
 
+// Enemy state changes that also flash a battle message
 function setTired(enemy) {
     if (enemy.tired) return;
     enemy.tired = true;
@@ -2440,6 +2485,7 @@ function pickAttackForTurn(seq, turn) {
 let preparingEnemyTurn = false;
 let battleEpoch = 0;
 
+// Guarded wrapper: updateExecution() calls this every frame, and the real work is async.
 function prepareEnemyTurn() {
     if (preparingEnemyTurn) return;
     preparingEnemyTurn = true;
@@ -2455,6 +2501,7 @@ function prepareEnemyTurn() {
 
 async function prepareEnemyTurnImpl() {
     const epoch = battleEpoch;
+    // 1. Check if a boss phase transition just occurred
     const newPhase = evaluatePhaseTriggers();
     const boss = activeEnemies()[0] || enemies[0];
     if (newPhase) {
@@ -2466,6 +2513,7 @@ async function prepareEnemyTurnImpl() {
         }
     }
 
+    // 2. Pick this turn's GIF/image attack from the active phase (or global [ATTACKS])
     const seq = getCurrentAttackSequence();
     const atkName = pickAttackForTurn(seq, phaseTurn);
     const meta = (atkName && loadedModConfig && loadedModConfig.attackMeta[atkName.toLowerCase()]) || {};
@@ -2473,9 +2521,10 @@ async function prepareEnemyTurnImpl() {
     let asset = null;
     if (atkName) {
         asset = await loadAnimatedAsset(meta.file || atkName);
-        if (epoch !== battleEpoch) return;
+        if (epoch !== battleEpoch) return; // battle was restarted / mod reloaded while loading
     }
 
+    // Advanced mode: a full-screen 640x480 GIF that is not tied to the battle box
     const advanced = String(meta.mode || '').toLowerCase() === 'advanced';
     let error = '';
     if (advanced) {
@@ -2485,11 +2534,11 @@ async function prepareEnemyTurnImpl() {
         else if (asset.w !== V_WIDTH || asset.h !== V_HEIGHT) error = `${file} is ${asset.w}x${asset.h}, needs ${V_WIDTH}x${V_HEIGHT}`;
         if (error) {
             console.error(`Advanced attack "${atkName}": ${error}`);
-            asset = null;
+            asset = null; // the built-in bullets play instead
         }
     }
     const warn = !isNone(meta.warn ?? true);
-    if (asset && warn) asset.frames.forEach(frameHasWarning);
+    if (asset && warn) asset.frames.forEach(frameHasWarning); // scan before the turn to avoid stutter
 
     const defaultW = (loadedModConfig && loadedModConfig.arena.w) || 180;
     const defaultH = (loadedModConfig && loadedModConfig.arena.h) || 150;
@@ -2502,6 +2551,7 @@ async function prepareEnemyTurnImpl() {
         damage: meta.damage ?? 18,
         duration: meta.duration ?? 480,
         fps: meta.fps || null,
+        // Box auto-matches the attack GIF/image size. [ATTACK] boxW/boxH still work as optional overrides.
         boxW: Math.max(48, Math.min(580, meta.boxW ?? autoW)),
         boxH: Math.max(48, Math.min(245, meta.boxH ?? autoH)),
         advanced: advanced && !error,
@@ -2515,6 +2565,7 @@ async function prepareEnemyTurnImpl() {
         swoon: meta.swoon === true
     } : null;
 
+    // Set target arena size (smoothly resizes during dialogue, or snaps immediately if no dialogue)
     targetArena.w = activeAttack ? activeAttack.boxW : ((loadedModConfig && loadedModConfig.arena.w) || 180);
     targetArena.h = activeAttack ? activeAttack.boxH : ((loadedModConfig && loadedModConfig.arena.h) || 150);
 
@@ -2557,6 +2608,7 @@ function updateEnemyDialogue() {
         const now = Math.floor(dialogueCharCount);
         if (now !== shown && now % 3 === 0 && pendingDialogue.text[now - 1] !== ' ') playSfx('text');
     }
+    // Smoothly lerp the bullet board to the upcoming attack's dimensions while the boss talks
     arena.w += (targetArena.w - arena.w) * 0.18;
     arena.h += (targetArena.h - arena.h) * 0.18;
     arena.x = Math.round(V_WIDTH / 2 - arena.w / 2);
@@ -2587,7 +2639,7 @@ function beginEnemyTurnBullets() {
     }
     playSfx('attack_start');
     if (activeAttack && activeAttack.sound) playFileSfx(activeAttack.sound);
-    updateAttackWarning();
+    updateAttackWarning(); // frame 1 may already be red
 
     const targets = consciousParty();
     activeEnemies().forEach(e => {
@@ -2606,6 +2658,7 @@ function beginEnemyTurnBullets() {
 // ============================================================================
 // ENEMY TURN & OFFSCREEN PIXEL COLLISION
 // ============================================================================
+// Screen rectangle the attack frame covers: the whole screen in advanced mode, else the box
 function attackArea() {
     return activeAttack && activeAttack.advanced ? { x: 0, y: 0, w: V_WIDTH, h: V_HEIGHT } : arena;
 }
@@ -2641,6 +2694,7 @@ function checkAttackPixels(frameCanvas) {
             const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
             if (a < 128) continue;
 
+            // Detect White (normal), Cyan (hurt if moving), Orange (hurt if still)
             const isWhite  = r > 230 && g > 230 && b > 230;
             const isCyan   = r < 80  && g > 200 && b > 220;
             const isOrange = r > 220 && g > 100 && g < 190 && b < 80;
@@ -2674,6 +2728,7 @@ function updateEnemyTurn() {
     if (soulInvuln > 0) soulInvuln--;
     let grazing = false;
 
+    // Mode A: GIF / Image pixel-based attack pattern
     if (activeAttack && activeAttack.asset && activeAttack.asset.frames.length > 0) {
         const frames = activeAttack.asset.frames;
         const curFrame = frames[activeAttack.frameIdx % frames.length];
@@ -2696,6 +2751,7 @@ function updateEnemyTurn() {
             grazing = true;
         }
     } else {
+        // Mode B: Fallback built-in aimed bullets (when no GIF attack is active)
         if (enemyTurnTimer % 50 === 0 && enemyTurnTimer > 60) {
             activeEnemies().forEach(e => {
                 const angle = Math.atan2(soul.y - (e.y + 20), soul.x - e.x);
@@ -2748,6 +2804,7 @@ function damageParty(preferred, baseDamage = 18) {
     if (SPRITE_CONFIGS[victim.id] && !victim.defending) playOneShot(victim, 'hurt');
 
     if (victim.hp <= 0) {
+        // Dropping a full max-HP below zero (or an attack marked swoon = true) is a SWOON, not a plain DOWN
         const swooned = victim.hp <= -victim.maxHp || Boolean(activeAttack && activeAttack.swoon);
         victim.hp = -Math.ceil(victim.maxHp * 0.5);
         victim.downed = true;
@@ -3011,30 +3068,37 @@ function drawEffects() {
 // DAMAGE / HEAL / MISS / MERCY POPUPS
 // ============================================================================
 const POPUP_COLORS = { damage: '#ffffff', miss: '#ffffff', heal: '#00ff00', mercy: '#ffff00' };
-const POPUP_LIFE = 75;
-const POPUP_FADE = 20;
-const POPUP_SPACING = 28;
-const POPUP_LIGHTEN = 0.5;
+const POPUP_LIFE = 75;    // frames on screen (60 per second)
+const POPUP_FADE = 20;    // the last frames fade out while drifting upward
+const POPUP_SPACING = 28; // vertical gap when several popups share one target
+const POPUP_LIGHTEN = 0.5; // 0 = the character's exact color, 1 = white
 
+// Mixes any CSS color (the INI can set party colors) toward white
 const colorParser = document.createElement('canvas').getContext('2d');
 function lightenColor(color, amount = POPUP_LIGHTEN) {
-    colorParser.fillStyle = '#ffffff';
+    colorParser.fillStyle = '#ffffff'; // stays if the color is invalid
     colorParser.fillStyle = color;
-    const c = colorParser.fillStyle;
+    const c = colorParser.fillStyle;   // normalized to "#rrggbb" or "rgba(r, g, b, a)"
     const rgb = c.startsWith('#')
         ? [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16))
         : c.match(/[\d.]+/g).slice(0, 3).map(Number);
     return '#' + rgb.map(v => Math.round(v + (255 - v) * amount).toString(16).padStart(2, '0')).join('');
 }
 
+// ----------------------------------------------------------------------------
+// BATTLE MESSAGE SPRITES (GAME/ASSETS/battlemessages.png)
+// Used in preference to the font. If the sheet is missing (or can't be read, e.g. on file://)
+// every popup falls back to the Determination-font text it had before.
+// ----------------------------------------------------------------------------
 const msgSheet = loadSheet(assets(['battlemessages.png']), [138, 90, 157]);
 
+// [sx, sy, sw, sh] in the sheet's native pixels
 const MSG_RECTS = {
     miss:     [8,   8,   83,  20],
     down:     [93,  8,   83,  20],
     max:      [178, 8,   83,  20],
     up:       [263, 8,   83,  20],
-    mercy100: [8,   30,  83,  20],
+    mercy100: [8,   30,  83,  20],   // "+100%"
     recruit:  [93,  30,  83,  20],
     lost:     [178, 30,  83,  20],
     frozen:   [263, 30,  83,  20],
@@ -3043,7 +3107,8 @@ const MSG_RECTS = {
     awake:    [178, 52,  83,  20],
     doki:     [263, 52,  83,  20],
     purified: [8,   74,  90,  20],
-    oldman:   [8,   96,  140, 41],
+    oldman:   [8,   96,  140, 41],   // "RECRUITED BY OLDMAN"
+    // Japanese variants (select with  messageLang = jp  under [BATTLE])
     friend:   [8,   221, 83,  20],
     jiisan:   [8,   243, 140, 41],
     fell:     [8,   305, 84,  20],
@@ -3053,6 +3118,7 @@ const MSG_JP = { recruit: 'friend', oldman: 'jiisan', swoon: 'fell', doki: 'doki
 const MSG_ALIASES = { '100': 'mercy100', 'mercy': 'mercy100', 'recruited': 'recruit', 'recruitedbyoldman': 'oldman',
                       'down': 'down', 'downed': 'down', 'ko': 'down', 'fell': 'swoon' };
 
+// Text used when the sprite sheet isn't available
 const MSG_FALLBACK = {
     miss: ['miss', '#ffffff'],        down: ['down', '#ff3030'],     max: ['max', '#00ff00'],
     up: ['up', '#00ff00'],            mercy100: ['+100%', '#ffff00'], recruit: ['recruit', '#ffff00'],
@@ -3061,10 +3127,12 @@ const MSG_FALLBACK = {
     purified: ['purified', '#ffffff'], oldman: ['recruited by oldman', '#00ff21']
 };
 
+// Number font: 20x20 cells, 22px apart, starting at x = 8
 const NUM_X0 = 8, NUM_PITCH = 22, NUM_SIZE = 20, NUM_ADVANCE = 17;
 const NUM_ROWS = { white: 401, yellow: 425, pink: 447 };
 const NUM_CHARS = { white: '0123456789+-%', yellow: '0123456789+-%/F$', pink: '0123456789+-%/P$' };
 
+// Normalizes "+100%", "Recruited By Oldman", "FROZEN"... to a key of MSG_RECTS (or null)
 function resolveMsgKey(name) {
     let k = String(name || '').toLowerCase();
     if (k === '+100%') return 'mercy100';
@@ -3074,11 +3142,13 @@ function resolveMsgKey(name) {
     return MSG_RECTS[k] ? k : null;
 }
 
+// True only once the purple background has been keyed out (a canvas, not the raw <img>)
 function battleMessagesReady() {
     const img = msgSheet.img;
     return img.complete && img.naturalWidth > 0 && msgSheet.drawable !== img;
 }
 
+// The white digit row, multiplied by a color (heal = green, damage = the character's color)
 const tintedDigitCache = new Map();
 function tintedDigits(color) {
     let c = tintedDigitCache.get(color);
@@ -3093,12 +3163,13 @@ function tintedDigits(color) {
     g.globalCompositeOperation = 'multiply';
     g.fillStyle = color;
     g.fillRect(0, 0, c.width, c.height);
-    g.globalCompositeOperation = 'destination-in';
+    g.globalCompositeOperation = 'destination-in'; // restore the original transparency
     strip();
     tintedDigitCache.set(color, c);
     return c;
 }
 
+// Returns { w, h, draw(x, y) } for a popup's sprite version, or null to use font text
 function popupGraphic(p) {
     if (!battleMessagesReady()) return null;
     const sheet = msgSheet.drawable;
@@ -3114,7 +3185,7 @@ function popupGraphic(p) {
         const rowName = p.digits === 'yellow' || p.digits === 'pink' ? p.digits : 'white';
         const chars = NUM_CHARS[rowName];
         const text = String(p.text);
-        if (!text.length || [...text].some(ch => !chars.includes(ch))) return null;
+        if (!text.length || [...text].some(ch => !chars.includes(ch))) return null; // e.g. "12.5%" -> font
         const tint = rowName === 'white' && p.color.toLowerCase() !== '#ffffff';
         const w = (text.length - 1) * NUM_ADVANCE + NUM_SIZE;
         return {
@@ -3132,6 +3203,8 @@ function popupGraphic(p) {
     return null;
 }
 
+// owner groups popups so that new ones stack below the ones still showing.
+// opts: { msg: 'tired' }  -> battle message sprite    { digits: true | 'yellow' | 'pink' } -> number sprites
 function spawnPopup(owner, x, y, text, color, opts = {}) {
     const taken = new Set(popups.filter(p => p.owner === owner).map(p => p.slot));
     let slot = 0;
@@ -3152,6 +3225,8 @@ function popupOnMember(member, text, color, opts) {
     spawnPopup(member, PARTY_X + 70, feetY - 24, text, color, opts);
 }
 
+// Flash a named battle message (miss, down, max, up, tired, frozen, recruit, lost, ...).
+// Unknown names are ignored; without the sprite sheet the plain text version is shown.
 function popupMessageOnEnemy(enemy, name) {
     const key = resolveMsgKey(name);
     if (!key || !enemy) return;
@@ -3176,7 +3251,7 @@ function drawPopups() {
     ctx.font = DAMAGE_FONT;
     ctx.textAlign = 'center';
     popups.forEach(p => {
-        const intro = Math.min(1, p.age / 10);
+        const intro = Math.min(1, p.age / 10);             // squashes in from wide and flat
         const bounce = p.age < 24 ? Math.abs(Math.sin(p.age / 24 * Math.PI * 2)) * (24 - p.age) * 0.5 : 0;
         const out = Math.max(0, (p.age - (POPUP_LIFE - POPUP_FADE)) / POPUP_FADE);
         const gfx = popupGraphic(p);
@@ -3189,9 +3264,10 @@ function drawPopups() {
         ctx.scale(2 - intro, 0.4 + 0.6 * intro);
         ctx.globalAlpha = 1 - out;
         if (gfx) {
+            // the sprites carry their own black outline, so no drop shadow
             gfx.draw(-gfx.w / 2, -Math.round(gfx.h * 0.8));
         } else {
-            ctx.fillStyle = '#000000';
+            ctx.fillStyle = '#000000'; // drop shadow keeps light numbers readable on any background
             ctx.fillText(p.text, 2, 2);
             ctx.fillStyle = p.color;
             ctx.fillText(p.text, 0, 0);
@@ -3211,6 +3287,7 @@ function update() {
     updateEffects();
     updatePopups();
     if (muteNoticeFrames > 0) muteNoticeFrames--;
+    // ...
 
     if (delayed) {
         if (--delayed.frames <= 0) {
@@ -3239,6 +3316,7 @@ function drawHeart(cx, cy, r, color) {
     ctx.fill();
 }
 
+// Splits text into lines no wider than maxW, using the current ctx.font
 function wrapLines(text, maxW) {
     const lines = [];
     let line = '';
@@ -3323,11 +3401,7 @@ function drawSprites() {
 }
 
 function drawPartyUI() {
-    if (window.__makerMode && typeof window.__drawMakerPartyPanels === 'function') {
-        window.__drawMakerPartyPanels();
-        return;
-    }
-
+    // Solid strip behind the half-height panels so nothing shows through under them
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, PANEL_BOTTOM - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
 
@@ -3339,9 +3413,11 @@ function drawPartyUI() {
         const choosing = currentState === STATES.ACTION_SELECT || currentState === STATES.SUB_MENU;
         const isActive = choosing && i === currentPartyIndex;
 
+        // Panel body grows upward from the bottom edge
         ctx.fillStyle = '#000000';
         ctx.fillRect(pX, top, 204, h);
 
+        // Colored top border (bright when raised, dim when lowered)
         ctx.fillStyle = member.color;
         ctx.globalAlpha = 0.35 + 0.65 * t;
         ctx.fillRect(pX, top, 204, 2);
@@ -3356,7 +3432,8 @@ function drawPartyUI() {
             ctx.font = `bold 12px ${FONT_FAMILY}`;
             ctx.fillText('TARGET', pX + 4, top - 4);
         }
-
+        
+// Header row: if this member has a queued command while waiting, replace their head icon with the action icon
         const queuedCmd = !isActive ? (member.pending || queuedCommands.find(c => c.member === member)) : null;
         if (queuedCmd) {
             if (!drawQueuedBadgeSprite(member.id, queuedCmd.action, pX + 10, top + 9)) {
@@ -3379,6 +3456,7 @@ function drawPartyUI() {
         ctx.fillStyle = member.color;
         ctx.fillRect(pX + 120, top + 24, (Math.max(0, member.hp) / member.maxHp) * 70, 8);
 
+            // Action buttons: only visible as the panel rises, clipped to the panel
         if (t > 0.05 && isActive) {
             ctx.save();
             ctx.beginPath();
@@ -3386,6 +3464,7 @@ function drawPartyUI() {
             ctx.clip();
             ctx.globalAlpha = Math.min(1, t * 1.5);
 
+            // Draw the active character's animated GIF behind the action buttons
             const bgGif = activePanelGifs[member.id];
             if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
                 const frames = bgGif.asset.frames;
@@ -3415,15 +3494,11 @@ function drawPartyUI() {
             ctx.font = `12px ${FONT_FAMILY}`;
             ctx.fillText('Down...', pX + 38, top + 36);
         }
+
     });
 }
 
 function drawDialogueArea() {
-    if (window.__makerMode && typeof window.__drawMakerFlavorBox === 'function') {
-        window.__drawMakerFlavorBox();
-        return;
-    }
-
     const y = 370;
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, y, V_WIDTH, V_HEIGHT - y);
@@ -3457,11 +3532,13 @@ function drawSpeechBubble() {
     const sp = pendingDialogue.speaker;
     const bw = 175, lineH = 17;
     ctx.font = BUBBLE_FONT;
+    // Sized from the full line, so the bubble doesn't grow while the text types out
     const lines = wrapLines(pendingDialogue.text, bw - 20).length;
     const bh = Math.max(86, lines * lineH + 18);
     const bx = Math.max(180, (sp ? sp.x : 470) - bw - 18);
     const by = Math.max(20, Math.min(PANEL_BOTTOM - PANEL_HALF_H - bh, sp ? sp.y : 80));
 
+    // White rounded speech bubble with tail pointing right toward the boss
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#000000';
     ctx.lineWidth = 2;
@@ -3510,6 +3587,7 @@ function drawStars() {
 }
 
 function drawBattleArena() {
+    // With a screen-wide soul there is no box to draw
     if (currentState === STATES.ENEMY_TURN && activeAttack && activeAttack.freeSoul) {
         drawAdvancedAttack();
         drawSoul();
@@ -3518,6 +3596,7 @@ function drawBattleArena() {
     ctx.fillStyle = '#000000';
     ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
 
+    // Draw active GIF/image attack clipped inside the battle box
     if (currentState === STATES.ENEMY_TURN && activeAttack && !activeAttack.advanced && activeAttack.asset && activeAttack.asset.frames.length > 0) {
         const frames = activeAttack.asset.frames;
         const fc = frames[activeAttack.frameIdx % frames.length].canvas;
@@ -3610,8 +3689,10 @@ function render() {
 // SERVERLESS MOD FOLDER LOADER (DRAG & DROP + TOP-RIGHT BUTTON)
 // ============================================================================
 const README_URL = 'https://github.com/TheBenAtor/thebenator.github.io';
+// Relative on purpose: resolves to https://thebenator.github.io/editor/ when hosted, and works on local servers too.
 const EDITOR_URL = 'editor/';
 
+// Top-right toolbar: README + EDITOR + LOAD MOD. Only created when no encounter was auto-loaded.
 function createToolbarButtons(applyFiles, applyZip) {
     const input = document.createElement('input');
     input.type = 'file';
@@ -3673,20 +3754,21 @@ function setupModLoaderUI(showButtons = true) {
     };
     if (showButtons) createToolbarButtons(applyFiles, applyZip);
 
+    // Drag-and-drop a mod folder or files onto the game window
     window.addEventListener('dragover', e => e.preventDefault());
     window.addEventListener('drop', async e => {
         e.preventDefault();
-        if (window.__makerMode) return;
-
         const items = e.dataTransfer && e.dataTransfer.items;
         if (!items) return;
 
+        // The item list is only valid synchronously, so grab every entry BEFORE any await.
         const entries = [];
         for (const item of items) {
             const entry = item.webkitGetAsEntry && item.webkitGetAsEntry();
             if (entry) entries.push(entry);
         }
 
+        // readEntries() returns at most ~100 entries per call; loop until empty.
         const readAllEntries = async (reader) => {
             const all = [];
             while (true) {
@@ -3722,21 +3804,25 @@ async function tryAutoLoadDefaultIni() {
             const res = await fetch(MOD_BASE + candidate);
             if (!res.ok) continue;
             const text = await res.text();
-            if (/^\s*</.test(text)) continue;
+            if (/^\s*</.test(text)) continue; // a server returned an HTML page instead of the file
             loadedModConfig = parseEncounterIni(text);
             return true;
-        } catch (_) {}
+        } catch (_) {
+            // Running via file:// without a server; fall back to built-in battle
+        }
     }
+    // No MOD/encounter.ini: try a MOD.zip shipped next to index.html
     try {
         const res = await fetch('MOD.zip');
         if (res.ok) {
             const ini = registerModFileList(await zipToFiles(await res.arrayBuffer()));
-            if (ini) { loadedModConfig = parseEncounterIni(ini.text()); return true; }
+            if (ini) { loadedModConfig = parseEncounterIni(await ini.text()); return true; }
         }
-    } catch (_) {}
+    } catch (_) { /* no MOD.zip, fall through to the built-in battle */ }
     return false;
 }
 
+// Fixed 60 Hz logic step
 const STEP_MS = 1000 / 60;
 let lastTime = 0, accumulator = 0;
 function frame(now) {
@@ -3754,8 +3840,11 @@ Promise.all([
     tryAutoLoadDefaultIni().catch(() => false),
     loadDefaultBackground()
 ]).then(([autoLoaded]) => {
+    // A mod that ships with the page (auto-loaded encounter.ini) hides the README / EDITOR / LOAD MOD buttons.
     setupModLoaderUI(!autoLoaded);
     initBattle();
+    // Fonts live in GAME/ASSETS/fonts and are declared with @font-face in index.html.
+    // A font that fails to load falls back instead of stopping the game.
     Promise.allSettled([`bold 16px ${FONT_FAMILY}`, BUBBLE_FONT, DAMAGE_FONT].map(f => document.fonts.load(f)))
         .then(() => document.fonts.ready)
         .then(() => {
@@ -3768,12 +3857,14 @@ Promise.all([
 // MOBILE FLOATING 8-WAY JOYSTICK & Z/X/C CONTROLS
 // ============================================================================
 (function initMobileControls() {
+    // Only show on touch-capable devices (remove this check if testing on desktop mouse)
     const isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
     if (!isTouchDevice) return;
 
+    // Helper to trigger your engine's exact keydown/keyup logic and keys[] state
     function setVirtualKey(key, isDown) {
         const k = key.toLowerCase();
-        if (Boolean(keys[k]) === isDown) return;
+        if (Boolean(keys[k]) === isDown) return; // Avoid duplicate spam
         keys[k] = isDown;
         window.dispatchEvent(new KeyboardEvent(isDown ? 'keydown' : 'keyup', {
             key: key,
@@ -3781,6 +3872,7 @@ Promise.all([
         }));
     }
 
+    // 1. Floating Joystick Elements (Left Side)
     const joyZone = document.createElement('div');
     Object.assign(joyZone.style, {
         position: 'fixed', left: '0', top: '0', width: '55vw', height: '100vh',
@@ -3800,7 +3892,7 @@ Promise.all([
     Object.assign(joyNub.style, {
         position: 'absolute', left: '50%', top: '50%',
         width: '44px', height: '44px', borderRadius: '50%',
-        background: 'rgba(255, 0, 0, 0.85)',
+        background: 'rgba(255, 0, 0, 0.85)', // Deltarune SOUL red
         border: '2px solid #ffffff',
         transform: 'translate(-50%, -50%)'
     });
@@ -3871,6 +3963,7 @@ Promise.all([
     joyZone.addEventListener('pointerup', releaseJoystick);
     joyZone.addEventListener('pointercancel', releaseJoystick);
 
+    // 2. Z / X / C Action Buttons (Bottom-Right)
     const btnContainer = document.createElement('div');
     Object.assign(btnContainer.style, {
         position: 'fixed', right: '20px', bottom: '24px',
@@ -3914,6 +4007,7 @@ Promise.all([
         return btn;
     }
 
+    // C (Menu/Extra), X (Cancel / Slow SOUL), Z (Confirm / Attack)
     const btnC = createActionButton('C', 'c', 46, '#00ff21');
     const btnX = createActionButton('X', 'x', 54, '#00ffff');
     const btnZ = createActionButton('Z', 'z', 64, '#ffff00');
@@ -3925,67 +4019,35 @@ Promise.all([
 })();
 
 // ============================================================================
-// NATIVE PARTY-PANEL & FLAVOR-BOX DELTARUNE ENCOUNTER EDITOR
-// Toggle anytime with TAB or F2 — Zero floating clutter!
+// DELTARUNE ENCOUNTER MAKER — CLUTTER-FREE RIGHT-CLICK & IN-ARENA STUDIO
+// Toggle anytime with TAB or F2
 // ============================================================================
-(function initNativeBattleUIEditor() {
+(function initCleanEncounterMaker() {
     window.__makerMode = false;
-    window.__makerTabIndex = 0; // 0: STAGE & TURNS, 1: CAST & ENEMIES, 2: FILES & PLAY
-
-    let flavorSubMode = 'tab'; // 'tab' | 'enemy_edit' | 'party_edit' | 'arena_edit' | 'turn_edit' | 'bullet_maker'
-    let cursorRow = 0;
     let selectedTurn = 1;
-    let selectedEnemyIdx = 0;
-    let selectedPartyId = 'kris';
     let snapToGrid = true;
     let dragTarget = null;
-    let dropOverlayActive = false;
-
-    const spriteLibrary = new Map();
 
     // In-Arena Bullet Maker State
     const bm = {
+        open: false,
         mode: 'frames', // 'frames' | 'math'
         fps: 10,
         duration: 360,
         damage: 18,
+        // Frame-by-frame pixel canvases (matched to arena.w x arena.h)
         frames: [],
         curFrame: 0,
         onionSkin: true,
         brushColor: '#ffffff',
         brushSize: 4,
         painting: false,
+        // Trajectory Math + Asset Emitters
         emitters: [],
         selectedEmitter: 0,
         previewPlaying: false,
-        previewTick: 0,
-        saveName: 'custom_atk_1'
+        previewTick: 0
     };
-
-    function addFilesToSpriteLibrary(files, onFirstImage) {
-        let firstAdded = null;
-        for (const f of files) {
-            if (!f || !f.name) continue;
-            const norm = normalizeModPath(f.name);
-            modFiles.set(norm, f);
-            const isImg = /\.(png|gif|jpg|jpeg|webp|bmp)$/i.test(f.name);
-            const isAudio = /\.(ogg|wav|mp3|m4a)$/i.test(f.name);
-            if (isImg) {
-                const prev = spriteLibrary.get(f.name);
-                if (prev && prev.url) URL.revokeObjectURL(prev.url);
-                spriteLibrary.set(f.name, { name: f.name, url: URL.createObjectURL(f), isAudio: false });
-                if (!firstAdded) firstAdded = f.name;
-            } else if (isAudio) {
-                spriteLibrary.set(f.name, { name: f.name, url: '', isAudio: true });
-            }
-        }
-        assetCache.clear();
-        audioCache.clear();
-        if (firstAdded) {
-            playSfx('spare');
-            if (onFirstImage) onFirstImage(firstAdded);
-        }
-    }
 
     function ensureConfig() {
         if (!loadedModConfig) {
@@ -4018,100 +4080,174 @@ Promise.all([
         return loadedModConfig;
     }
 
-    // Minimal floating toggle badge ONLY when playing
+    // --- Minimalist Deltarune UI Styles ---
+    const style = document.createElement('style');
+    style.textContent = `
+        #dtm-ui {
+            position: fixed; inset: 0; pointer-events: none; z-index: 2500;
+            font-family: ${FONT_FAMILY}; color: #fff; user-select: none;
+        }
+        #dtm-ui * { box-sizing: border-box; font-family: ${FONT_FAMILY}; }
+        .dtm-box {
+            pointer-events: auto; background: #000; border: 3px solid #fff;
+            box-shadow: 0 0 0 2px #000, 0 8px 24px rgba(0,0,0,0.9);
+        }
+        /* Compact Top Pill */
+        #dtm-top-pill {
+            position: fixed; top: 8px; left: 8px;
+            display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+        }
+        .dtm-btn {
+            pointer-events: auto; background: #000; color: #fff; border: 2px solid #fff;
+            padding: 4px 9px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+        }
+        .dtm-btn:hover { border-color: #ffff00; color: #ffff00; }
+        .dtm-btn.play { border-color: #00ff21; color: #00ff21; font-weight: bold; }
+        .dtm-btn.play:hover { background: #00ff21; color: #000; }
+        .dtm-btn.active { border-color: #ffff00; color: #ffff00; background: #1f1f00; }
+        .dtm-btn.danger { border-color: #ff3030; color: #ff3030; }
+        .dtm-btn.danger:hover { background: #ff3030; color: #000; }
+
+        /* Right-Click Context Popover */
+        #dtm-ctx-menu {
+            position: fixed; min-width: 240px; max-width: 310px; max-height: 78vh;
+            overflow-y: auto; padding: 10px; z-index: 3000; display: none;
+        }
+        .dtm-ctx-title {
+            color: #ffff00; font-size: 12px; border-bottom: 2px solid #444;
+            padding-bottom: 5px; margin-bottom: 8px; display: flex; justify-content: space-between;
+        }
+        .dtm-ctx-action {
+            width: 100%; text-align: left; background: none; border: none; color: #fff;
+            padding: 5px 4px; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px;
+        }
+        .dtm-ctx-action:hover { color: #ffff00; background: #16161e; }
+        .dtm-field { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 11px; }
+        .dtm-field label { flex: 0 0 76px; color: #aaa; }
+        .dtm-field input, .dtm-field select, .dtm-field textarea {
+            flex: 1; background: #0a0a0f; color: #fff; border: 2px solid #555;
+            padding: 3px 5px; font-size: 11px; outline: none; min-width: 0;
+        }
+        .dtm-field input:focus { border-color: #ffff00; }
+
+        /* Compact Bottom Turn Bar */
+        #dtm-bottom-bar {
+            position: fixed; left: 8px; right: 8px; bottom: 8px; height: 74px;
+            display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+        }
+        .dtm-turn-list {
+            flex: 1; display: flex; align-items: center; gap: 6px; overflow-x: auto; height: 100%;
+        }
+        .dtm-turn-pill {
+            flex: 0 0 132px; height: 54px; border: 2px solid #666; background: #07070c;
+            padding: 4px 6px; display: flex; flex-direction: column; justify-content: space-between;
+            cursor: pointer; font-size: 10px;
+        }
+        .dtm-turn-pill.selected { border-color: #ffff00; background: #191900; }
+
+        /* Floating In-Arena Bullet Maker HUD (Positioned next to the real bullet board) */
+        #dtm-bm-hud {
+            position: fixed; top: 56px; right: 12px; width: 280px;
+            padding: 10px; display: none; flex-direction: column; gap: 8px; z-index: 2600;
+        }
+        .dtm-swatch {
+            width: 20px; height: 20px; border: 2px solid #666; cursor: pointer; display: inline-block;
+        }
+        .dtm-swatch.active { border-color: #ffff00; transform: scale(1.15); }
+    `;
+    document.head.appendChild(style);
+
+    // Play-mode subtle badge
     const playBadge = document.createElement('button');
-    playBadge.textContent = '♥ EDIT [TAB]';
-    Object.assign(playBadge.style, {
-        position: 'fixed', top: '8px', left: '8px', zIndex: '2600',
-        background: '#000', color: '#00ff21', border: '2px solid #00ff21',
-        fontFamily: FONT_FAMILY, fontSize: '11px', fontWeight: 'bold',
-        padding: '4px 9px', cursor: 'pointer'
-    });
+    playBadge.className = 'dtm-btn play';
+    Object.assign(playBadge.style, { position: 'fixed', top: '8px', left: '8px', zIndex: '2600' });
+    playBadge.innerHTML = '♥ EDIT [TAB]';
     document.body.appendChild(playBadge);
 
-    // Hidden file input & inline overlay input positioned directly over the Flavor Box row when typing
-    const fileInput = document.createElement('input');
-    fileInput.type = 'file';
-    fileInput.multiple = true;
-    fileInput.style.display = 'none';
-    document.body.appendChild(fileInput);
+    // Main Maker UI Container
+    const ui = document.createElement('div');
+    ui.id = 'dtm-ui';
+    ui.style.display = 'none';
+    ui.innerHTML = `
+        <div id="dtm-top-pill" class="dtm-box">
+            <button class="dtm-btn play" id="dtm-btn-play">♥ PLAY [TAB]</button>
+            <button class="dtm-btn" id="dtm-btn-add">+ ADD</button>
+            <button class="dtm-btn" id="dtm-btn-bm">BULLET MAKER</button>
+            <button class="dtm-btn" id="dtm-btn-files">FILES / .INI</button>
+            <button class="dtm-btn" id="dtm-btn-grid">GRID: ON</button>
+            <span style="font-size:10px; color:#888; margin-left:4px;">RIGHT-CLICK ANYTHING TO EDIT</span>
+        </div>
 
-    const inlineInput = document.createElement('input');
-    Object.assign(inlineInput.style, {
-        position: 'fixed', display: 'none', zIndex: '3000',
-        background: '#000', color: '#ffff00', border: '2px solid #ffff00',
-        fontFamily: FONT_FAMILY, fontSize: '14px', padding: '2px 6px', outline: 'none'
-    });
-    document.body.appendChild(inlineInput);
+        <div id="dtm-bm-hud" class="dtm-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #444; padding-bottom:4px;">
+                <span style="color:#00ff21; font-size:12px;">IN-ARENA BULLET MAKER</span>
+                <button class="dtm-btn danger" id="bm-close" style="padding:1px 6px;">X</button>
+            </div>
+            <div style="display:flex; gap:4px;">
+                <button class="dtm-btn active" id="bm-tab-frames" style="flex:1;">FRAME PAINTER</button>
+                <button class="dtm-btn" id="bm-tab-math" style="flex:1;">MATH + ASSET</button>
+            </div>
+            <div id="bm-body"></div>
+            <div style="border-top:2px solid #333; padding-top:6px; display:flex; flex-direction:column; gap:5px;">
+                <div class="dtm-field" style="margin:0;">
+                    <label>Attack Name</label>
+                    <input type="text" id="bm-save-name" value="custom_atk_1">
+                </div>
+                <div style="display:flex; gap:5px;">
+                    <button class="dtm-btn play" id="bm-bake-test" style="flex:1;">▶ SAVE & PLAYTEST</button>
+                </div>
+            </div>
+        </div>
 
-    function openInlinePrompt(virtualX, virtualY, virtualW, initialValue, isNumber, onCommit) {
-        const dpr = window.devicePixelRatio || 1;
-        inlineInput.type = isNumber ? 'number' : 'text';
-        inlineInput.value = initialValue ?? '';
-        inlineInput.style.left = `${(offsetX + virtualX * scale) / dpr}px`;
-        inlineInput.style.top = `${(offsetY + virtualY * scale) / dpr}px`;
-        inlineInput.style.width = `${Math.max(120, (virtualW * scale) / dpr)}px`;
-        inlineInput.style.display = 'block';
-        inlineInput.focus();
-        inlineInput.select();
+        <div id="dtm-bottom-bar" class="dtm-box">
+            <div style="display:flex; flex-direction:column; gap:4px; border-right:2px solid #333; padding-right:8px;">
+                <span style="color:#ffff00; font-size:11px;">TURNS</span>
+                <button class="dtm-btn" id="dtm-add-turn" style="padding:2px 6px; font-size:10px;">+ TURN</button>
+            </div>
+            <div class="dtm-turn-list" id="dtm-turn-list"></div>
+        </div>
 
-        const finish = (save) => {
-            inlineInput.style.display = 'none';
-            inlineInput.onkeydown = null;
-            inlineInput.onblur = null;
-            if (save) {
-                onCommit(isNumber ? Number(inlineInput.value) : inlineInput.value);
-                syncRuntimeToConfig();
-                playSfx('menu_select');
-            }
-        };
-        inlineInput.onkeydown = (e) => {
-            e.stopPropagation();
-            if (e.key === 'Enter') finish(true);
-            else if (e.key === 'Escape') finish(false);
-        };
-        inlineInput.onblur = () => finish(true);
-    }
+        <div id="dtm-ctx-menu" class="dtm-box"></div>
+    `;
+    document.body.appendChild(ui);
 
+    const ctxMenu = ui.querySelector('#dtm-ctx-menu');
+    const bmHud = ui.querySelector('#dtm-bm-hud');
+
+    // --- Toggle Mode ---
     function setMakerMode(enabled) {
         window.__makerMode = enabled;
-        playBadge.style.display = enabled ? 'none' : 'block';
-        inlineInput.style.display = 'none';
+        ui.style.display = enabled ? 'block' : 'none';
+        playBadge.style.display = enabled ? 'none' : 'inline-flex';
+        closeContextMenu();
         playSfx(enabled ? 'menu_select' : 'attack_start');
-
-        if (typeof window.__setFullscreenEnforcement === 'function') {
-            window.__setFullscreenEnforcement(!enabled);
-        }
 
         if (enabled) {
             ensureConfig();
             syncRuntimeToConfig();
-            flavorSubMode = 'tab';
-            cursorRow = 0;
+            renderBottomTurns();
         } else {
-            bm.previewPlaying = false;
+            bm.open = false;
+            bmHud.style.display = 'none';
         }
     }
 
     playBadge.onclick = () => setMakerMode(true);
+    ui.querySelector('#dtm-btn-play').onclick = () => setMakerMode(false);
+    ui.querySelector('#dtm-btn-grid').onclick = (e) => {
+        snapToGrid = !snapToGrid;
+        e.target.textContent = `GRID: ${snapToGrid ? 'ON' : 'OFF'}`;
+        playSfx('menu_move');
+    };
 
-    // Global Drag-and-Drop in Maker Mode
-    window.addEventListener('dragenter', () => { if (window.__makerMode) dropOverlayActive = true; });
-    window.addEventListener('dragleave', (e) => { if (window.__makerMode && !e.relatedTarget) dropOverlayActive = false; });
-    window.addEventListener('drop', (e) => {
-        if (!window.__makerMode) return;
-        dropOverlayActive = false;
-        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
-            addFilesToSpriteLibrary(e.dataTransfer.files, (firstImg) => {
-                const cfg = ensureConfig();
-                if (flavorSubMode === 'enemy_edit' && cfg.enemies[selectedEnemyIdx]) {
-                    cfg.enemies[selectedEnemyIdx].sprite = firstImg;
-                    syncRuntimeToConfig();
-                } else if (window.__makerTabIndex === 0 && flavorSubMode === 'tab') {
-                    cfg.background = firstImg;
-                    setBattleBackground(firstImg);
-                }
-            });
+    window.addEventListener('keydown', (e) => {
+        const tag = document.activeElement && document.activeElement.tagName;
+        const isEditingText = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+        if ((e.key === 'Tab' && !isEditingText) || e.key === 'F2') {
+            e.preventDefault();
+            setMakerMode(!window.__makerMode);
+        } else if (e.key === 'Escape' && window.__makerMode) {
+            closeContextMenu();
         }
     });
 
@@ -4144,14 +4280,13 @@ Promise.all([
                 });
                 if (spriteChanged) {
                     rt.asset = null;
-                    rt.builtAnims = null;
-                    rt.anim = null;
                     setupEnemyVisuals(rt);
                 }
             });
         }
     }
 
+    // --- Coordinate Helpers ---
     function screenToVirtual(clientX, clientY) {
         const dpr = window.devicePixelRatio || 1;
         return {
@@ -4162,6 +4297,297 @@ Promise.all([
     const snapVal = v => snapToGrid ? Math.round(v / 5) * 5 : Math.round(v);
     const pointInRect = (px, py, rx, ry, rw, rh) => px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
 
+    // --- Context Menu Engine (Right-Click Anything!) ---
+    function openContextMenu(clientX, clientY, title, buildFn) {
+        ctxMenu.innerHTML = `<div class="dtm-ctx-title"><span>${title}</span><span style="cursor:pointer;color:#888;" id="ctx-x">✕</span></div>`;
+        const content = document.createElement('div');
+        buildFn(content);
+        ctxMenu.appendChild(content);
+
+        ctxMenu.style.display = 'block';
+        const rect = ctxMenu.getBoundingClientRect();
+        const left = Math.min(window.innerWidth - rect.width - 10, Math.max(10, clientX));
+        const top = Math.min(window.innerHeight - rect.height - 10, Math.max(10, clientY));
+        ctxMenu.style.left = `${left}px`;
+        ctxMenu.style.top = `${top}px`;
+
+        ctxMenu.querySelector('#ctx-x').onclick = closeContextMenu;
+        playSfx('menu_select');
+    }
+
+    function closeContextMenu() {
+        ctxMenu.style.display = 'none';
+    }
+
+    // Close context menu when clicking outside
+    window.addEventListener('pointerdown', (e) => {
+        if (!window.__makerMode) return;
+        if (ctxMenu.style.display === 'block' && !ctxMenu.contains(e.target)) {
+            closeContextMenu();
+        }
+    });
+
+    // --- "+ ADD" Quick Menu ---
+    ui.querySelector('#dtm-btn-add').onclick = (e) => {
+        const rect = e.target.getBoundingClientRect();
+        openContextMenu(rect.left, rect.bottom + 6, '+ ADD TO ENCOUNTER', (el) => {
+            const cfg = ensureConfig();
+            const addBtn = (label, fn) => {
+                const b = document.createElement('button');
+                b.className = 'dtm-ctx-action';
+                b.innerHTML = `<span style="color:#ff0000;">♥</span> ${label}`;
+                b.onclick = () => { fn(); closeContextMenu(); };
+                el.appendChild(b);
+            };
+            addBtn('Add New Enemy', () => {
+                cfg.enemies.push({
+                    name: 'Enemy ' + (cfg.enemies.length + 1), hp: 120, def: 0,
+                    x: 460, y: 50 + cfg.enemies.length * 65, scale: 2,
+                    sprite: '', frameW: 0, frameH: 0, fps: 8, anims: {},
+                    flavor: ['* A new foe draws near!'], acts: ['Check', 'Flatter'], canTire: true
+                });
+                initBattle();
+            });
+            addBtn('Add Attack Turn', () => {
+                const next = Math.max(0, ...Object.keys(cfg.attacks.turns).map(Number)) + 1;
+                cfg.attacks.turns[next] = [];
+                cfg.attacks.maxTurn = next;
+                selectedTurn = next;
+                renderBottomTurns();
+            });
+            addBtn('Add Custom ACT Command', () => {
+                const name = 'ACT_' + (Object.keys(cfg.acts).length + 1);
+                cfg.acts[name.toLowerCase()] = { name, mercy: 50, tired: false, text: `* You used ${name}!` };
+                openActsEditor(rect.left, rect.bottom + 6);
+            });
+            addBtn('Open In-Arena Bullet Maker', () => toggleBulletMaker(true));
+        });
+    };
+
+    // --- "FILES / .INI" Menu ---
+    ui.querySelector('#dtm-btn-files').onclick = (e) => {
+        const rect = e.target.getBoundingClientRect();
+        openContextMenu(rect.left, rect.bottom + 6, 'ASSETS & EXPORT', (el) => {
+            const cfg = ensureConfig();
+            el.innerHTML = `
+                <div style="font-size:10px; color:#aaa; margin-bottom:6px;">Upload sprites, GIFs, or audio into memory:</div>
+                <input type="file" id="ctx-up" multiple style="width:100%; font-size:10px; margin-bottom:8px;">
+                <div style="display:flex; gap:6px; margin-bottom:8px;">
+                    <button class="dtm-btn play" id="ctx-dl" style="flex:1;">EXPORT .INI</button>
+                    <button class="dtm-btn" id="ctx-rst">RESTART</button>
+                </div>
+                <textarea id="ctx-ini" rows="9" style="width:100%; background:#08080c; color:#0f0; border:1px solid #444; font-size:9px;"></textarea>
+            `;
+            el.querySelector('#ctx-up').onchange = (ev) => {
+                for (const f of ev.target.files) modFiles.set(normalizeModPath(f.name), f);
+                assetCache.clear(); audioCache.clear();
+                playSfx('spare');
+            };
+            const ta = el.querySelector('#ctx-ini');
+            ta.value = serializeIni(cfg);
+            ta.onchange = () => { loadedModConfig = parseEncounterIni(ta.value); initBattle(); renderBottomTurns(); };
+            el.querySelector('#ctx-dl').onclick = () => {
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob([ta.value], { type: 'text/plain' }));
+                a.download = 'encounter.ini';
+                a.click();
+            };
+            el.querySelector('#ctx-rst').onclick = () => { initBattle(); closeContextMenu(); };
+        });
+    };
+
+    // --- Canvas Right-Click Inspector ---
+    canvas.addEventListener('contextmenu', (e) => {
+        if (!window.__makerMode) return;
+        e.preventDefault();
+        const pt = screenToVirtual(e.clientX, e.clientY);
+        const cfg = ensureConfig();
+
+        // 1. Right-clicked an Enemy?
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            const en = enemies[i];
+            if (en.spared) continue;
+            const w = en.asset ? en.asset.w * (en.scale || 2) : 44;
+            const h = en.asset ? en.asset.h * (en.scale || 2) : 44;
+            if (pointInRect(pt.x, pt.y, en.x - 4, en.y - 4, w + 8, h + 8)) {
+                openEnemyContextMenu(e.clientX, e.clientY, i);
+                return;
+            }
+        }
+
+        // 2. Right-clicked a Party Member?
+        for (let i = 0; i < party.length; i++) {
+            const fy = PARTY_FEET_Y[i];
+            if (pointInRect(pt.x, pt.y, PARTY_X - 30, fy - 76, 60, 80)) {
+                openPartyContextMenu(e.clientX, e.clientY, party[i].id);
+                return;
+            }
+        }
+
+        // 3. Right-clicked the Bullet Box?
+        if (pointInRect(pt.x, pt.y, arena.x - 6, arena.y - 6, arena.w + 12, arena.h + 12)) {
+            openArenaContextMenu(e.clientX, e.clientY);
+            return;
+        }
+
+        // 4. Right-clicked Stage / Background
+        openStageContextMenu(e.clientX, e.clientY);
+    });
+
+    function openEnemyContextMenu(cx, cy, idx) {
+        const cfg = ensureConfig();
+        const en = cfg.enemies[idx];
+        openContextMenu(cx, cy, `ENEMY: ${en.name}`, (el) => {
+            el.innerHTML = `
+                <div class="dtm-field"><label>Name</label><input type="text" data-k="name" value="${en.name}"></div>
+                <div class="dtm-field"><label>HP / DEF</label><input type="number" data-k="hp" value="${en.hp}"><input type="number" data-k="def" value="${en.def || 0}"></div>
+                <div class="dtm-field"><label>Scale</label><input type="number" step="0.5" data-k="scale" value="${en.scale || 2}"></div>
+                <div class="dtm-field"><label>Sprite</label><input type="text" data-k="sprite" value="${en.sprite || ''}" placeholder="boss.gif / sheet.png"></div>
+                <div class="dtm-field"><label>Frame W/H</label><input type="number" data-k="frameW" value="${en.frameW || 0}"><input type="number" data-k="frameH" value="${en.frameH || 0}"></div>
+                <div class="dtm-field"><label>ACTs</label><input type="text" data-k="acts" value="${(en.acts || []).join(', ')}"></div>
+                <div class="dtm-field"><label>Flavor</label><input type="text" data-k="flavor" value="${(en.flavor && en.flavor[0]) || ''}"></div>
+                <div style="display:flex; gap:6px; margin-top:6px;">
+                    <button class="dtm-btn" id="ctx-edit-acts" style="flex:1;">EDIT ACT OUTCOMES</button>
+                    ${cfg.enemies.length > 1 ? '<button class="dtm-btn danger" id="ctx-del-en">DELETE</button>' : ''}
+                </div>
+            `;
+            el.querySelectorAll('[data-k]').forEach(inp => {
+                inp.oninput = () => {
+                    const k = inp.dataset.k;
+                    if (['hp', 'def', 'scale', 'frameW', 'frameH'].includes(k)) en[k] = Number(inp.value);
+                    else if (k === 'acts') en.acts = inp.value.split(',').map(s => s.trim()).filter(Boolean);
+                    else if (k === 'flavor') en.flavor = [inp.value];
+                    else en[k] = inp.value;
+                    syncRuntimeToConfig();
+                };
+            });
+            el.querySelector('#ctx-edit-acts').onclick = () => openActsEditor(cx, cy);
+            if (el.querySelector('#ctx-del-en')) {
+                el.querySelector('#ctx-del-en').onclick = () => {
+                    cfg.enemies.splice(idx, 1);
+                    initBattle();
+                    closeContextMenu();
+                };
+            }
+        });
+    }
+
+    function openActsEditor(cx, cy) {
+        const cfg = ensureConfig();
+        openContextMenu(cx, cy, 'ACT OUTCOMES', (el) => {
+            Object.entries(cfg.acts).forEach(([k, a]) => {
+                const row = document.createElement('div');
+                row.style.cssText = 'border-bottom:1px solid #333; padding-bottom:6px; margin-bottom:6px;';
+                row.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; color:#00ff21; font-size:11px; margin-bottom:4px;">
+                        <span>${a.name}</span>
+                        <button class="dtm-btn danger" data-del="${k}" style="padding:0 4px; font-size:9px;">X</button>
+                    </div>
+                    <div class="dtm-field"><label>Mercy +%</label><input type="number" data-f="mercy" value="${a.mercy || 0}"></div>
+                    <div class="dtm-field"><label>Text</label><input type="text" data-f="text" value="${a.text || ''}"></div>
+                `;
+                row.querySelector('[data-del]').onclick = () => { delete cfg.acts[k]; openActsEditor(cx, cy); };
+                row.querySelectorAll('[data-f]').forEach(inp => {
+                    inp.oninput = () => a[inp.dataset.f] = inp.type === 'number' ? Number(inp.value) : inp.value;
+                });
+                el.appendChild(row);
+            });
+            const addR = document.createElement('div');
+            addR.className = 'dtm-field';
+            addR.innerHTML = `<input type="text" id="new-act-inp" placeholder="New ACT name"><button class="dtm-btn play" id="new-act-go">+</button>`;
+            addR.querySelector('#new-act-go').onclick = () => {
+                const name = addR.querySelector('#new-act-inp').value.trim();
+                if (!name) return;
+                cfg.acts[name.toLowerCase()] = { name, mercy: 50, tired: false, text: `* You used ${name}!` };
+                openActsEditor(cx, cy);
+            };
+            el.appendChild(addR);
+        });
+    }
+
+    function openPartyContextMenu(cx, cy, memberId) {
+        const cfg = ensureConfig();
+        cfg.party[memberId] = cfg.party[memberId] || {};
+        const p = cfg.party[memberId];
+        openContextMenu(cx, cy, `PARTY: ${memberId.toUpperCase()}`, (el) => {
+            el.innerHTML = `
+                <div class="dtm-field"><label>Max HP</label><input type="number" data-k="maxHp" value="${p.maxHp ?? 90}"></div>
+                <div class="dtm-field"><label>Attack</label><input type="number" data-k="power" value="${p.power ?? 35}"></div>
+                <div class="dtm-field"><label>Defense</label><input type="number" data-k="def" value="${p.def ?? 0}"></div>
+                <div class="dtm-field"><label>Magic</label><input type="number" data-k="magic" value="${p.magic ?? 10}"></div>
+            `;
+            el.querySelectorAll('[data-k]').forEach(inp => {
+                inp.oninput = () => { p[inp.dataset.k] = Number(inp.value); syncRuntimeToConfig(); };
+            });
+        });
+    }
+
+    function openArenaContextMenu(cx, cy) {
+        const cfg = ensureConfig();
+        openContextMenu(cx, cy, 'BULLET ARENA', (el) => {
+            el.innerHTML = `
+                <div class="dtm-field"><label>Width</label><input type="number" id="ctx-aw" value="${cfg.arena.w}"></div>
+                <div class="dtm-field"><label>Height</label><input type="number" id="ctx-ah" value="${cfg.arena.h}"></div>
+                <button class="dtm-btn play" id="ctx-open-bm" style="width:100%; margin-top:4px;">OPEN BULLET MAKER HERE</button>
+            `;
+            el.querySelector('#ctx-aw').oninput = e => { cfg.arena.w = Number(e.target.value) || 180; syncRuntimeToConfig(); };
+            el.querySelector('#ctx-ah').oninput = e => { cfg.arena.h = Number(e.target.value) || 150; syncRuntimeToConfig(); };
+            el.querySelector('#ctx-open-bm').onclick = () => { closeContextMenu(); toggleBulletMaker(true); };
+        });
+    }
+
+    function openStageContextMenu(cx, cy) {
+        const cfg = ensureConfig();
+        openContextMenu(cx, cy, 'STAGE & AUDIO', (el) => {
+            el.innerHTML = `
+                <div class="dtm-field"><label>Background</label><input type="text" id="ctx-bg" value="${cfg.background || ''}" placeholder="bg.gif"></div>
+                <div class="dtm-field"><label>Music</label><input type="text" id="ctx-mus" value="${cfg.audio.music || ''}" placeholder="theme.ogg"></div>
+                <div class="dtm-field"><label>Victory Txt</label><input type="text" id="ctx-vic" value="${cfg.victoryText || ''}"></div>
+                <div class="dtm-field"><label>Game Over</label><input type="text" id="ctx-go" value="${cfg.gameOverText || ''}"></div>
+            `;
+            el.querySelector('#ctx-bg').onchange = e => { cfg.background = e.target.value.trim(); setBattleBackground(cfg.background); };
+            el.querySelector('#ctx-mus').onchange = e => { cfg.audio.music = e.target.value.trim(); playMusic(cfg.audio.music, true); };
+            el.querySelector('#ctx-vic').oninput = e => cfg.victoryText = e.target.value;
+            el.querySelector('#ctx-go').oninput = e => cfg.gameOverText = e.target.value;
+        });
+    }
+
+    // ========================================================================
+    // IN-ARENA BULLET MAKER (FRAME PAINTER + TRAJECTORY MATH + ASSET)
+    // ========================================================================
+    function toggleBulletMaker(force) {
+        bm.open = typeof force === 'boolean' ? force : !bm.open;
+        bmHud.style.display = bm.open ? 'flex' : 'none';
+        ui.querySelector('#dtm-btn-bm').classList.toggle('active', bm.open);
+        playSfx(bm.open ? 'menu_select' : 'menu_back');
+
+        if (bm.open) {
+            if (bm.frames.length === 0) initBlankFrame();
+            if (bm.emitters.length === 0) {
+                bm.emitters.push({
+                    x: Math.round(arena.w / 2),
+                    y: 20,
+                    pattern: 'radial', // 'radial' | 'aimed' | 'spiral' | 'rain' | 'sine'
+                    count: 6,
+                    speed: 2.2,
+                    interval: 18,
+                    spread: 360,
+                    color: '#ffffff',
+                    assetFile: '',
+                    size: 5
+                });
+            }
+            renderBulletMakerHud();
+        } else {
+            bm.previewPlaying = false;
+        }
+    }
+
+    ui.querySelector('#dtm-btn-bm').onclick = () => toggleBulletMaker();
+    ui.querySelector('#bm-close').onclick = () => toggleBulletMaker(false);
+    ui.querySelector('#bm-tab-frames').onclick = () => { bm.mode = 'frames'; renderBulletMakerHud(); };
+    ui.querySelector('#bm-tab-math').onclick = () => { bm.mode = 'math'; renderBulletMakerHud(); };
+
     function initBlankFrame() {
         const c = document.createElement('canvas');
         c.width = arena.w;
@@ -4170,448 +4596,138 @@ Promise.all([
         bm.curFrame = bm.frames.length - 1;
     }
 
-    function openBulletMaker() {
-        if (bm.frames.length === 0) initBlankFrame();
-        if (bm.emitters.length === 0) {
-            bm.emitters.push({
-                x: Math.round(arena.w / 2), y: 20, pattern: 'radial',
-                count: 6, speed: 2.2, interval: 18, color: '#ffffff', assetFile: '', size: 5
+    function renderBulletMakerHud() {
+        ui.querySelector('#bm-tab-frames').classList.toggle('active', bm.mode === 'frames');
+        ui.querySelector('#bm-tab-math').classList.toggle('active', bm.mode === 'math');
+        const body = ui.querySelector('#bm-body');
+
+        if (bm.mode === 'frames') {
+            body.innerHTML = `
+                <div style="font-size:10px; color:#aaa;">Draw directly inside the green bullet box on screen!</div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin:4px 0;">
+                    <div>
+                        <span class="dtm-swatch ${bm.brushColor==='#ffffff'?'active':''}" data-c="#ffffff" style="background:#fff;" title="White (Hurt)"></span>
+                        <span class="dtm-swatch ${bm.brushColor==='#00f0ff'?'active':''}" data-c="#00f0ff" style="background:#00f0ff;" title="Cyan (Move Hurt)"></span>
+                        <span class="dtm-swatch ${bm.brushColor==='#ff8c00'?'active':''}" data-c="#ff8c00" style="background:#ff8c00;" title="Orange (Still Hurt)"></span>
+                        <span class="dtm-swatch ${bm.brushColor==='#ff0000'?'active':''}" data-c="#ff0000" style="background:#ff0000;" title="Red Warning"></span>
+                        <span class="dtm-swatch ${bm.brushColor==='erase'?'active':''}" data-c="erase" style="background:#000;border-style:dashed;" title="Eraser"></span>
+                    </div>
+                    <select id="bm-bsize" style="background:#000;color:#fff;border:1px solid #555;font-size:10px;padding:2px;">
+                        <option value="2" ${bm.brushSize===2?'selected':''}>2px</option>
+                        <option value="4" ${bm.brushSize===4?'selected':''}>4px</option>
+                        <option value="8" ${bm.brushSize===8?'selected':''}>8px</option>
+                    </select>
+                </div>
+                <div style="display:flex; align-items:center; justify-content:space-between; background:#111; padding:4px 6px; border:1px solid #333;">
+                    <button class="dtm-btn" id="bm-prev" style="padding:2px 6px;">◀</button>
+                    <span style="font-size:11px; color:#ffff00;">FRAME ${bm.curFrame + 1} / ${bm.frames.length}</span>
+                    <button class="dtm-btn" id="bm-next" style="padding:2px 6px;">▶</button>
+                </div>
+                <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                    <button class="dtm-btn" id="bm-add-f" style="flex:1;">+ FRAME</button>
+                    <button class="dtm-btn" id="bm-dup-f" style="flex:1;">DUP</button>
+                    <button class="dtm-btn danger" id="bm-del-f">DEL</button>
+                </div>
+                <div class="dtm-field" style="margin-top:4px;">
+                    <label>FPS / Onion</label>
+                    <input type="number" id="bm-fps" value="${bm.fps}" min="1" max="60">
+                    <button class="dtm-btn ${bm.onionSkin?'active':''}" id="bm-onion" style="padding:2px 6px;">ONION</button>
+                </div>
+            `;
+            body.querySelectorAll('.dtm-swatch').forEach(s => {
+                s.onclick = () => { bm.brushColor = s.dataset.c; renderBulletMakerHud(); };
             });
-        }
-        flavorSubMode = 'bullet_maker';
-        cursorRow = 0;
-        playSfx('menu_select');
-    }
-
-    // ========================================================================
-    // 1. PARTY PANELS AS NATIVE EDITOR TABS (y = 280..360)
-    // ========================================================================
-    const MAKER_TABS = [
-        {
-            memberIdx: 0, title: 'STAGE & TURNS', color: '#00ffff',
-            chips: [
-                { label: 'B.MAKER', action: () => openBulletMaker() },
-                { label: '+TURN',   action: () => addNewTurn() },
-                { label: 'GRID',    action: () => { snapToGrid = !snapToGrid; playSfx('menu_move'); } },
-                { label: 'ARENA',   action: () => { flavorSubMode = 'arena_edit'; cursorRow = 0; playSfx('menu_select'); } },
-                { label: 'STAGE',   action: () => { flavorSubMode = 'tab'; window.__makerTabIndex = 0; cursorRow = 0; playSfx('menu_select'); } }
-            ]
-        },
-        {
-            memberIdx: 1, title: 'CAST & FOES', color: '#ff00ff',
-            chips: [
-                { label: '+FOE',   action: () => addNewEnemy() },
-                { label: 'KRIS',   action: () => { selectedPartyId = 'kris';   flavorSubMode = 'party_edit'; cursorRow = 0; playSfx('menu_select'); } },
-                { label: 'SUSIE',  action: () => { selectedPartyId = 'susie';  flavorSubMode = 'party_edit'; cursorRow = 0; playSfx('menu_select'); } },
-                { label: 'RALSEI', action: () => { selectedPartyId = 'ralsei'; flavorSubMode = 'party_edit'; cursorRow = 0; playSfx('menu_select'); } },
-                { label: 'LIST',   action: () => { flavorSubMode = 'tab'; window.__makerTabIndex = 1; cursorRow = 0; playSfx('menu_select'); } }
-            ]
-        },
-        {
-            memberIdx: 2, title: 'FILES & PLAY', color: '#00ff21',
-            chips: [
-                { label: '+FILE',  action: () => fileInput.click() },
-                { label: 'EXPORT', action: () => downloadIni() },
-                { label: 'RESET',  action: () => { initBattle(); setMakerMode(true); } },
-                { label: 'PLAY!',  action: () => setMakerMode(false), highlight: true }
-            ]
-        }
-    ];
-
-    window.__drawMakerPartyPanels = function () {
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, PANEL_BOTTOM - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
-
-        MAKER_TABS.forEach((tab, i) => {
-            const member = party[i];
-            const pX = 2 + i * 210;
-            const t = member.panelT ?? 0;
-            const h = PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * t;
-            const top = Math.round(PANEL_BOTTOM - h);
-            const isActive = i === window.__makerTabIndex;
-
-            ctx.fillStyle = '#000000';
-            ctx.fillRect(pX, top, 204, h);
-
-            ctx.fillStyle = tab.color;
-            ctx.globalAlpha = 0.4 + 0.6 * t;
-            ctx.fillRect(pX, top, 204, 2);
-            ctx.globalAlpha = 1;
-
-            drawPartyHeadSprite(member, pX + 4, top + 6);
-
-            ctx.fillStyle = isActive ? '#ffff00' : '#ffffff';
-            ctx.font = `bold 13px ${FONT_FAMILY}`;
-            ctx.fillText(tab.title, pX + 38, top + 21);
-
-            ctx.fillStyle = '#888888';
-            ctx.font = `10px ${FONT_FAMILY}`;
-            ctx.fillText(isActive ? '[ACTIVE]' : 'CLICK', pX + 152, top + 20);
-
-            if (t > 0.05 && isActive) {
-                ctx.save();
-                ctx.beginPath();
-                ctx.rect(pX, top, 204, h);
-                ctx.clip();
-                ctx.globalAlpha = Math.min(1, t * 1.5);
-
-                const bgGif = activePanelGifs[member.id];
-                if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
-                    const frames = bgGif.asset.frames;
-                    const fc = frames[bgGif.frameIdx % frames.length].canvas;
-                    ctx.imageSmoothingEnabled = false;
-                    ctx.drawImage(fc, pX, top + 34, 204, 44);
+            body.querySelector('#bm-bsize').onchange = e => bm.brushSize = Number(e.target.value);
+            body.querySelector('#bm-prev').onclick = () => { bm.curFrame = (bm.curFrame - 1 + bm.frames.length) % bm.frames.length; renderBulletMakerHud(); };
+            body.querySelector('#bm-next').onclick = () => { bm.curFrame = (bm.curFrame + 1) % bm.frames.length; renderBulletMakerHud(); };
+            body.querySelector('#bm-add-f').onclick = () => { initBlankFrame(); renderBulletMakerHud(); };
+            body.querySelector('#bm-dup-f').onclick = () => {
+                const src = bm.frames[bm.curFrame];
+                const copy = document.createElement('canvas');
+                copy.width = src.width; copy.height = src.height;
+                copy.getContext('2d').drawImage(src, 0, 0);
+                bm.frames.splice(bm.curFrame + 1, 0, copy);
+                bm.curFrame++;
+                renderBulletMakerHud();
+            };
+            body.querySelector('#bm-del-f').onclick = () => {
+                if (bm.frames.length <= 1) {
+                    bm.frames[0].getContext('2d').clearRect(0, 0, bm.frames[0].width, bm.frames[0].height);
+                } else {
+                    bm.frames.splice(bm.curFrame, 1);
+                    bm.curFrame = Math.min(bm.curFrame, bm.frames.length - 1);
                 }
-
-                const chipW = Math.floor(192 / tab.chips.length) - 2;
-                tab.chips.forEach((chip, cIdx) => {
-                    const bx = pX + 6 + cIdx * (chipW + 2);
-                    const by = top + 38;
-                    ctx.fillStyle = chip.highlight ? '#003300' : '#000000';
-                    ctx.fillRect(bx, by, chipW, 26);
-                    ctx.strokeStyle = chip.highlight ? '#00ff21' : '#ff9900';
-                    ctx.lineWidth = 1.5;
-                    ctx.strokeRect(bx, by, chipW, 26);
-
-                    ctx.fillStyle = chip.highlight ? '#00ff21' : '#ffff00';
-                    ctx.font = `bold 9px ${FONT_FAMILY}`;
-                    ctx.textAlign = 'center';
-                    ctx.fillText(chip.label, bx + chipW / 2, by + 16);
-                    ctx.textAlign = 'left';
-                });
-                ctx.restore();
-            }
-        });
-    };
-
-    // ========================================================================
-    // 2. FLAVOR BOX AS NATIVE INSPECTOR & TURN STRIP (y = 370..480)
-    // ========================================================================
-    function getFlavorRows() {
-        const cfg = ensureConfig();
-        const imgs = [...spriteLibrary.values()].filter(v => !v.isAudio).map(v => v.name);
-
-        if (flavorSubMode === 'bullet_maker') {
-            if (bm.mode === 'frames') {
-                return [
-                    { label: `MODE: FRAME PAINTER  [Switch to Math]`, action: () => { bm.mode = 'math'; cursorRow = 0; } },
-                    { label: `FRAME ${bm.curFrame + 1}/${bm.frames.length}  |  +FRAME  |  DUP  |  DEL`,
-                      subButtons: [
-                          { text: '◀', x: 185, w: 24, fn: () => bm.curFrame = (bm.curFrame - 1 + bm.frames.length) % bm.frames.length },
-                          { text: '▶', x: 215, w: 24, fn: () => bm.curFrame = (bm.curFrame + 1) % bm.frames.length },
-                          { text: '+FRM', x: 250, w: 46, fn: () => initBlankFrame() },
-                          { text: 'DUP', x: 302, w: 38, fn: () => {
-                              const s = bm.frames[bm.curFrame], c = document.createElement('canvas');
-                              c.width = s.width; c.height = s.height; c.getContext('2d').drawImage(s, 0, 0);
-                              bm.frames.splice(bm.curFrame + 1, 0, c); bm.curFrame++;
-                          }},
-                          { text: 'CLR', x: 346, w: 38, fn: () => bm.frames[bm.curFrame].getContext('2d').clearRect(0, 0, arena.w, arena.h) }
-                      ]
-                    },
-                    { label: `BRUSH: ${bm.brushColor.toUpperCase()} (${bm.brushSize}px)  ONION:${bm.onionSkin ? 'ON' : 'OFF'}`,
-                      subButtons: [
-                          { text: 'WHT', x: 335, w: 36, col: '#ffffff', fn: () => bm.brushColor = '#ffffff' },
-                          { text: 'CYN', x: 375, w: 36, col: '#00f0ff', fn: () => bm.brushColor = '#00f0ff' },
-                          { text: 'ORG', x: 415, w: 36, col: '#ff8c00', fn: () => bm.brushColor = '#ff8c00' },
-                          { text: 'RED', x: 455, w: 36, col: '#ff0000', fn: () => bm.brushColor = '#ff0000' },
-                          { text: 'ERS', x: 495, w: 36, col: '#888888', fn: () => bm.brushColor = 'erase' },
-                          { text: 'ONN', x: 535, w: 36, col: '#ffff00', fn: () => bm.onionSkin = !bm.onionSkin }
-                      ]
-                    },
-                    { label: `SAVE AS: "${bm.saveName}"   [▶ BAKE & PLAYTEST]   [BACK]`,
-                      subButtons: [
-                          { text: 'RENAME', x: 245, w: 62, fn: () => openInlinePrompt(140, 442, 160, bm.saveName, false, v => bm.saveName = v || 'custom_atk') },
-                          { text: '▶ PLAYTEST', x: 315, w: 96, col: '#00ff21', fn: () => bakeAndTestBulletMaker() },
-                          { text: 'BACK', x: 420, w: 50, col: '#ff5555', fn: () => { flavorSubMode = 'tab'; cursorRow = 0; } }
-                      ]
-                    }
-                ];
-            } else {
-                const em = bm.emitters[bm.selectedEmitter] || bm.emitters[0];
-                const pats = ['radial', 'spiral', 'aimed', 'rain', 'sine'];
-                return [
-                    { label: `MODE: TRAJECTORY MATH + ASSET  [Switch to Painter]`, action: () => { bm.mode = 'frames'; cursorRow = 0; } },
-                    { label: `SPAWNER #${bm.selectedEmitter + 1}/${bm.emitters.length}  |  PATTERN: ${em.pattern.toUpperCase()}`,
-                      subButtons: [
-                          { text: 'NEXT #', x: 340, w: 58, fn: () => bm.selectedEmitter = (bm.selectedEmitter + 1) % bm.emitters.length },
-                          { text: '+ADD', x: 404, w: 48, fn: () => { bm.emitters.push({ x: arena.w/2, y: arena.h/2, pattern: 'spiral', count: 4, speed: 2, interval: 14, color: '#fff', assetFile: '', size: 5 }); bm.selectedEmitter = bm.emitters.length - 1; } },
-                          { text: 'TYPE', x: 458, w: 48, col: '#00ffff', fn: () => em.pattern = pats[(pats.indexOf(em.pattern) + 1) % pats.length] }
-                      ]
-                    },
-                    { label: `COUNT: ${em.count}  SPEED: ${em.speed}  SPRITE: ${em.assetFile || '(Circle)'}`,
-                      subButtons: [
-                          { text: 'CNT', x: 340, w: 38, fn: () => openInlinePrompt(110, 418, 60, em.count, true, v => em.count = Math.max(1, v)) },
-                          { text: 'SPD', x: 384, w: 38, fn: () => openInlinePrompt(210, 418, 60, em.speed, true, v => em.speed = Math.max(0.2, v)) },
-                          { text: 'IMG', x: 428, w: 38, col: '#00ff21', fn: () => {
-                              if (imgs.length === 0) fileInput.click();
-                              else em.assetFile = imgs[(imgs.indexOf(em.assetFile) + 1) % imgs.length];
-                          }},
-                          { text: bm.previewPlaying ? '■ STOP' : '▶ SIM', x: 472, w: 62, col: '#ffff00', fn: () => { bm.previewPlaying = !bm.previewPlaying; bm.previewTick = 0; } }
-                      ]
-                    },
-                    { label: `SAVE AS: "${bm.saveName}"   [▶ BAKE & PLAYTEST]   [BACK]`,
-                      subButtons: [
-                          { text: 'RENAME', x: 245, w: 62, fn: () => openInlinePrompt(140, 442, 160, bm.saveName, false, v => bm.saveName = v || 'custom_atk') },
-                          { text: '▶ PLAYTEST', x: 315, w: 96, col: '#00ff21', fn: () => bakeAndTestBulletMaker() },
-                          { text: 'BACK', x: 420, w: 50, col: '#ff5555', fn: () => { flavorSubMode = 'tab'; bm.previewPlaying = false; cursorRow = 0; } }
-                      ]
-                    }
-                ];
-            }
+                renderBulletMakerHud();
+            };
+            body.querySelector('#bm-fps').oninput = e => bm.fps = Math.max(1, Number(e.target.value) || 10);
+            body.querySelector('#bm-onion').onclick = () => { bm.onionSkin = !bm.onionSkin; renderBulletMakerHud(); };
+        } else {
+            const em = bm.emitters[bm.selectedEmitter] || bm.emitters[0];
+            body.innerHTML = `
+                <div style="font-size:10px; color:#aaa;">Drag the crosshair inside the arena to move spawner!</div>
+                <div style="display:flex; gap:4px; margin:4px 0;">
+                    ${bm.emitters.map((_, i) => `<button class="dtm-btn ${i===bm.selectedEmitter?'active':''}" data-em="${i}" style="padding:2px 6px;">#${i+1}</button>`).join('')}
+                    <button class="dtm-btn" id="bm-add-em" style="padding:2px 6px;">+ SPAWNER</button>
+                </div>
+                <div class="dtm-field"><label>Trajectory</label>
+                    <select id="em-pat">
+                        <option value="radial" ${em.pattern==='radial'?'selected':''}>Radial Ring</option>
+                        <option value="spiral" ${em.pattern==='spiral'?'selected':''}>Spinning Spiral</option>
+                        <option value="aimed" ${em.pattern==='aimed'?'selected':''}>Aimed Fan at Soul</option>
+                        <option value="rain" ${em.pattern==='rain'?'selected':''}>Top-Down Rain</option>
+                        <option value="sine" ${em.pattern==='sine'?'selected':''}>Sine Wave Stream</option>
+                    </select>
+                </div>
+                <div class="dtm-field"><label>Count / Rate</label>
+                    <input type="number" id="em-cnt" value="${em.count}" min="1" max="36" title="Bullets per burst">
+                    <input type="number" id="em-int" value="${em.interval}" min="3" max="120" title="Frames between bursts">
+                </div>
+                <div class="dtm-field"><label>Speed / Size</label>
+                    <input type="number" step="0.2" id="em-spd" value="${em.speed}" min="0.2" max="10">
+                    <input type="number" id="em-sz" value="${em.size}" min="2" max="24">
+                </div>
+                <div class="dtm-field"><label>Bullet Color</label>
+                    <select id="em-col">
+                        <option value="#ffffff" ${em.color==='#ffffff'?'selected':''}>White (Normal)</option>
+                        <option value="#00f0ff" ${em.color==='#00f0ff'?'selected':''}>Cyan (Move Hurt)</option>
+                        <option value="#ff8c00" ${em.color==='#ff8c00'?'selected':''}>Orange (Still Hurt)</option>
+                    </select>
+                </div>
+                <div class="dtm-field"><label>Sprite Asset</label>
+                    <input type="text" id="em-ast" value="${em.assetFile || ''}" placeholder="optional spear.png">
+                </div>
+                <button class="dtm-btn ${bm.previewPlaying?'active':''}" id="bm-sim-btn" style="width:100%;">
+                    ${bm.previewPlaying ? '■ STOP LIVE PREVIEW' : '▶ PREVIEW TRAJECTORY IN BOX'}
+                </button>
+            `;
+            body.querySelectorAll('[data-em]').forEach(b => b.onclick = () => { bm.selectedEmitter = Number(b.dataset.em); renderBulletMakerHud(); });
+            body.querySelector('#bm-add-em').onclick = () => {
+                bm.emitters.push({ x: Math.round(arena.w / 2), y: Math.round(arena.h / 2), pattern: 'spiral', count: 4, speed: 2, interval: 12, spread: 360, color: '#ffffff', assetFile: '', size: 5 });
+                bm.selectedEmitter = bm.emitters.length - 1;
+                renderBulletMakerHud();
+            };
+            body.querySelector('#em-pat').onchange = e => em.pattern = e.target.value;
+            body.querySelector('#em-cnt').oninput = e => em.count = Math.max(1, Number(e.target.value) || 1);
+            body.querySelector('#em-int').oninput = e => em.interval = Math.max(2, Number(e.target.value) || 15);
+            body.querySelector('#em-spd').oninput = e => em.speed = Number(e.target.value) || 2;
+            body.querySelector('#em-sz').oninput = e => em.size = Number(e.target.value) || 5;
+            body.querySelector('#em-col').onchange = e => em.color = e.target.value;
+            body.querySelector('#em-ast').onchange = e => em.assetFile = e.target.value.trim();
+            body.querySelector('#bm-sim-btn').onclick = () => {
+                bm.previewPlaying = !bm.previewPlaying;
+                bm.previewTick = 0;
+                renderBulletMakerHud();
+            };
         }
-
-        if (flavorSubMode === 'enemy_edit' && cfg.enemies[selectedEnemyIdx]) {
-            const en = cfg.enemies[selectedEnemyIdx];
-            return [
-                { label: `ENEMY: ${en.name}   (Click to Rename)`, action: () => openInlinePrompt(48, 378, 180, en.name, false, v => en.name = v || 'Enemy') },
-                { label: `HP: ${en.hp}   DEF: ${en.def || 0}   SCALE: ${en.scale || 2}x`,
-                  subButtons: [
-                      { text: 'HP', x: 340, w: 36, fn: () => openInlinePrompt(80, 402, 70, en.hp, true, v => en.hp = Math.max(1, v)) },
-                      { text: 'DEF', x: 382, w: 42, fn: () => openInlinePrompt(160, 402, 70, en.def || 0, true, v => en.def = v) },
-                      { text: 'SCL', x: 430, w: 42, fn: () => openInlinePrompt(250, 402, 70, en.scale || 2, true, v => en.scale = Math.max(0.5, v)) }
-                  ]
-                },
-                { label: `SPRITE: ${en.sprite || '(Default Box)'}  [Cycle / Drop PNG/GIF]`,
-                  subButtons: [
-                      { text: 'CYCLE', x: 380, w: 54, col: '#00ffff', fn: () => {
-                          if (imgs.length === 0) { fileInput.click(); return; }
-                          const next = imgs[(imgs.indexOf(en.sprite) + 1) % imgs.length];
-                          en.sprite = next; syncRuntimeToConfig();
-                      }},
-                      { text: '+ADD', x: 440, w: 48, col: '#00ff21', fn: () => fileInput.click() }
-                  ]
-                },
-                { label: `FLAVOR: "${(en.flavor && en.flavor[0]) || ''}"`,
-                  subButtons: [
-                      { text: 'EDIT', x: 380, w: 48, fn: () => openInlinePrompt(120, 450, 260, (en.flavor && en.flavor[0]) || '', false, v => en.flavor = [v]) },
-                      { text: 'BACK', x: 434, w: 48, col: '#ffff00', fn: () => { flavorSubMode = 'tab'; cursorRow = 0; } }
-                  ]
-                }
-            ];
-        }
-
-        if (flavorSubMode === 'party_edit') {
-            const p = cfg.party[selectedPartyId] || {};
-            return [
-                { label: `HERO: ${selectedPartyId.toUpperCase()}  (Switch: Kris / Susie / Ralsei)`, action: () => {
-                    const order = ['kris', 'susie', 'ralsei'];
-                    selectedPartyId = order[(order.indexOf(selectedPartyId) + 1) % 3];
-                }},
-                { label: `MAX HP: ${p.maxHp ?? 90}`, action: () => openInlinePrompt(140, 402, 80, p.maxHp ?? 90, true, v => p.maxHp = Math.max(1, v)) },
-                { label: `ATTACK: ${p.power ?? 35}   DEFENSE: ${p.def ?? 0}   MAGIC: ${p.magic ?? 10}`,
-                  subButtons: [
-                      { text: 'ATK', x: 360, w: 42, fn: () => openInlinePrompt(120, 426, 60, p.power ?? 35, true, v => p.power = v) },
-                      { text: 'DEF', x: 408, w: 42, fn: () => openInlinePrompt(220, 426, 60, p.def ?? 0, true, v => p.def = v) },
-                      { text: 'MAG', x: 456, w: 42, fn: () => openInlinePrompt(320, 426, 60, p.magic ?? 10, true, v => p.magic = v) }
-                  ]
-                },
-                { label: `BACK TO CAST LIST`, action: () => { flavorSubMode = 'tab'; cursorRow = 0; } }
-            ];
-        }
-
-        if (flavorSubMode === 'arena_edit') {
-            return [
-                { label: `BULLET BOX WIDTH: ${cfg.arena.w}px  (Or drag green corner!)`, action: () => openInlinePrompt(220, 378, 80, cfg.arena.w, true, v => cfg.arena.w = Math.max(60, Math.min(560, v))) },
-                { label: `BULLET BOX HEIGHT: ${cfg.arena.h}px`, action: () => openInlinePrompt(220, 402, 80, cfg.arena.h, true, v => cfg.arena.h = Math.max(60, Math.min(240, v))) },
-                { label: `OPEN IN-ARENA BULLET MAKER`, action: () => openBulletMaker() },
-                { label: `BACK`, action: () => { flavorSubMode = 'tab'; cursorRow = 0; } }
-            ];
-        }
-
-        if (flavorSubMode === 'turn_edit') {
-            const pool = cfg.attacks.turns[selectedTurn] || [];
-            const allAtks = Object.keys(cfg.attackMeta);
-            return [
-                { label: `TURN ${selectedTurn} ATTACK POOL: ${pool.length ? pool.join(', ') : '(Default Bullets)'}` },
-                { label: `+ ASSIGN ATTACK TO TURN ${selectedTurn}  (${allAtks.length} available)`,
-                  subButtons: [
-                      { text: 'CYCLE ADD', x: 350, w: 82, col: '#00ff21', fn: () => {
-                          if (allAtks.length === 0) openBulletMaker();
-                          else {
-                              const next = allAtks.find(a => !pool.includes(a)) || allAtks[0];
-                              if (!pool.includes(next)) pool.push(next);
-                          }
-                      }},
-                      { text: 'CLEAR', x: 438, w: 54, col: '#ff5555', fn: () => { cfg.attacks.turns[selectedTurn] = []; } }
-                  ]
-                },
-                { label: `CREATE NEW ATTACK IN BULLET MAKER`, action: () => openBulletMaker() },
-                { label: `▶ TEST TURN ${selectedTurn} NOW   |   BACK`,
-                  subButtons: [
-                      { text: '▶ TEST', x: 260, w: 64, col: '#00ff21', fn: () => {
-                          if (pool.length > 0) playtestSingleAttack(pool[0]);
-                          else { setMakerMode(false); prepareEnemyTurn(); }
-                      }},
-                      { text: 'BACK', x: 332, w: 52, col: '#ffff00', fn: () => { flavorSubMode = 'tab'; cursorRow = 0; } }
-                  ]
-                }
-            ];
-        }
-
-        // Default: Top-level Tab Views (0: STAGE & TURNS, 1: CAST & FOES, 2: FILES & PLAY)
-        if (window.__makerTabIndex === 0) {
-            const turns = Object.keys(cfg.attacks.turns).map(Number).sort((a, b) => a - b);
-            const tNum = turns.includes(selectedTurn) ? selectedTurn : (turns[0] || 1);
-            const pool = cfg.attacks.turns[tNum] || [];
-            return [
-                { label: `TURN ${tNum} / ${turns.length}: ${pool.length ? pool.join(', ') : '(Default Bullets)'}`,
-                  subButtons: [
-                      { text: '◀', x: 365, w: 24, fn: () => { const i = turns.indexOf(tNum); selectedTurn = turns[(i - 1 + turns.length) % turns.length]; } },
-                      { text: '▶', x: 393, w: 24, fn: () => { const i = turns.indexOf(tNum); selectedTurn = turns[(i + 1) % turns.length]; } },
-                      { text: 'EDIT', x: 423, w: 46, col: '#00ffff', fn: () => { flavorSubMode = 'turn_edit'; cursorRow = 0; } },
-                      { text: 'TEST', x: 475, w: 46, col: '#00ff21', fn: () => { if (pool[0]) playtestSingleAttack(pool[0]); else { setMakerMode(false); prepareEnemyTurn(); } } }
-                  ]
-                },
-                { label: `STAGE BG: ${cfg.background || '(Default Deltarune Grid)'}`,
-                  subButtons: [
-                      { text: 'CYCLE', x: 380, w: 54, col: '#00ffff', fn: () => {
-                          if (imgs.length === 0) { fileInput.click(); return; }
-                          cfg.background = imgs[(imgs.indexOf(cfg.background) + 1) % imgs.length];
-                          setBattleBackground(cfg.background);
-                      }},
-                      { text: '+ADD', x: 440, w: 48, col: '#00ff21', fn: () => fileInput.click() }
-                  ]
-                },
-                { label: `ARENA BOX: ${cfg.arena.w}x${cfg.arena.h}   |   GRID SNAP: ${snapToGrid ? 'ON' : 'OFF'}`,
-                  action: () => { flavorSubMode = 'arena_edit'; cursorRow = 0; }
-                },
-                { label: `OPEN IN-ARENA BULLET MAKER  (Right-click stage anytime)`,
-                  action: () => openBulletMaker()
-                }
-            ];
-        }
-
-        if (window.__makerTabIndex === 1) {
-            const rows = cfg.enemies.map((en, idx) => ({
-                label: `FOE #${idx + 1}: ${en.name}  (HP ${en.hp}  POS ${en.x},${en.y})`,
-                subButtons: [
-                    { text: 'EDIT', x: 390, w: 48, col: '#ffff00', fn: () => { selectedEnemyIdx = idx; flavorSubMode = 'enemy_edit'; cursorRow = 0; } },
-                    ...(cfg.enemies.length > 1 ? [{ text: 'DEL', x: 444, w: 42, col: '#ff5555', fn: () => { cfg.enemies.splice(idx, 1); initBattle(); setMakerMode(true); window.__makerTabIndex = 1; } }] : [])
-                ]
-            }));
-            rows.push({ label: `+ ADD NEW ENEMY TO BATTLE`, action: () => addNewEnemy() });
-            return rows.slice(0, 4);
-        }
-
-        // Tab 2: FILES & PLAY
-        return [
-            { label: `LOADED ASSETS: ${spriteLibrary.size} files  (Drop PNG/GIF/OGG anywhere!)`,
-              subButtons: [{ text: '+ BROWSE', x: 430, w: 74, col: '#00ff21', fn: () => fileInput.click() }]
-            },
-            { label: `BATTLE MUSIC: ${cfg.audio.music || '(Default Theme)'}`,
-              action: () => openInlinePrompt(180, 402, 200, cfg.audio.music || '', false, v => { cfg.audio.music = v; playMusic(v, true); })
-            },
-            { label: `EXPORT ENCOUNTER.INI FILE`, action: () => downloadIni() },
-            { label: `♥ START PLAYTESTING ENCOUNTER [TAB]`, action: () => setMakerMode(false) }
-        ];
     }
 
-    window.__drawMakerFlavorBox = function () {
-        const y = 370;
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, y, V_WIDTH, V_HEIGHT - y);
-
-        // Subtle top border matching active tab color
-        ctx.fillStyle = MAKER_TABS[window.__makerTabIndex].color;
-        ctx.fillRect(0, y, V_WIDTH, 2);
-
-        const rows = getFlavorRows();
-        cursorRow = Math.max(0, Math.min(rows.length - 1, cursorRow));
-
-        rows.forEach((row, i) => {
-            const rowY = y + 26 + i * 24;
-            const isSel = i === cursorRow;
-            if (isSel) drawHeart(24, rowY - 6, 5, '#ff0000');
-
-            ctx.font = `bold 15px ${FONT_FAMILY}`;
-            ctx.fillStyle = isSel ? '#ffff00' : '#ffffff';
-            ctx.fillText(`* ${row.label}`, 38, rowY);
-
-            if (row.subButtons) {
-                row.subButtons.forEach(btn => {
-                    ctx.fillStyle = '#111118';
-                    ctx.fillRect(btn.x, rowY - 14, btn.w, 18);
-                    ctx.strokeStyle = btn.col || '#888888';
-                    ctx.lineWidth = 1.5;
-                    ctx.strokeRect(btn.x, rowY - 14, btn.w, 18);
-                    ctx.fillStyle = btn.col || '#ffffff';
-                    ctx.font = `bold 10px ${FONT_FAMILY}`;
-                    ctx.textAlign = 'center';
-                    ctx.fillText(btn.text, btn.x + btn.w / 2, rowY - 2);
-                    ctx.textAlign = 'left';
-                });
-            }
-        });
-    };
-
-    // ========================================================================
-    // ACTIONS & SERIALIZATION
-    // ========================================================================
-    function addNewEnemy() {
-        const cfg = ensureConfig();
-        cfg.enemies.push({
-            name: 'Enemy ' + (cfg.enemies.length + 1), hp: 120, def: 0,
-            x: 460, y: 50 + cfg.enemies.length * 65, scale: 2,
-            sprite: '', frameW: 0, frameH: 0, fps: 8, anims: {},
-            flavor: ['* A new foe draws near!'], acts: ['Check', 'Flatter'], canTire: true
-        });
-        initBattle();
-        setMakerMode(true);
-        window.__makerTabIndex = 1;
-    }
-
-    function addNewTurn() {
-        const cfg = ensureConfig();
-        const next = Math.max(0, ...Object.keys(cfg.attacks.turns).map(Number)) + 1;
-        cfg.attacks.turns[next] = [];
-        cfg.attacks.maxTurn = next;
-        selectedTurn = next;
-        flavorSubMode = 'turn_edit';
-        cursorRow = 0;
-        playSfx('menu_select');
-    }
-
-    function downloadIni() {
-        const cfg = ensureConfig();
-        const lines = ['# Generated by Deltarune Encounter Maker', '', '[BATTLE]'];
-        if (cfg.background) lines.push(`background = ${cfg.background}`);
-        lines.push('', '[ARENA]', `w = ${cfg.arena.w}`, `h = ${cfg.arena.h}`);
-        if (cfg.audio && cfg.audio.music) lines.push('', '[AUDIO]', `music = ${cfg.audio.music}`);
-        for (const [id, p] of Object.entries(cfg.party || {})) {
-            lines.push('', `[PARTY_${id.toUpperCase()}]`);
-            if (p.maxHp !== undefined) lines.push(`maxHp = ${p.maxHp}`);
-            if (p.power !== undefined) lines.push(`power = ${p.power}`);
-            if (p.def !== undefined) lines.push(`def = ${p.def}`);
-            if (p.magic !== undefined) lines.push(`magic = ${p.magic}`);
-        }
-        (cfg.enemies || []).forEach(e => {
-            lines.push('', '[ENEMY]', `name = ${e.name}`, `hp = ${e.hp}`, `def = ${e.def || 0}`,
-                `x = ${e.x}`, `y = ${e.y}`, `scale = ${e.scale || 2}`);
-            if (e.sprite) lines.push(`sprite = ${e.sprite}`);
-            if (e.acts && e.acts.length) lines.push(`acts = ${e.acts.join(', ')}`);
-            if (e.flavor && e.flavor[0]) lines.push(`flavor1 = ${e.flavor[0]}`);
-        });
-        lines.push('', '[ATTACKS]', `loop = ${cfg.attacks.loop || 'last'}`);
-        Object.keys(cfg.attacks.turns).map(Number).sort((a, b) => a - b).forEach(t => {
-            const list = cfg.attacks.turns[t];
-            if (list && list.length) lines.push(`${t} = ${list.join(', ')}`);
-        });
-        for (const m of Object.values(cfg.attackMeta || {})) {
-            lines.push('', `[ATTACK:${m.file}]`, `damage = ${m.damage ?? 18}`, `duration = ${m.duration ?? 360}`);
-            if (m.fps) lines.push(`fps = ${m.fps}`);
-            if (m.boxW) lines.push(`boxW = ${m.boxW}`);
-            if (m.boxH) lines.push(`boxH = ${m.boxH}`);
-        }
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/plain' }));
-        a.download = 'encounter.ini';
-        a.click();
-        playSfx('spare');
-    }
-
+    // --- Simulate & Bake Trajectory Math + Asset into Playable Frames ---
     async function simulateMathFrames(totalTicks = 180) {
         const w = arena.w, h = arena.h;
-        const simBullets = [], bakedFrames = [];
+        const simBullets = [];
+        const bakedFrames = [];
+
+        // Preload any custom bullet sprites referenced by emitters
         const loadedSprites = new Map();
         for (const em of bm.emitters) {
             if (em.assetFile && !loadedSprites.has(em.assetFile)) {
@@ -4619,41 +4735,75 @@ Promise.all([
                 if (asset && asset.frames[0]) loadedSprites.set(em.assetFile, asset.frames[0].canvas);
             }
         }
+
+        const soulRelX = w / 2, soulRelY = h / 2;
+
         for (let t = 0; t < totalTicks; t++) {
+            // Spawn from each emitter
             bm.emitters.forEach((em, idx) => {
                 if (t % em.interval !== 0) return;
                 const baseAngle = em.pattern === 'aimed'
-                    ? Math.atan2(h / 2 - em.y, w / 2 - em.x)
+                    ? Math.atan2(soulRelY - em.y, soulRelX - em.x)
                     : (em.pattern === 'spiral' ? (t * 0.12 + idx) : 0);
+
                 for (let c = 0; c < em.count; c++) {
-                    let ang = baseAngle, sx = em.x, sy = em.y;
-                    if (em.pattern === 'radial' || em.pattern === 'spiral') ang = baseAngle + (Math.PI * 2 * c) / em.count;
-                    else if (em.pattern === 'aimed') ang = baseAngle + (em.count > 1 ? ((c / (em.count - 1)) - 0.5) * 0.55 : 0);
-                    else if (em.pattern === 'rain') { sx = ((c + 0.5) / em.count) * w; sy = 4; ang = Math.PI / 2; }
-                    else if (em.pattern === 'sine') ang = baseAngle + ((c / Math.max(1, em.count)) * Math.PI * 2);
+                    let ang = baseAngle;
+                    let sx = em.x, sy = em.y;
+                    if (em.pattern === 'radial' || em.pattern === 'spiral') {
+                        ang = baseAngle + (Math.PI * 2 * c) / em.count;
+                    } else if (em.pattern === 'aimed') {
+                        const spreadRad = 0.55;
+                        ang = baseAngle + (em.count > 1 ? ((c / (em.count - 1)) - 0.5) * spreadRad : 0);
+                    } else if (em.pattern === 'rain') {
+                        sx = ((c + 0.5) / em.count) * w;
+                        sy = 4;
+                        ang = Math.PI / 2;
+                    } else if (em.pattern === 'sine') {
+                        ang = baseAngle + ((c / Math.max(1, em.count)) * Math.PI * 2);
+                    }
                     simBullets.push({
-                        x: sx, y: sy, vx: Math.cos(ang) * em.speed, vy: Math.sin(ang) * em.speed,
-                        age: 0, pattern: em.pattern, color: em.color, size: em.size,
+                        x: sx, y: sy,
+                        vx: Math.cos(ang) * em.speed,
+                        vy: Math.sin(ang) * em.speed,
+                        age: 0, pattern: em.pattern,
+                        color: em.color, size: em.size,
                         sprite: loadedSprites.get(em.assetFile) || null
                     });
                 }
             });
+
+            // Step bullets
             for (let i = simBullets.length - 1; i >= 0; i--) {
-                const b = simBullets[i]; b.age++;
-                if (b.pattern === 'sine') { b.x += b.vx + Math.cos(b.age * 0.15) * 1.4; b.y += b.vy + Math.sin(b.age * 0.15) * 1.4; }
-                else { b.x += b.vx; b.y += b.vy; }
+                const b = simBullets[i];
+                b.age++;
+                if (b.pattern === 'sine') {
+                    b.x += b.vx + Math.cos(b.age * 0.15) * 1.4;
+                    b.y += b.vy + Math.sin(b.age * 0.15) * 1.4;
+                } else {
+                    b.x += b.vx;
+                    b.y += b.vy;
+                }
                 if (b.x < -20 || b.x > w + 20 || b.y < -20 || b.y > h + 20) simBullets.splice(i, 1);
             }
+
+            // Capture every 2nd tick at 30fps for crisp, lightweight playback
             if (t % 2 === 0) {
-                const fc = document.createElement('canvas'); fc.width = w; fc.height = h;
-                const fctx = fc.getContext('2d'); fctx.imageSmoothingEnabled = false;
+                const fc = document.createElement('canvas');
+                fc.width = w; fc.height = h;
+                const fctx = fc.getContext('2d');
+                fctx.imageSmoothingEnabled = false;
                 for (const b of simBullets) {
                     if (b.sprite) {
-                        fctx.save(); fctx.translate(Math.round(b.x), Math.round(b.y));
+                        fctx.save();
+                        fctx.translate(Math.round(b.x), Math.round(b.y));
                         fctx.rotate(Math.atan2(b.vy, b.vx));
-                        fctx.drawImage(b.sprite, -b.sprite.width / 2, -b.sprite.height / 2); fctx.restore();
+                        fctx.drawImage(b.sprite, -b.sprite.width / 2, -b.sprite.height / 2);
+                        fctx.restore();
                     } else {
-                        fctx.fillStyle = b.color; fctx.beginPath(); fctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); fctx.fill();
+                        fctx.fillStyle = b.color;
+                        fctx.beginPath();
+                        fctx.arc(b.x, b.y, b.size, 0, Math.PI * 2);
+                        fctx.fill();
                     }
                 }
                 bakedFrames.push({ canvas: fc, delayMs: 33 });
@@ -4662,15 +4812,19 @@ Promise.all([
         return bakedFrames;
     }
 
-    async function bakeAndTestBulletMaker() {
+    // Save & Playtest button inside Bullet Maker
+    ui.querySelector('#bm-bake-test').onclick = async () => {
         const cfg = ensureConfig();
-        const rawName = bm.saveName.trim() || 'custom_atk';
+        const rawName = ui.querySelector('#bm-save-name').value.trim() || 'custom_atk';
         const fileName = rawName.endsWith('.gif') || rawName.endsWith('.png') ? rawName : `${rawName}.gif`;
-        let finalFrames = [], fpsOverride = null;
+
+        let finalFrames = [];
+        let fpsOverride = null;
 
         if (bm.mode === 'frames') {
             finalFrames = bm.frames.map(c => {
-                const copy = document.createElement('canvas'); copy.width = c.width; copy.height = c.height;
+                const copy = document.createElement('canvas');
+                copy.width = arena.w; copy.height = arena.h;
                 copy.getContext('2d').drawImage(c, 0, 0);
                 return { canvas: copy, delayMs: Math.round(1000 / bm.fps) };
             });
@@ -4680,62 +4834,400 @@ Promise.all([
             fpsOverride = 30;
         }
 
-        assetCache.set(`attack|${normalizeModPath(fileName)}|0`, Promise.resolve({ frames: finalFrames, w: arena.w, h: arena.h }));
-        cfg.attackMeta[fileName.toLowerCase()] = { file: fileName, damage: bm.damage, duration: bm.duration, fps: fpsOverride, boxW: arena.w, boxH: arena.h };
+        const key = `attack|${normalizeModPath(fileName)}|0`;
+        assetCache.set(key, Promise.resolve({
+            frames: finalFrames,
+            w: arena.w,
+            h: arena.h
+        }));
+
+        cfg.attackMeta[fileName.toLowerCase()] = {
+            file: fileName,
+            damage: bm.damage,
+            duration: bm.duration,
+            fps: fpsOverride,
+            boxW: arena.w,
+            boxH: arena.h
+        };
         cfg.attacks.turns[selectedTurn] = cfg.attacks.turns[selectedTurn] || [];
-        if (!cfg.attacks.turns[selectedTurn].includes(fileName)) cfg.attacks.turns[selectedTurn].push(fileName);
+        if (!cfg.attacks.turns[selectedTurn].includes(fileName)) {
+            cfg.attacks.turns[selectedTurn].push(fileName);
+        }
         cfg.attacks.maxTurn = Math.max(cfg.attacks.maxTurn, selectedTurn);
+
+        renderBottomTurns();
         playtestSingleAttack(fileName);
+    };
+
+    // --- Pointer Interactions on Canvas (Paint Inside Arena / Drag Enemies / Resize Box) ---
+    function paintInArena(pt) {
+        const fc = bm.frames[bm.curFrame];
+        if (!fc) return;
+        // Resize canvas if user resized arena after creating frame
+        if (fc.width !== arena.w || fc.height !== arena.h) {
+            const resized = document.createElement('canvas');
+            resized.width = arena.w; resized.height = arena.h;
+            resized.getContext('2d').drawImage(fc, 0, 0);
+            bm.frames[bm.curFrame] = resized;
+        }
+        const fctx = bm.frames[bm.curFrame].getContext('2d');
+        const lx = Math.floor(pt.x - arena.x);
+        const ly = Math.floor(pt.y - arena.y);
+        if (bm.brushColor === 'erase') {
+            fctx.clearRect(lx - bm.brushSize, ly - bm.brushSize, bm.brushSize * 2, bm.brushSize * 2);
+        } else {
+            fctx.fillStyle = bm.brushColor;
+            fctx.beginPath();
+            fctx.arc(lx, ly, bm.brushSize / 2, 0, Math.PI * 2);
+            fctx.fill();
+        }
     }
 
+    canvas.addEventListener('pointerdown', (e) => {
+        if (!window.__makerMode || e.button !== 0) return;
+        const pt = screenToVirtual(e.clientX, e.clientY);
+        const cfg = ensureConfig();
+
+        // If In-Arena Bullet Maker is open and click is inside the green box:
+        if (bm.open && pointInRect(pt.x, pt.y, arena.x, arena.y, arena.w, arena.h)) {
+            if (bm.mode === 'frames') {
+                bm.painting = true;
+                paintInArena(pt);
+                return;
+            } else if (bm.mode === 'math') {
+                // Drag math trajectory spawner inside the arena
+                for (let i = bm.emitters.length - 1; i >= 0; i--) {
+                    const em = bm.emitters[i];
+                    if (Math.hypot(pt.x - (arena.x + em.x), pt.y - (arena.y + em.y)) <= 14) {
+                        bm.selectedEmitter = i;
+                        dragTarget = { type: 'emitter', idx: i };
+                        renderBulletMakerHud();
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Arena bottom-right resize handle
+        const brX = arena.x + arena.w, brY = arena.y + arena.h;
+        if (Math.hypot(pt.x - brX, pt.y - brY) <= 14) {
+            dragTarget = { type: 'arena-br', startX: pt.x, startY: pt.y, origW: arena.w, origH: arena.h };
+            playSfx('menu_select');
+            return;
+        }
+
+        // Enemy drag
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            const en = enemies[i];
+            if (en.spared) continue;
+            const w = en.asset ? en.asset.w * (en.scale || 2) : 44;
+            const h = en.asset ? en.asset.h * (en.scale || 2) : 44;
+            if (pointInRect(pt.x, pt.y, en.x - 4, en.y - 4, w + 8, h + 8)) {
+                dragTarget = { type: 'enemy', idx: i, startX: pt.x, startY: pt.y, origX: en.x, origY: en.y };
+                playSfx('menu_select');
+                return;
+            }
+        }
+    });
+
+    window.addEventListener('pointermove', (e) => {
+        if (!window.__makerMode) return;
+        const pt = screenToVirtual(e.clientX, e.clientY);
+        const cfg = ensureConfig();
+
+        if (bm.painting) {
+            paintInArena(pt);
+            return;
+        }
+
+        if (!dragTarget) return;
+
+        if (dragTarget.type === 'emitter') {
+            const em = bm.emitters[dragTarget.idx];
+            em.x = Math.max(4, Math.min(arena.w - 4, snapVal(pt.x - arena.x)));
+            em.y = Math.max(4, Math.min(arena.h - 4, snapVal(pt.y - arena.y)));
+        } else if (dragTarget.type === 'enemy') {
+            const nx = snapVal(dragTarget.origX + (pt.x - dragTarget.startX));
+            const ny = snapVal(dragTarget.origY + (pt.y - dragTarget.startY));
+            enemies[dragTarget.idx].x = nx;
+            enemies[dragTarget.idx].y = ny;
+            if (cfg.enemies[dragTarget.idx]) {
+                cfg.enemies[dragTarget.idx].x = nx;
+                cfg.enemies[dragTarget.idx].y = ny;
+            }
+        } else if (dragTarget.type === 'arena-br') {
+            const dx = (pt.x - dragTarget.startX) * 2;
+            const dy = (pt.y - dragTarget.startY) * 2;
+            cfg.arena.w = Math.max(60, Math.min(560, snapVal(dragTarget.origW + dx)));
+            cfg.arena.h = Math.max(60, Math.min(240, snapVal(dragTarget.origH + dy)));
+            targetArena.w = cfg.arena.w;
+            targetArena.h = cfg.arena.h;
+            snapArenaToTarget();
+        }
+    });
+
+    window.addEventListener('pointerup', () => {
+        bm.painting = false;
+        dragTarget = null;
+    });
+
+    // --- Render Live In-Arena Canvas Overlays ---
+    const origRender = render;
+    render = function () {
+        origRender();
+        if (!window.__makerMode) return;
+
+        ctx.save();
+        ctx.translate(offsetX, offsetY);
+        ctx.scale(scale, scale);
+
+        // Draw Bullet Arena preview box if not currently in ENEMY_TURN
+        if (currentState !== STATES.ENEMY_TURN) {
+            ctx.fillStyle = bm.open ? 'rgba(0, 0, 0, 0.85)' : 'rgba(0, 0, 0, 0.35)';
+            ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
+            ctx.strokeStyle = '#00ff00';
+            ctx.lineWidth = bm.open ? 4 : 2;
+            if (!bm.open) ctx.setLineDash([4, 4]);
+            ctx.strokeRect(arena.x, arena.y, arena.w, arena.h);
+            ctx.setLineDash([]);
+        }
+
+        // Render active In-Arena Bullet Maker contents right inside the green box!
+        if (bm.open) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(arena.x, arena.y, arena.w, arena.h);
+            ctx.clip();
+
+            if (bm.mode === 'frames' && bm.frames.length > 0) {
+                // Onion skin of previous frame
+                if (bm.onionSkin && bm.frames.length > 1) {
+                    const prevIdx = (bm.curFrame - 1 + bm.frames.length) % bm.frames.length;
+                    ctx.globalAlpha = 0.25;
+                    ctx.drawImage(bm.frames[prevIdx], arena.x, arena.y);
+                    ctx.globalAlpha = 1;
+                }
+                ctx.drawImage(bm.frames[bm.curFrame], arena.x, arena.y);
+            } else if (bm.mode === 'math') {
+                // Live Trajectory Preview + Spawner Crosshairs
+                if (bm.previewPlaying) {
+                    bm.previewTick++;
+                    bm.emitters.forEach((em, idx) => {
+                        const baseAng = em.pattern === 'spiral' ? bm.previewTick * 0.12 + idx : 0;
+                        for (let c = 0; c < em.count; c++) {
+                            const ang = baseAng + (Math.PI * 2 * c) / em.count;
+                            const dist = (bm.previewTick * em.speed) % Math.max(arena.w, arena.h);
+                            const bx = arena.x + em.x + Math.cos(ang) * dist;
+                            const by = arena.y + em.y + Math.sin(ang) * dist;
+                            ctx.fillStyle = em.color;
+                            ctx.beginPath();
+                            ctx.arc(bx, by, em.size, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+                    });
+                }
+
+                bm.emitters.forEach((em, i) => {
+                    const sx = arena.x + em.x, sy = arena.y + em.y;
+                    ctx.strokeStyle = i === bm.selectedEmitter ? '#ffff00' : '#00ffff';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, 8, 0, Math.PI * 2);
+                    ctx.moveTo(sx - 12, sy); ctx.lineTo(sx + 12, sy);
+                    ctx.moveTo(sx, sy - 12); ctx.lineTo(sx, sy + 12);
+                    ctx.stroke();
+                });
+            }
+            ctx.restore();
+        }
+
+        // Green corner resize handle on the bullet box
+        const hx = arena.x + arena.w, hy = arena.y + arena.h;
+        ctx.fillStyle = '#00ff21';
+        ctx.fillRect(hx - 6, hy - 6, 12, 12);
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(hx - 6, hy - 6, 12, 12);
+
+        // Subtle dashed outlines around draggable enemies
+        enemies.forEach(en => {
+            if (en.spared) return;
+            const w = en.asset ? en.asset.w * (en.scale || 2) : 40;
+            const h = en.asset ? en.asset.h * (en.scale || 2) : 40;
+            ctx.strokeStyle = 'rgba(255, 255, 0, 0.45)';
+            ctx.setLineDash([3, 3]);
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(en.x - 2, en.y - 2, w + 4, h + 4);
+            ctx.setLineDash([]);
+        });
+
+        ctx.restore();
+    };
+
+    // --- Compact Bottom Turn Strip (Left-click selects, Right-click edits) ---
+    function renderBottomTurns() {
+        const cfg = ensureConfig();
+        const listEl = ui.querySelector('#dtm-turn-list');
+        listEl.innerHTML = '';
+
+        const turns = Object.keys(cfg.attacks.turns).map(Number).sort((a, b) => a - b);
+        if (turns.length === 0) { cfg.attacks.turns[1] = []; turns.push(1); }
+
+        turns.forEach(tNum => {
+            const pool = cfg.attacks.turns[tNum] || [];
+            const pill = document.createElement('div');
+            pill.className = 'dtm-turn-pill' + (tNum === selectedTurn ? ' selected' : '');
+            pill.innerHTML = `
+                <div style="display:flex; justify-content:space-between; color:#ffff00;">
+                    <span>TURN ${tNum}</span>
+                    <button class="dtm-btn play" data-run="1" style="padding:0 5px; font-size:9px;">▶ TEST</button>
+                </div>
+                <div style="color:#00ffff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                    ${pool.length ? pool.join(', ') : '(Default Bullets)'}
+                </div>
+            `;
+            pill.onclick = (e) => {
+                if (e.target.dataset.run) {
+                    selectedTurn = tNum;
+                    playtestSingleAttack(pool[0] || null);
+                    return;
+                }
+                selectedTurn = tNum;
+                renderBottomTurns();
+            };
+            pill.oncontextmenu = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                selectedTurn = tNum;
+                renderBottomTurns();
+                openTurnContextMenu(e.clientX, e.clientY, tNum);
+            };
+            listEl.appendChild(pill);
+        });
+    }
+
+    function openTurnContextMenu(cx, cy, tNum) {
+        const cfg = ensureConfig();
+        const pool = cfg.attacks.turns[tNum] || [];
+        openContextMenu(cx, cy, `TURN ${tNum} ATTACKS`, (el) => {
+            el.innerHTML = `
+                <div class="dtm-field"><label>Attacks</label><input type="text" id="tc-pool" value="${pool.join(', ')}" placeholder="wave1.gif, laser.gif"></div>
+                <div class="dtm-field"><label>Loop From</label><input type="text" id="tc-loop" value="${cfg.attacks.loop ?? 'last'}" placeholder="last or turn #"></div>
+                <div style="display:flex; gap:6px; margin-top:6px;">
+                    <button class="dtm-btn play" id="tc-bm" style="flex:1;">PAINT IN ARENA</button>
+                    ${Object.keys(cfg.attacks.turns).length > 1 ? '<button class="dtm-btn danger" id="tc-del">DEL</button>' : ''}
+                </div>
+            `;
+            el.querySelector('#tc-pool').oninput = e => {
+                cfg.attacks.turns[tNum] = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
+                renderBottomTurns();
+            };
+            el.querySelector('#tc-loop').oninput = e => {
+                const v = e.target.value.trim();
+                cfg.attacks.loop = v === 'last' || isNaN(Number(v)) ? 'last' : Number(v);
+            };
+            el.querySelector('#tc-bm').onclick = () => { closeContextMenu(); toggleBulletMaker(true); };
+            if (el.querySelector('#tc-del')) {
+                el.querySelector('#tc-del').onclick = () => {
+                    delete cfg.attacks.turns[tNum];
+                    selectedTurn = Number(Object.keys(cfg.attacks.turns)[0]) || 1;
+                    renderBottomTurns();
+                    closeContextMenu();
+                };
+            }
+        });
+    }
+
+    ui.querySelector('#dtm-add-turn').onclick = () => {
+        const cfg = ensureConfig();
+        const next = Math.max(0, ...Object.keys(cfg.attacks.turns).map(Number)) + 1;
+        cfg.attacks.turns[next] = [];
+        cfg.attacks.maxTurn = next;
+        selectedTurn = next;
+        renderBottomTurns();
+    };
+
+    // --- Instant Playtest ---
     async function playtestSingleAttack(atkName) {
         const cfg = ensureConfig();
-        const meta = cfg.attackMeta[atkName.toLowerCase()] || {};
-        const asset = await loadAnimatedAsset(meta.file || atkName);
         setMakerMode(false);
+
+        if (!atkName) {
+            activeAttack = null;
+            targetArena.w = cfg.arena.w || 180;
+            targetArena.h = cfg.arena.h || 150;
+            snapArenaToTarget();
+            beginEnemyTurnBullets();
+            return;
+        }
+
+        const meta = cfg.attackMeta[atkName.toLowerCase()] || { file: atkName };
+        const asset = await loadAnimatedAsset(meta.file || atkName);
+        const autoW = asset ? asset.w : (cfg.arena.w || 180);
+        const autoH = asset ? asset.h : (cfg.arena.h || 150);
+
         activeAttack = {
             name: atkName, asset,
-            damage: meta.damage ?? 18, duration: meta.duration ?? 360, fps: meta.fps || null,
-            boxW: meta.boxW ?? (asset ? asset.w : arena.w), boxH: meta.boxH ?? (asset ? asset.h : arena.h),
-            advanced: false, freeSoul: false, warn: true, redShowing: false,
-            sound: meta.sound || '', bossAnim: meta.boss_anim || '', dialogue: '', swoon: false
+            damage: meta.damage ?? 18,
+            duration: meta.duration ?? 480,
+            fps: meta.fps || null,
+            boxW: Math.max(48, Math.min(580, meta.boxW ?? autoW)),
+            boxH: Math.max(48, Math.min(245, meta.boxH ?? autoH)),
+            advanced: String(meta.mode || '').toLowerCase() === 'advanced',
+            freeSoul: false, warn: true, redShowing: false,
+            sound: meta.sound || '', bossAnim: meta.boss_anim || '',
+            dialogue: meta.dialogue || '', swoon: meta.swoon === true
         };
-        targetArena.w = activeAttack.boxW; targetArena.h = activeAttack.boxH;
+        targetArena.w = activeAttack.boxW;
+        targetArena.h = activeAttack.boxH;
         snapArenaToTarget();
         beginEnemyTurnBullets();
     }
 
-    fileInput.onchange = () => {
-        if (fileInput.files.length) addFilesToSpriteLibrary(fileInput.files);
-        fileInput.value = '';
-    };
-
-    // ========================================================================
-    // KEYBOARD & POINTER INPUTS FOR NATIVE PARTY PANELS + FLAVOR BOX
-    // ========================================================================
-    window.addEventListener('keydown', (e) => {
-        if (e.key === 'Tab' || e.key === 'F2') {
-            e.preventDefault();
-            setMakerMode(!window.__makerMode);
-            return;
+    // --- INI Serializer ---
+    function serializeIni(cfg) {
+        const out = ['[BATTLE]'];
+        if (cfg.background) out.push(`background = ${cfg.background}`);
+        if (cfg.victoryText) out.push(`victoryText = ${cfg.victoryText}`);
+        if (cfg.gameOverText) out.push(`gameOverText = ${cfg.gameOverText}`);
+        out.push(`\n[ARENA]\nw = ${cfg.arena.w || 180}\nh = ${cfg.arena.h || 150}`);
+        if (cfg.audio && cfg.audio.music) {
+            out.push(`\n[AUDIO]\nmusic = ${cfg.audio.music}\nmusicVolume = ${cfg.audio.musicvolume ?? 0.45}\nsfxVolume = ${cfg.audio.sfxvolume ?? 0.7}`);
         }
-        if (!window.__makerMode || inlineInput.style.display === 'block') return;
-        const k = e.key.toLowerCase();
-        const rows = getFlavorRows();
-
-        if (k === 'arrowup' || k === 'w') {
-            cursorRow = (cursorRow - 1 + rows.length) % rows.length;
-            playSfx('menu_move');
-        } else if (k === 'arrowdown' || k === 's') {
-            cursorRow = (cursorRow + 1) % rows.length;
-            playSfx('menu_move');
-        } else if (k === 'arrowleft' || k === 'a') {
-            window.__makerTabIndex = (window.__makerTabIndex + 2) % 3;
-            flavorSubMode = 'tab'; cursorRow = 0; playSfx('menu_move');
-        } else if (k === 'arrowright' || k === 'd') {
-            window.__makerTabIndex = (window.__makerTabIndex + 1) % 3;
-            flavorSubMode = 'tab'; cursorRow = 0; playSfx('menu_move');
-        } else if (k === 'z' || k === 'enter') {
-            const r = rows[cursorRow];
-            if (r && r.action) { r.action(); playSfx('menu_select'); }
-            else if (r && r
+        ['kris', 'susie', 'ralsei'].forEach(id => {
+            const p = cfg.party[id];
+            if (!p) return;
+            out.push(`\n[PARTY_${id.toUpperCase()}]`);
+            if (p.maxHp !== undefined) out.push(`maxHp = ${p.maxHp}`);
+            if (p.power !== undefined) out.push(`power = ${p.power}`);
+            if (p.def !== undefined) out.push(`def = ${p.def}`);
+            if (p.magic !== undefined) out.push(`magic = ${p.magic}`);
+        });
+        cfg.enemies.forEach(en => {
+            out.push(`\n[ENEMY]\nname = ${en.name}\nhp = ${en.hp}\ndef = ${en.def || 0}\nx = ${en.x}\ny = ${en.y}\nscale = ${en.scale || 2}`);
+            if (en.sprite) out.push(`sprite = ${en.sprite}`);
+            if (en.frameW) out.push(`frameW = ${en.frameW}`);
+            if (en.frameH) out.push(`frameH = ${en.frameH}`);
+            if (en.acts?.length) out.push(`acts = ${en.acts.join(', ')}`);
+            if (en.flavor?.length) en.flavor.forEach(f => out.push(`flavor = ${f}`));
+        });
+        Object.values(cfg.acts).forEach(a => {
+            out.push(`\n[ACT:${a.name}]\nmercy = ${a.mercy || 0}\ntired = ${Boolean(a.tired)}`);
+            if (a.text) out.push(`text = ${a.text}`);
+        });
+        out.push(`\n[ATTACKS]\nloop = ${cfg.attacks.loop ?? 'last'}`);
+        Object.entries(cfg.attacks.turns).forEach(([t, list]) => {
+            if (list.length) out.push(`${t} = ${list.join(', ')}`);
+        });
+        Object.values(cfg.attackMeta).forEach(m => {
+            out.push(`\n[ATTACK:${m.file}]`);
+            if (m.damage !== undefined) out.push(`damage = ${m.damage}`);
+            if (m.duration !== undefined) out.push(`duration = ${m.duration}`);
+            if (m.fps) out.push(`fps = ${m.fps}`);
+            if (m.boxW) out.push(`boxW = ${m.boxW}`);
+            if (m.boxH) out.push(`boxH = ${m.boxH}`);
+            if (m.dialogue) out.push(`dialogue = ${m.dialogue}`);
+        });
+        return out.join('\n');
+    }
+})();
