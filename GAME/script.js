@@ -4019,13 +4019,13 @@ Promise.all([
 
 // ============================================================================
 // DELTARUNE ENCOUNTER MAKER — 3-TAB PARTY PANEL STUDIO (TAB / F2)
-// Tab 1 (Kris Slot): Phases & Attacks
+// Tab 1 (Kris Slot): Phases & Turns (Universal Hierarchical Manager)
 // Tab 2 (Susie Slot): Party & Enemies
 // Tab 3 (Ralsei Slot): File Management
 // ============================================================================
 (function initCleanEncounterMaker() {
     window.__makerMode = false;
-    let activePanelTab = 0; // 0 = Phases & Attacks, 1 = Party & Enemies, 2 = File Management
+    let activePanelTab = 0; // 0 = Phases & Turns, 1 = Party & Enemies, 2 = File Management
     let selectedTurn = 1;
     let selectedPhaseIdx = 0;
     let selectedEnemyIdx = 0;
@@ -4053,7 +4053,7 @@ Promise.all([
     };
 
     const PANEL_TABS = [
-        { label: 'PHASES & ATTACKS', sub: 'Turns, Phases & Bullets', color: '#00ffff' },
+        { label: 'PHASES & TURNS',   sub: 'Phase & Turn Sequencer',  color: '#00ffff' },
         { label: 'PARTY & ENEMIES',  sub: 'Stats, Sprites & ACTs',   color: '#ff00ff' },
         { label: 'FILE MANAGEMENT',  sub: 'Assets, Audio & .INI',    color: '#00ff21' }
     ];
@@ -4086,6 +4086,40 @@ Promise.all([
                 gameOverText: ''
             };
         }
+
+        // Ensure Phase 1 (Base) always exists in cfg.phases so all encounters share a universal structure
+        if (!Array.isArray(loadedModConfig.phases)) loadedModConfig.phases = [];
+        if (loadedModConfig.phases.length === 0) {
+            loadedModConfig.phases.push({
+                num: 1,
+                trigger: '',
+                dialogue: '',
+                music: loadedModConfig.audio?.music || '',
+                boss_anim: '',
+                flavor: [],
+                attacks: loadedModConfig.attacks || { turns: { 1: [] }, loop: 'last', maxTurn: 1 }
+            });
+        } else {
+            // Keep Phase 1 synchronized with root attacks
+            loadedModConfig.phases[0].num = 1;
+            if (!loadedModConfig.phases[0].attacks) {
+                loadedModConfig.phases[0].attacks = loadedModConfig.attacks || { turns: { 1: [] }, loop: 'last', maxTurn: 1 };
+            }
+            loadedModConfig.attacks = loadedModConfig.phases[0].attacks;
+        }
+
+        // Guarantee every phase has a valid turns object with at least Turn 1
+        loadedModConfig.phases.forEach((ph, idx) => {
+            ph.num = idx + 1;
+            if (!ph.attacks || !ph.attacks.turns) {
+                ph.attacks = { turns: { 1: [] }, loop: 'last', maxTurn: 1 };
+            }
+            if (Object.keys(ph.attacks.turns).length === 0) {
+                ph.attacks.turns[1] = [];
+                ph.attacks.maxTurn = 1;
+            }
+        });
+
         return loadedModConfig;
     }
 
@@ -4264,7 +4298,7 @@ Promise.all([
             ctx.rect(pX, top, w, h);
             ctx.clip();
 
-            // Header text (moves smoothly with `top` just like the party member row)
+            // Header text
             ctx.fillStyle = isActive ? '#ffff00' : tab.color;
             ctx.font = `bold 11px ${FONT_FAMILY}`;
             ctx.fillText(`TAB ${i + 1}`, pX + 8, top + 15);
@@ -4377,95 +4411,175 @@ Promise.all([
         dockDeck.innerHTML = '';
 
         // --------------------------------------------------------------------
-        // TAB 1: PHASES & ATTACKS
+        // TAB 1: UNIVERSAL PHASE & TURN SYSTEM
         // --------------------------------------------------------------------
         if (activePanelTab === 0) {
-            const turns = Object.keys(cfg.attacks.turns).map(Number).sort((a, b) => a - b);
-            if (!turns.includes(selectedTurn)) selectedTurn = turns[0] || 1;
-            const pool = cfg.attacks.turns[selectedTurn] || [];
+            if (selectedPhaseIdx >= cfg.phases.length) selectedPhaseIdx = Math.max(0, cfg.phases.length - 1);
+            const curPhase = cfg.phases[selectedPhaseIdx];
+            const phaseAttacks = curPhase.attacks;
 
-            // Col 1: Turn Sequence & Arena Box
+            const turns = Object.keys(phaseAttacks.turns).map(Number).sort((a, b) => a - b);
+            if (!turns.includes(selectedTurn)) selectedTurn = turns[0] || 1;
+            const pool = phaseAttacks.turns[selectedTurn] || [];
+
+            // Col 1: Phase Selector, Add/Delete Phase & Phase Settings
             const col1 = document.createElement('div');
             col1.className = 'dtm-col';
             col1.innerHTML = `
                 <div class="dtm-sec-title">
-                    <span>TURN ATTACKS</span>
-                    <button class="dtm-btn" id="t1-add-turn" style="padding:1px 5px; font-size:9px;">+ TURN</button>
+                    <span>PHASE SELECTOR (${cfg.phases.length})</span>
+                    <div style="display:flex; gap:4px;">
+                        <button class="dtm-btn" id="t1-add-ph" style="padding:1px 5px; font-size:9px;">+ PHASE</button>
+                        ${cfg.phases.length > 1 ? `<button class="dtm-btn danger" id="t1-del-ph" style="padding:1px 5px; font-size:9px;">DEL</button>` : ''}
+                    </div>
                 </div>
                 <div class="dtm-chip-row">
-                    ${turns.map(t => `<button class="dtm-chip ${t===selectedTurn?'active':''}" data-turn="${t}">T${t}</button>`).join('')}
+                    ${cfg.phases.map((p, idx) => `
+                        <button class="dtm-chip ${idx === selectedPhaseIdx ? 'active' : ''}" data-ph="${idx}">
+                            P${p.num}${idx === 0 ? ' (BASE)' : ''}
+                        </button>
+                    `).join('')}
                 </div>
                 <div class="dtm-field">
-                    <label>Turn ${selectedTurn} GIFs</label>
+                    <label>Trigger</label>
+                    <input type="text" id="ph-trig" value="${curPhase.trigger || ''}"
+                        placeholder="${selectedPhaseIdx === 0 ? 'Starts automatically (Base)' : 'hp_below:50% or turn:3'}"
+                        ${selectedPhaseIdx === 0 ? 'disabled style="opacity:0.55;"' : ''}>
+                </div>
+                <div class="dtm-field">
+                    <label>Dialogue</label>
+                    <input type="text" id="ph-dlg" value="${curPhase.dialogue || ''}" placeholder="Boss speech on phase enter...">
+                </div>
+                <div class="dtm-field">
+                    <label>Music / Loop</label>
+                    <input type="text" id="ph-mus" value="${curPhase.music || ''}" placeholder="phase${curPhase.num}.ogg">
+                    <input type="text" id="ph-loop" value="${phaseAttacks.loop ?? 'last'}" style="max-width:54px;" title="Turn loop ('last' or turn #)">
+                </div>
+            `;
+
+            col1.querySelectorAll('[data-ph]').forEach(b => {
+                b.onclick = () => {
+                    selectedPhaseIdx = Number(b.dataset.ph);
+                    selectedTurn = 1;
+                    playSfx('menu_move');
+                    renderActiveTabDock();
+                };
+            });
+
+            col1.querySelector('#t1-add-ph').onclick = () => {
+                const num = cfg.phases.length + 1;
+                cfg.phases.push({
+                    num,
+                    trigger: 'hp_below:50%',
+                    dialogue: '',
+                    music: '',
+                    boss_anim: '',
+                    flavor: [],
+                    attacks: { turns: { 1: [] }, loop: 'last', maxTurn: 1 }
+                });
+                selectedPhaseIdx = cfg.phases.length - 1;
+                selectedTurn = 1;
+                playSfx('menu_select');
+                renderActiveTabDock();
+            };
+
+            const delPhBtn = col1.querySelector('#t1-del-ph');
+            if (delPhBtn) {
+                delPhBtn.onclick = () => {
+                    if (cfg.phases.length <= 1) return;
+                    cfg.phases.splice(selectedPhaseIdx, 1);
+                    // Re-number phases cleanly and keep root cfg.attacks synced to Phase 1
+                    cfg.phases.forEach((p, idx) => p.num = idx + 1);
+                    cfg.attacks = cfg.phases[0].attacks;
+                    selectedPhaseIdx = Math.max(0, selectedPhaseIdx - 1);
+                    selectedTurn = 1;
+                    playSfx('menu_back');
+                    renderActiveTabDock();
+                };
+            }
+
+            col1.querySelector('#ph-trig').oninput = e => { curPhase.trigger = e.target.value; };
+            col1.querySelector('#ph-dlg').oninput = e => { curPhase.dialogue = e.target.value; };
+            col1.querySelector('#ph-mus').oninput = e => {
+                curPhase.music = e.target.value;
+                if (selectedPhaseIdx === 0) cfg.audio.music = e.target.value;
+            };
+            col1.querySelector('#ph-loop').oninput = e => {
+                const v = e.target.value.trim();
+                phaseAttacks.loop = (v === 'last' || isNaN(Number(v))) ? 'last' : Number(v);
+            };
+
+            // Col 2: Turns Inside Selected Phase + Add/Delete Turn + Attack Pool
+            const col2 = document.createElement('div');
+            col2.className = 'dtm-col';
+            col2.innerHTML = `
+                <div class="dtm-sec-title">
+                    <span>P${curPhase.num} TURNS (${turns.length})</span>
+                    <div style="display:flex; gap:4px;">
+                        <button class="dtm-btn" id="t1-add-turn" style="padding:1px 5px; font-size:9px;">+ TURN</button>
+                        ${turns.length > 1 ? `<button class="dtm-btn danger" id="t1-del-turn" style="padding:1px 5px; font-size:9px;">DEL</button>` : ''}
+                    </div>
+                </div>
+                <div class="dtm-chip-row">
+                    ${turns.map(t => `<button class="dtm-chip ${t === selectedTurn ? 'active' : ''}" data-turn="${t}">T${t}</button>`).join('')}
+                </div>
+                <div class="dtm-field">
+                    <label>P${curPhase.num}:T${selectedTurn} GIFs</label>
                     <input type="text" id="t1-pool" value="${pool.join(', ')}" placeholder="wave1.gif, laser.gif">
                 </div>
                 <div class="dtm-field">
-                    <label>Loop / Box</label>
-                    <input type="text" id="t1-loop" value="${cfg.attacks.loop ?? 'last'}" title="Loop from turn # or 'last'">
+                    <label>Box W × H</label>
                     <input type="number" id="t1-aw" value="${cfg.arena.w}" title="Arena Width">
                     <input type="number" id="t1-ah" value="${cfg.arena.h}" title="Arena Height">
                 </div>
                 <div style="display:flex; gap:5px; margin-top:2px;">
-                    <button class="dtm-btn play" id="t1-test" style="flex:1; justify-content:center;">▶ TEST TURN ${selectedTurn}</button>
+                    <button class="dtm-btn play" id="t1-test" style="flex:1; justify-content:center;">▶ TEST P${curPhase.num}:T${selectedTurn}</button>
                     <button class="dtm-btn" id="t1-paint">PAINT IN BOX</button>
                 </div>
             `;
-            col1.querySelectorAll('[data-turn]').forEach(b => b.onclick = () => { selectedTurn = Number(b.dataset.turn); renderActiveTabDock(); });
-            col1.querySelector('#t1-add-turn').onclick = () => {
-                const next = Math.max(0, ...turns) + 1;
-                cfg.attacks.turns[next] = [];
-                cfg.attacks.maxTurn = next;
-                selectedTurn = next;
-                renderActiveTabDock();
-            };
-            col1.querySelector('#t1-pool').oninput = e => {
-                cfg.attacks.turns[selectedTurn] = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
-            };
-            col1.querySelector('#t1-loop').oninput = e => {
-                const v = e.target.value.trim();
-                cfg.attacks.loop = (v === 'last' || isNaN(Number(v))) ? 'last' : Number(v);
-            };
-            col1.querySelector('#t1-aw').oninput = e => { cfg.arena.w = Number(e.target.value) || 180; syncRuntimeToConfig(); };
-            col1.querySelector('#t1-ah').oninput = e => { cfg.arena.h = Number(e.target.value) || 150; syncRuntimeToConfig(); };
-            col1.querySelector('#t1-test').onclick = () => playtestSingleAttack((cfg.attacks.turns[selectedTurn] || [])[0] || null);
-            col1.querySelector('#t1-paint').onclick = () => toggleBulletMaker(true);
 
-            // Col 2: Boss Phases
-            const col2 = document.createElement('div');
-            col2.className = 'dtm-col';
-            const ph = cfg.phases[selectedPhaseIdx] || null;
-            col2.innerHTML = `
-                <div class="dtm-sec-title">
-                    <span>BOSS PHASES (${cfg.phases.length})</span>
-                    <button class="dtm-btn" id="t1-add-ph" style="padding:1px 5px; font-size:9px;">+ PHASE</button>
-                </div>
-                <div class="dtm-chip-row">
-                    ${cfg.phases.map((p, idx) => `<button class="dtm-chip ${idx===selectedPhaseIdx?'active':''}" data-ph="${idx}">P${p.num}</button>`).join('')}
-                    ${ph ? `<button class="dtm-btn danger" id="t1-del-ph" style="padding:1px 5px; font-size:9px;">DEL</button>` : ''}
-                </div>
-                ${ph ? `
-                    <div class="dtm-field"><label>Trigger</label><input type="text" id="ph-trig" value="${ph.trigger || ''}" placeholder="hp_below:50% or turn:3"></div>
-                    <div class="dtm-field"><label>Dialogue</label><input type="text" id="ph-dlg" value="${ph.dialogue || ''}" placeholder="Boss speech bubble..."></div>
-                    <div class="dtm-field"><label>Phase Music</label><input type="text" id="ph-mus" value="${ph.music || ''}" placeholder="phase2.ogg"></div>
-                ` : `<div style="color:#777; font-size:10px; margin-top:8px;">Click + PHASE to add HP/Turn phase transitions.</div>`}
-            `;
-            col2.querySelector('#t1-add-ph').onclick = () => {
-                const num = cfg.phases.length + 1;
-                cfg.phases.push({ num, trigger: num === 1 ? '' : 'hp_below:50%', dialogue: '', music: '', boss_anim: '', flavor: [], attacks: null });
-                selectedPhaseIdx = cfg.phases.length - 1;
-                renderActiveTabDock();
-            };
-            col2.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => { selectedPhaseIdx = Number(b.dataset.ph); renderActiveTabDock(); });
-            if (ph) {
-                col2.querySelector('#t1-del-ph').onclick = () => {
-                    cfg.phases.splice(selectedPhaseIdx, 1);
-                    selectedPhaseIdx = Math.max(0, selectedPhaseIdx - 1);
+            col2.querySelectorAll('[data-turn]').forEach(b => {
+                b.onclick = () => {
+                    selectedTurn = Number(b.dataset.turn);
+                    playSfx('menu_move');
                     renderActiveTabDock();
                 };
-                col2.querySelector('#ph-trig').oninput = e => ph.trigger = e.target.value;
-                col2.querySelector('#ph-dlg').oninput = e => ph.dialogue = e.target.value;
-                col2.querySelector('#ph-mus').oninput = e => ph.music = e.target.value;
+            });
+
+            col2.querySelector('#t1-add-turn').onclick = () => {
+                const next = turns.length + 1;
+                phaseAttacks.turns[next] = [];
+                phaseAttacks.maxTurn = next;
+                selectedTurn = next;
+                playSfx('menu_select');
+                renderActiveTabDock();
+            };
+
+            const delTurnBtn = col2.querySelector('#t1-del-turn');
+            if (delTurnBtn) {
+                delTurnBtn.onclick = () => {
+                    if (turns.length <= 1) return;
+                    // Rebuild sequential turn numbers 1..N-1 after removing selectedTurn
+                    const remaining = turns.filter(t => t !== selectedTurn);
+                    const reindexed = {};
+                    remaining.forEach((oldT, idx) => {
+                        reindexed[idx + 1] = phaseAttacks.turns[oldT] || [];
+                    });
+                    phaseAttacks.turns = reindexed;
+                    phaseAttacks.maxTurn = remaining.length;
+                    selectedTurn = Math.min(selectedTurn, remaining.length);
+                    playSfx('menu_back');
+                    renderActiveTabDock();
+                };
             }
+
+            col2.querySelector('#t1-pool').oninput = e => {
+                phaseAttacks.turns[selectedTurn] = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
+            };
+            col2.querySelector('#t1-aw').oninput = e => { cfg.arena.w = Number(e.target.value) || 180; syncRuntimeToConfig(); };
+            col2.querySelector('#t1-ah').oninput = e => { cfg.arena.h = Number(e.target.value) || 150; syncRuntimeToConfig(); };
+            col2.querySelector('#t1-test').onclick = () => playtestSingleAttack((phaseAttacks.turns[selectedTurn] || [])[0] || null);
+            col2.querySelector('#t1-paint').onclick = () => toggleBulletMaker(true);
 
             dockDeck.appendChild(col1);
             dockDeck.appendChild(col2);
@@ -4831,6 +4945,9 @@ Promise.all([
 
     ui.querySelector('#bm-bake-test').onclick = async () => {
         const cfg = ensureConfig();
+        const curPhase = cfg.phases[selectedPhaseIdx] || cfg.phases[0];
+        const phaseAttacks = curPhase.attacks;
+
         const rawName = ui.querySelector('#bm-save-name').value.trim() || 'custom_atk';
         const fileName = rawName.endsWith('.gif') || rawName.endsWith('.png') ? rawName : `${rawName}.gif`;
         let finalFrames = [], fpsOverride = null;
@@ -4850,9 +4967,9 @@ Promise.all([
 
         assetCache.set(`attack|${normalizeModPath(fileName)}|0`, Promise.resolve({ frames: finalFrames, w: arena.w, h: arena.h }));
         cfg.attackMeta[fileName.toLowerCase()] = { file: fileName, damage: bm.damage, duration: bm.duration, fps: fpsOverride, boxW: arena.w, boxH: arena.h };
-        cfg.attacks.turns[selectedTurn] = cfg.attacks.turns[selectedTurn] || [];
-        if (!cfg.attacks.turns[selectedTurn].includes(fileName)) cfg.attacks.turns[selectedTurn].push(fileName);
-        cfg.attacks.maxTurn = Math.max(cfg.attacks.maxTurn, selectedTurn);
+        phaseAttacks.turns[selectedTurn] = phaseAttacks.turns[selectedTurn] || [];
+        if (!phaseAttacks.turns[selectedTurn].includes(fileName)) phaseAttacks.turns[selectedTurn].push(fileName);
+        phaseAttacks.maxTurn = Math.max(phaseAttacks.maxTurn, selectedTurn);
 
         renderActiveTabDock();
         playtestSingleAttack(fileName);
@@ -4877,9 +4994,8 @@ Promise.all([
     canvas.addEventListener('pointerdown', (e) => {
         if (!window.__makerMode || e.button !== 0) return;
         const pt = screenToVirtual(e.clientX, e.clientY);
-        const cfg = ensureConfig();
 
-        // 1. Arena bottom-right resize handle (drawn last, on top of everything)
+        // 1. Arena bottom-right resize handle
         const brX = arena.x + arena.w, brY = arena.y + arena.h;
         if (Math.hypot(pt.x - brX, pt.y - brY) <= 14) {
             dragTarget = { type: 'arena-br', startX: pt.x, startY: pt.y, origW: arena.w, origH: arena.h };
@@ -5083,7 +5199,7 @@ Promise.all([
         beginEnemyTurnBullets();
     }
 
-    // --- INI Serializer ---
+    // --- INI Serializer (Universally writes Phase 1 to [ATTACKS] & Phases 2+ to [PHASE_N] + [PHASE_N_ATTACKS]) ---
     function serializeIni(cfg) {
         const out = ['[BATTLE]'];
         if (cfg.background) out.push(`background = ${cfg.background}`);
@@ -5114,16 +5230,35 @@ Promise.all([
             out.push(`\n[ACT:${a.name}]\nmercy = ${a.mercy || 0}\ntired = ${Boolean(a.tired)}`);
             if (a.text) out.push(`text = ${a.text}`);
         });
-        cfg.phases.forEach(ph => {
-            out.push(`\n[PHASE_${ph.num}]`);
+
+        // Phase 1 (Base) -> [ATTACKS] (plus optional [PHASE_1] if dialogue/music set)
+        const basePhase = cfg.phases[0];
+        if (basePhase && (basePhase.dialogue || basePhase.music)) {
+            out.push(`\n[PHASE_1]`);
+            if (basePhase.dialogue) out.push(`dialogue = ${basePhase.dialogue}`);
+            if (basePhase.music) out.push(`music = ${basePhase.music}`);
+        }
+        const baseAttacks = basePhase ? basePhase.attacks : cfg.attacks;
+        out.push(`\n[ATTACKS]\nloop = ${baseAttacks.loop ?? 'last'}`);
+        Object.entries(baseAttacks.turns).forEach(([t, list]) => {
+            if (list.length) out.push(`${t} = ${list.join(', ')}`);
+        });
+
+        // Phases 2+ -> [PHASE_N] and [PHASE_N_ATTACKS]
+        cfg.phases.slice(1).forEach((ph, i) => {
+            const pNum = i + 2;
+            out.push(`\n[PHASE_${pNum}]`);
             if (ph.trigger) out.push(`trigger = ${ph.trigger}`);
             if (ph.dialogue) out.push(`dialogue = ${ph.dialogue}`);
             if (ph.music) out.push(`music = ${ph.music}`);
+            if (ph.attacks && ph.attacks.turns) {
+                out.push(`\n[PHASE_${pNum}_ATTACKS]\nloop = ${ph.attacks.loop ?? 'last'}`);
+                Object.entries(ph.attacks.turns).forEach(([t, list]) => {
+                    if (list.length) out.push(`${t} = ${list.join(', ')}`);
+                });
+            }
         });
-        out.push(`\n[ATTACKS]\nloop = ${cfg.attacks.loop ?? 'last'}`);
-        Object.entries(cfg.attacks.turns).forEach(([t, list]) => {
-            if (list.length) out.push(`${t} = ${list.join(', ')}`);
-        });
+
         Object.values(cfg.attackMeta).forEach(m => {
             out.push(`\n[ATTACK:${m.file}]`);
             if (m.damage !== undefined) out.push(`damage = ${m.damage}`);
@@ -5134,5 +5269,7 @@ Promise.all([
             if (m.dialogue) out.push(`dialogue = ${m.dialogue}`);
         });
         return out.join('\n');
+    }
+})();
     }
 })();
