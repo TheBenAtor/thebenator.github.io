@@ -3719,7 +3719,7 @@ function createToolbarButtons(applyFiles, applyZip) {
         btn.textContent = label;
         Object.assign(btn.style, {
             background: '#111', color: '#888', border: '1px solid #333',
-            fontFamily: FONT_FAMILY, fontSize: '11px', padding: '4px 8px', cursor: 'pointer'
+            fontFamily: FONT_FAMILY, fontSize: '14px', padding: '9px 13px', cursor: 'pointer', touchAction: 'manipulation'
         });
         btn.onmouseenter = () => { btn.style.color = '#ffff00'; btn.style.borderColor = '#ffff00'; };
         btn.onmouseleave = () => { btn.style.color = '#888'; btn.style.borderColor = '#333'; };
@@ -3898,6 +3898,8 @@ Promise.all([
     joyBase.appendChild(joyNub);
     document.body.appendChild(joyZone);
     document.body.appendChild(joyBase);
+    window.__mobileUI = window.__mobileUI || {};
+    window.__mobileUI.joyZone = joyZone;
 
     let joyPointerId = null;
     let originX = 0, originY = 0;
@@ -4007,14 +4009,15 @@ Promise.all([
     }
 
     // C (Menu/Extra), X (Cancel / Slow SOUL), Z (Confirm / Attack)
-    const btnC = createActionButton('C', 'c', 46, '#00ff21');
-    const btnX = createActionButton('X', 'x', 54, '#00ffff');
-    const btnZ = createActionButton('Z', 'z', 64, '#ffff00');
+    const btnC = createActionButton('C', 'c', 56, '#00ff21');
+    const btnX = createActionButton('X', 'x', 66, '#00ffff');
+    const btnZ = createActionButton('Z', 'z', 78, '#ffff00');
 
     btnContainer.appendChild(btnC);
     btnContainer.appendChild(btnX);
     btnContainer.appendChild(btnZ);
     document.body.appendChild(btnContainer);
+    window.__mobileUI.btnContainer = btnContainer;
 })();
 
 // ============================================================================
@@ -4372,6 +4375,18 @@ Promise.all([
     }
 
     playBadge.onclick = () => setMakerMode(true);
+
+    // Used by the controller layer (LB / RB): same behaviour as tapping a party-panel tab.
+    window.__makerCycleTab = function (dir) {
+        activePanelTab = (activePanelTab + dir + PANEL_TABS.length) % PANEL_TABS.length;
+        if (activePanelTab !== 0 && bm.open) {
+            bm.open = false;
+            bm.previewPlaying = false;
+            ui.querySelector('#dtm-btn-bm').classList.remove('active');
+        }
+        playSfx('menu_move');
+        renderActiveTabDock();
+    };
     ui.querySelector('#dtm-btn-play').onclick = () => setMakerMode(false);
     ui.querySelector('#dtm-btn-grid').onclick = (e) => {
         snapToGrid = !snapToGrid;
@@ -5508,4 +5523,518 @@ Promise.all([
         });
         return out.join('\n');
     }
+})();
+
+// ============================================================================
+// CONTROLLER + TOUCH LAYER
+//
+//   PLAY MODE                          MAKE MODE (maker / F2)
+//   left stick / d-pad  move soul      left stick   soul cursor
+//                       + menus        d-pad        menu navigation (hides the cursor)
+//   A / cross           Z (confirm)    A / cross    select   (A held + left stick = drag / paint)
+//   B / circle          X (back, slow) B / circle   back (close sub-menu / stop editing)
+//   X / square          C              LB / RB      cycle the 3 party-panel tabs
+//   Y / triangle        mute (M)       right stick  scroll the panel under the cursor
+//   View / Share        toggle PLAY <-> MAKE (same as Tab / F2)
+//
+// Touch: command / sub-menu buttons are big and tappable (shown whenever the last
+// input was touch; keyboard, mouse and controllers keep the classic look).
+// Everything here wraps existing functions, so nothing above has to change.
+// ============================================================================
+(function initControllerAndTouchSupport() {
+    'use strict';
+    const $q = (s, r = document) => r.querySelector(s);
+    const $qa = (s, r = document) => Array.from(r.querySelectorAll(s));
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+    // ------------------------------------------------------------------ 1. last-used device
+    // 'classic' (keyboard / mouse) | 'touch' | 'pad'
+    let inputMode = (window.matchMedia && matchMedia('(pointer: coarse)').matches) ? 'touch' : 'classic';
+    window.addEventListener('keydown', e => { if (e.isTrusted) inputMode = 'classic'; }, true);
+    window.addEventListener('pointerdown', e => {
+        if (!e.isTrusted) return;
+        inputMode = e.pointerType === 'mouse' ? 'classic' : 'touch';
+        setNav('mouse');
+    }, true);
+    window.addEventListener('pointermove', e => {
+        if (!e.isTrusted || e.pointerType !== 'mouse') return;
+        cur.x = e.clientX; cur.y = e.clientY;
+        if (navMode !== 'mouse') setNav('mouse');
+    }, true);
+    const bigMenus = () => inputMode === 'touch' && !window.__makerMode;   // controllers keep the classic menus
+
+    // ------------------------------------------------------------------ 2. styles
+    const css = document.createElement('style');
+    css.textContent = `
+        #pad-cursor { position: fixed; left: 0; top: 0; z-index: 3000; pointer-events: none; display: none;
+            font: 34px/1 sans-serif; color: #ff0000; text-shadow: 0 0 2px #fff, 0 0 7px #000;
+            transform: translate(-50%, -50%); }
+        body.pad-cursor-on, body.pad-cursor-on * { cursor: none !important; }
+        body.padnav #dtm-ui :focus { outline: 3px solid #ffff00 !important; outline-offset: 2px; }
+        body.padnav #dtm-ui .pad-edit:focus { outline-color: #00ff21 !important; }
+        #dtm-ui .dtm-phase-card, #dtm-ui .dtm-atk-card, #dtm-ui .dtm-chip, #dtm-ui .dtm-swatch { scroll-margin: 12px; }
+
+        @media (pointer: coarse) {
+            .dtm-btn   { min-height: 48px; font-size: 15px; padding: 10px 16px; }
+            .dtm-chip  { min-height: 46px; font-size: 15px; padding: 10px 14px; }
+            .dtm-field { min-height: 46px; font-size: 14px; }
+            .dtm-field label { flex-basis: 96px; }
+            .dtm-field input, .dtm-field select, .dtm-field textarea { min-height: 44px; font-size: 16px; }
+            .dtm-swatch { width: 40px; height: 40px; }
+            .dtm-sec-title { font-size: 14px; }
+            .dtm-phase-card { flex-basis: 220px; min-height: 92px; }
+            .dtm-phase-card .ph-title { font-size: 17px; }
+            .dtm-phase-card .ph-meta  { font-size: 13px; }
+            .dtm-atk-card  { flex-basis: 170px; min-height: 80px; }
+            .dtm-atk-card .atk-name { font-size: 14px; }
+        }
+        /* Phones: each column of the expanded editor becomes its own swipeable page (a sub-menu) */
+        @media (pointer: coarse) and (max-width: 820px) {
+            .dtm-deck-cols { overflow-x: auto; scroll-snap-type: x mandatory; gap: 10px; }
+            .dtm-col { flex: 0 0 100%; scroll-snap-align: start; border-right: none; padding-right: 0; }
+        }
+    `;
+    document.head.appendChild(css);
+
+    // ------------------------------------------------------------------ 3. PLAY MODE: pad -> virtual keys
+    const owns = {};
+    function vkey(name, down) {
+        const k = name.toLowerCase();
+        if (Boolean(keys[k]) === down) return;
+        keys[k] = down;
+        window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { key: name, bubbles: true }));
+    }
+    function hold(name, want) {
+        if (want && !owns[name]) { owns[name] = true; vkey(name, true); }
+        else if (!want && owns[name]) { owns[name] = false; vkey(name, false); }
+    }
+    const tapKey = name => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent('keyup', { key: name, bubbles: true }));
+    };
+    function releaseAll() { for (const n of Object.keys(owns)) hold(n, false); }
+
+    const ARROWS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+    const rep = {};
+    function playPad(h, edge, sx, sy, now) {
+        hold('z', h[0]);
+        hold('x', h[1]);          // held B = half-speed soul, exactly like holding X
+        hold('c', h[2]);
+        if (edge[3]) tapKey('m'); // mute
+
+        const T = 0.45;
+        const want = {
+            ArrowUp: h[12] || sy < -T, ArrowDown: h[13] || sy > T,
+            ArrowLeft: h[14] || sx < -T, ArrowRight: h[15] || sx > T
+        };
+        const inTurn = currentState === STATES.ENEMY_TURN;
+        for (const k of ARROWS) {
+            if (want[k] && !owns[k]) { rep[k] = now + 380; hold(k, true); }
+            else if (want[k] && owns[k] && !inTurn && now >= rep[k]) {
+                rep[k] = now + 110; // key-repeat in menus
+                window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+            } else if (!want[k] && owns[k]) hold(k, false);
+        }
+    }
+
+    // ------------------------------------------------------------------ 4. MAKE MODE: soul cursor, d-pad focus nav
+    const cur = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+    const heart = document.createElement('div');
+    heart.id = 'pad-cursor';
+    heart.textContent = '♥';
+    document.body.appendChild(heart);
+
+    let navMode = 'mouse';            // 'cursor' (stick) | 'focus' (d-pad) | 'mouse'
+    function setNav(m) {
+        if (navMode === m) return;
+        navMode = m;
+        document.body.classList.toggle('padnav', m === 'focus');
+        document.body.classList.toggle('pad-cursor-on', m === 'cursor');
+        heart.style.display = (m === 'cursor' && window.__makerMode) ? 'block' : 'none';
+        if (m !== 'focus') stopEdit();
+    }
+    function placeHeart() { heart.style.left = cur.x + 'px'; heart.style.top = cur.y + 'px'; }
+
+    const dock = () => $q('#dtm-ui');
+    const FOCUSABLE = '#dtm-ui button, #dtm-ui input, #dtm-ui select, #dtm-ui textarea, ' +
+        '#dtm-ui .dtm-chip, #dtm-ui .dtm-phase-card, #dtm-ui .dtm-atk-card, #dtm-ui .dtm-swatch, #dtm-ui [tabindex="0"]';
+    function candidates() {
+        return $qa(FOCUSABLE).filter(el => {
+            if (el.disabled || el.type === 'hidden' || el.type === 'file') return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 4 && r.height > 4 && el.getClientRects().length > 0;
+        });
+    }
+    const center = r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+    const sigOf = el => [el.tagName, el.id, Object.values(el.dataset).join(','), (el.textContent || '').trim().slice(0, 24)].join('|');
+    let lastSig = '', lastPos = { x: cur.x, y: cur.y };
+
+    function focusEl(el) {
+        if (!el) return;
+        el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        lastSig = sigOf(el);
+        lastPos = center(el.getBoundingClientRect());
+    }
+    function focusNearest(x, y) {
+        let best = null, bd = 1e9;
+        for (const el of candidates()) {
+            const c = center(el.getBoundingClientRect());
+            const d = Math.hypot(c.x - x, c.y - y);
+            if (d < bd) { bd = d; best = el; }
+        }
+        focusEl(best);
+    }
+    function validFocus() {
+        const ae = document.activeElement;
+        return ae && ae !== document.body && dock() && dock().contains(ae) && ae.getClientRects().length > 0;
+    }
+    function navigate(dx, dy) {
+        const ae = document.activeElement, from = center(ae.getBoundingClientRect());
+        let best = null, bs = 1e9;
+        for (const el of candidates()) {
+            if (el === ae) continue;
+            const c = center(el.getBoundingClientRect()), vx = c.x - from.x, vy = c.y - from.y;
+            const along = vx * dx + vy * dy;
+            if (along <= 2) continue;
+            const across = Math.abs(vx) * Math.abs(dy) + Math.abs(vy) * Math.abs(dx);
+            const s = along + across * 2.2;
+            if (s < bs) { bs = s; best = el; }
+        }
+        if (best) { focusEl(best); playSfx('menu_move'); }
+        else scrollNear(ae, dx * 160, dy * 160);
+    }
+
+    // --- number "edit mode": A on a number field, then d-pad changes it (L/R = 1, U/D = 10), B/A exits
+    let editing = null;
+    function startEdit(el) { editing = el; el.classList.add('pad-edit'); el.focus({ preventScroll: true }); playSfx('menu_select'); }
+    function stopEdit() { if (editing) { editing.classList.remove('pad-edit'); editing = null; } }
+    function nudge(el, amount) {
+        const step = parseFloat(el.step) || 1;
+        const base = parseFloat(el.value);
+        const v = (Number.isNaN(base) ? (parseFloat(el.placeholder) || 0) : base) + amount * step;
+        el.value = String(+v.toFixed(4));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        playSfx('menu_move');
+    }
+
+    function activate(el) {
+        let t = el.closest('button, select, input, textarea, label, .dtm-chip, .dtm-phase-card, .dtm-atk-card, .dtm-swatch, [tabindex="0"]') || el;
+        if (t.tagName === 'LABEL' && t.control) t = t.control;
+        const tag = t.tagName;
+        if (tag === 'INPUT' && t.type === 'number') { startEdit(t); return; }
+        if (tag === 'INPUT' && t.type === 'text') { t.focus(); try { t.select(); } catch (_) {} return; }
+        if (tag === 'TEXTAREA') { t.focus(); return; }
+        if (tag === 'SELECT') {
+            t.selectedIndex = (t.selectedIndex + 1) % t.options.length;
+            t.dispatchEvent(new Event('change', { bubbles: true }));
+            t.dispatchEvent(new Event('input', { bubbles: true }));
+            playSfx('menu_move');
+            return;
+        }
+        t.click();
+    }
+
+    function back() {
+        if (editing) { stopEdit(); playSfx('menu_back'); return; }
+        const close = $q('#bm-close-panel') || $q('#t1-back-phases');   // leave the bullet maker / phase editor
+        if (close && close.getClientRects().length) { close.click(); return; }
+        const ae = document.activeElement;
+        if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) { ae.blur(); lastPos = center(ae.getBoundingClientRect()); }
+    }
+    function cycleTab(dir) {
+        if (window.__makerCycleTab) window.__makerCycleTab(dir);
+        if (navMode === 'focus') setTimeout(() => { const c = candidates(); if (c.length) focusEl(c.find(el => el.closest('#dtm-dock-deck')) || c[0]); }, 40);
+    }
+
+    function dirPress(dx, dy) {
+        if (editing) { nudge(editing, dx !== 0 ? dx : -dy * 10); return; }
+        const was = navMode;
+        setNav('focus');
+        if (was === 'cursor' || !validFocus()) { focusNearest(was === 'cursor' ? cur.x : lastPos.x, was === 'cursor' ? cur.y : lastPos.y); return; }
+        navigate(dx, dy);
+    }
+
+    function scrollable(el, horizontal) {
+        for (; el && el !== document.body; el = el.parentElement) {
+            const cs = getComputedStyle(el);
+            if (horizontal ? (el.scrollWidth > el.clientWidth + 2 && /auto|scroll/.test(cs.overflowX))
+                           : (el.scrollHeight > el.clientHeight + 2 && /auto|scroll/.test(cs.overflowY))) return el;
+        }
+        return null;
+    }
+    function scrollNear(el, dx, dy) {
+        const v = dy && scrollable(el, false), h = dx && scrollable(el, true);
+        if (v) v.scrollTop += dy;
+        if (h) h.scrollLeft += dx;
+    }
+
+    // synthetic pointer events -> the maker's own canvas handlers (paint, drag enemies / emitters / arena handle)
+    function firePtr(target, type) {
+        target.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, cancelable: true, composed: true, clientX: cur.x, clientY: cur.y,
+            pointerId: 77, pointerType: 'mouse', isPrimary: true, button: 0,
+            buttons: type === 'pointerup' ? 0 : 1, view: window
+        }));
+    }
+    let dragging = false;
+
+    function makerPad(h, edge, sx, sy, rx, ry, dt, now) {
+        if (edge[4]) cycleTab(-1);
+        if (edge[5]) cycleTab(1);
+
+        if (sx || sy) {   // left stick: soul cursor (hides the d-pad focus ring)
+            if (navMode !== 'cursor') { setNav('cursor'); }
+            const mag = Math.hypot(sx, sy);
+            cur.x = clamp(cur.x + sx * mag * 620 * dt, 0, window.innerWidth - 1);
+            cur.y = clamp(cur.y + sy * mag * 620 * dt, 0, window.innerHeight - 1);
+            if (dragging) firePtr(canvas, 'pointermove');
+        }
+
+        if (edge[0]) {
+            if (navMode === 'focus' && validFocus()) activate(document.activeElement);
+            else if (navMode !== 'cursor') { setNav('cursor'); }          // first press just brings the heart back
+            else {
+                const el = document.elementFromPoint(cur.x, cur.y);
+                if (el === canvas) { dragging = true; firePtr(canvas, 'pointerdown'); }   // A + left stick drags
+                else if (el) { focusEl(el.closest(FOCUSABLE) || el); activate(el); }
+            }
+        }
+        if (!h[0] && dragging) { dragging = false; firePtr(canvas, 'pointerup'); }
+
+        const dirs = [[12, 0, -1], [13, 0, 1], [14, -1, 0], [15, 1, 0]];
+        for (const [b, dx, dy] of dirs) {
+            if (edge[b]) { rep[b] = now + 380; dirPress(dx, dy); }
+            else if (h[b] && now >= rep[b]) { rep[b] = now + 110; dirPress(dx, dy); }
+        }
+        if (edge[1]) back();
+
+        if (rx || ry) {   // right stick scrolls whatever panel the cursor / focus is over
+            const at = navMode === 'focus' && validFocus() ? document.activeElement : document.elementFromPoint(cur.x, cur.y);
+            scrollNear(at, rx * 700 * dt, ry * 700 * dt);
+        }
+        placeHeart();
+    }
+
+    // keep d-pad focus alive when the maker rebuilds its panel (it re-renders via innerHTML)
+    function decorate() {
+        $qa('.dtm-phase-card, .dtm-atk-card, .dtm-chip, .dtm-swatch', dock() || document).forEach(el => { if (el.tabIndex < 0) el.tabIndex = 0; });
+        if (navMode === 'focus' && !validFocus() && lastSig) {
+            const c = candidates();
+            focusEl(c.find(el => sigOf(el) === lastSig) || (c.length ? c.reduce((a, b) => {
+                const da = Math.hypot(center(a.getBoundingClientRect()).x - lastPos.x, center(a.getBoundingClientRect()).y - lastPos.y);
+                const db = Math.hypot(center(b.getBoundingClientRect()).x - lastPos.x, center(b.getBoundingClientRect()).y - lastPos.y);
+                return da <= db ? a : b;
+            }) : null));
+        }
+    }
+    const deck = $q('#dtm-dock-deck');
+    if (deck) new MutationObserver(decorate).observe(deck, { childList: true, subtree: true });
+
+    // ------------------------------------------------------------------ 5. gamepad poll loop
+    const prev = {};
+    let wasMaker = false, last = performance.now(), padSeen = false;
+    function findPad() {
+        const list = navigator.getGamepads ? navigator.getGamepads() : [];
+        for (const p of list) if (p && p.connected) return p;
+        return null;
+    }
+    function dz(x, y) {
+        const m = Math.hypot(x, y);
+        if (m < 0.2) return [0, 0];
+        const k = (Math.min(1, m) - 0.2) / 0.8 / m;
+        return [x * k, y * k];
+    }
+    function syncTouchOverlays() {
+        const ui = window.__mobileUI;
+        if (!ui) return;
+        const maker = !!window.__makerMode;
+        // the floating joystick only exists to dodge; elsewhere it must not swallow taps meant for the canvas
+        ui.joyZone.style.pointerEvents = (!maker && currentState === STATES.ENEMY_TURN) ? 'auto' : 'none';
+        // Z / X / C thumb buttons: only while dodging (X = slow soul). In menus the big buttons replace them,
+        // and controller users don't need them at all.
+        ui.btnContainer.style.display = (!maker && currentState === STATES.ENEMY_TURN && inputMode === 'touch') ? 'flex' : 'none';
+    }
+    function tick(now) {
+        requestAnimationFrame(tick);
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        syncTouchOverlays();
+
+        const gp = findPad();
+        if (!gp) { if (padSeen) { releaseAll(); padSeen = false; } return; }
+        padSeen = true;
+
+        const h = {}, edge = {};
+        for (const i of [0, 1, 2, 3, 4, 5, 8, 12, 13, 14, 15]) {
+            h[i] = !!(gp.buttons[i] && gp.buttons[i].pressed);
+            edge[i] = h[i] && !prev[i];
+            prev[i] = h[i];
+        }
+        const [sx, sy] = dz(gp.axes[0] || 0, gp.axes[1] || 0);
+        const [rx, ry] = dz(gp.axes[2] || 0, gp.axes[3] || 0);
+        if (Object.values(h).some(Boolean) || sx || sy) inputMode = 'pad';
+
+        if (edge[8]) tapKey('F2');                      // View / Share: PLAY <-> MAKE
+
+        const maker = !!window.__makerMode;
+        if (maker !== wasMaker) {
+            wasMaker = maker;
+            releaseAll();
+            dragging = false;
+            if (maker) { setNav(navMode === 'mouse' ? 'mouse' : navMode); }
+            else { heart.style.display = 'none'; document.body.classList.remove('padnav', 'pad-cursor-on'); navMode = 'mouse'; stopEdit(); }
+            return;
+        }
+        if (maker) makerPad(h, edge, sx, sy, rx, ry, dt, now);
+        else playPad(h, edge, sx, sy, now);
+    }
+    window.addEventListener('blur', () => { releaseAll(); dragging = false; });
+    requestAnimationFrame(tick);
+
+    // ------------------------------------------------------------------ 6. big, tappable menus (touch + controller)
+    const uiTaps = [];
+    const inRect = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+    const toVirtual = e => {
+        const dpr = window.devicePixelRatio || 1;
+        return { x: (e.clientX * dpr - offsetX) / scale, y: (e.clientY * dpr - offsetY) / scale };
+    };
+    canvas.addEventListener('pointerdown', e => {
+        if (!e.isTrusted || window.__makerMode || e.button !== 0) return;
+        const p = toVirtual(e);
+        for (let i = uiTaps.length - 1; i >= 0; i--) {
+            if (inRect(p, uiTaps[i])) { if (uiTaps[i].enabled) uiTaps[i].onTap(); return; }
+        }
+        // anywhere else: tap = Z (hit the FIGHT bar, advance dialogue, restart)
+        if ([STATES.ATTACK_BAR, STATES.ENEMY_DIALOGUE, STATES.VICTORY, STATES.GAME_OVER].includes(currentState)) tapKey('z');
+    });
+
+    function drawBtn(x, y, w, h, label, o = {}) {
+        const on = o.enabled !== false;
+        ctx.fillStyle = o.selected ? '#331100' : '#0a0a0a';
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = !on ? '#333333' : (o.selected ? '#ffff00' : (o.border || '#d16000'));
+        ctx.lineWidth = 3;
+        ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
+        ctx.fillStyle = !on ? '#555555' : (o.selected ? '#ffff00' : (o.color || '#ff9900'));
+        ctx.font = `bold ${o.size || 18}px ${FONT_FAMILY}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        if (o.onTap) uiTaps.push({ x, y, w, h, enabled: on, onTap: o.onTap });
+    }
+
+    function drawBigActionBar() {
+        const y = 370;
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, y, V_WIDTH, V_HEIGHT - y);
+        ctx.font = `bold 18px ${FONT_FAMILY}`;
+        ctx.fillStyle = '#ffffff';
+        drawWrapped(flavorText, 20, y + 24, 500, 22);
+        const acts = currentActions(), gap = 6;
+        const bw = Math.floor((V_WIDTH - 16 - gap * (acts.length - 1)) / acts.length);
+        acts.forEach((a, i) => {
+            const disabled = a === 'ITEM' && !items.some(it => it.count > 0);
+            drawBtn(8 + i * (bw + gap), 432, bw, 40, a, {
+                selected: i === selectedAction, enabled: !disabled,
+                onTap: () => { selectedAction = i; confirmActionSelect(); }
+            });
+        });
+        if (queuedCommands.length > 0) {
+            drawBtn(526, 376, 106, 40, '◀ UNDO', { size: 16, border: '#888888', color: '#cccccc', onTap: cancelPreviousCommand });
+        }
+    }
+
+    function crumb() {
+        const a = menu.action;
+        switch (menu.stage) {
+            case 'TARGET':     return menu.spell ? `${menu.spell.name} › Target` : `${a} › Choose target`;
+            case 'ACT_LIST':   return `ACT › ${menu.target ? menu.target.name : ''}`;
+            case 'MAGIC_LIST': return 'MAGIC › Choose spell';
+            case 'ITEM_LIST':  return 'ITEM › Choose item';
+            case 'PARTY':      return `${menu.item ? menu.item.name : (menu.spell ? menu.spell.name : a)} › Choose who`;
+        }
+        return a;
+    }
+
+    // Sub-menus take over the whole lower screen: 4 big rows + scroll / back column
+    function drawBigSubMenu() {
+        const top = 280, actor = party[currentPartyIndex], opts = menuOptions();
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, top, V_WIDTH, V_HEIGHT - top);
+        ctx.fillStyle = actor.color;
+        ctx.fillRect(0, top, V_WIDTH, 3);
+        ctx.font = `bold 16px ${FONT_FAMILY}`;
+        ctx.fillText(`${actor.name}  ›  ${crumb()}`, 14, top + 24);
+
+        const rowH = 40, vis = 4, listY = top + 34;
+        menu.scroll = menu.scroll || 0;
+        if (menu.index < menu.scroll) menu.scroll = menu.index;
+        if (menu.index >= menu.scroll + vis) menu.scroll = menu.index - vis + 1;
+        menu.scroll = clamp(menu.scroll, 0, Math.max(0, opts.length - vis));
+
+        for (let r = 0; r < vis; r++) {
+            const idx = menu.scroll + r, opt = opts[idx];
+            if (!opt) break;
+            const ry = listY + r * rowH, sel = idx === menu.index, off = opt.enabled === false;
+            ctx.fillStyle = sel ? '#331100' : '#0a0a0a';
+            ctx.fillRect(12, ry, 516, rowH - 4);
+            ctx.strokeStyle = sel ? '#ffff00' : '#5a3000';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(13, ry + 1, 514, rowH - 6);
+            if (sel) drawHeart(30, ry + 17, 7, '#ff0000');
+            ctx.font = `bold 22px ${FONT_FAMILY}`;
+            ctx.fillStyle = off ? '#666666' : (opt.enemy ? enemyNameColor(opt.enemy) : '#ffffff');
+            ctx.fillText(opt.label, 48, ry + 26);
+            if (opt.extra) {
+                ctx.font = `15px ${FONT_FAMILY}`;
+                ctx.fillStyle = off ? '#666666' : '#cccccc';
+                ctx.textAlign = 'right';
+                ctx.fillText(opt.extra, 518, ry + 25);
+                ctx.textAlign = 'left';
+            }
+            uiTaps.push({ x: 12, y: ry, w: 516, h: rowH - 4, enabled: true, onTap: () => { menu.index = idx; confirmSubMenu(); } });
+        }
+        if (opts.length > vis) {
+            ctx.fillStyle = '#888888';
+            ctx.font = `12px ${FONT_FAMILY}`;
+            ctx.textAlign = 'right';
+            ctx.fillText(`${menu.index + 1}/${opts.length}`, 528, top + 24);
+            ctx.textAlign = 'left';
+        }
+        const sx = 540, sw = 92;
+        drawBtn(sx, listY, sw, 46, '▲', { enabled: menu.index > 0, onTap: () => { menu.index--; playSfx('menu_move'); } });
+        drawBtn(sx, listY + 52, sw, 46, '▼', { enabled: menu.index < opts.length - 1, onTap: () => { menu.index++; playSfx('menu_move'); } });
+        drawBtn(sx, listY + 104, sw, 52, '◀ BACK', { size: 16, border: '#888888', color: '#cccccc', onTap: backOutOfSubMenu });
+    }
+
+    // --- hook into the existing draw pipeline (same pattern the maker uses for render) ---
+    const _drawDialogueArea = drawDialogueArea;
+    drawDialogueArea = function () {
+        if (bigMenus()) {
+            if (currentState === STATES.ACTION_SELECT) return drawBigActionBar();
+            if (currentState === STATES.SUB_MENU && menu) return drawBigSubMenu();
+        }
+        return _drawDialogueArea();
+    };
+
+    // the small 32x28 sprite buttons inside the party panel are replaced by the big bar
+    const _drawActionButtonSprite = drawActionButtonSprite;
+    drawActionButtonSprite = function (...args) { return bigMenus() ? true : _drawActionButtonSprite(...args); };
+
+    const _drawPartyUI = drawPartyUI;
+    drawPartyUI = function () {
+        _drawPartyUI();
+        if (!bigMenus() || currentState !== STATES.ACTION_SELECT) return;
+        const m = party[currentPartyIndex];
+        const t = m ? (m.panelT ?? 0) : 0;
+        if (t < 0.5) return;
+        const top = Math.round(PANEL_BOTTOM - (PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * t));
+        ctx.font = `bold 20px ${FONT_FAMILY}`;
+        ctx.fillStyle = m.color;
+        ctx.fillText('▶ ' + currentActions()[selectedAction], 4 + currentPartyIndex * 214 + 14, top + 66);
+    };
+
+    const _render = render;
+    render = function () { uiTaps.length = 0; _render(); };
 })();
