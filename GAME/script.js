@@ -4337,8 +4337,20 @@ Promise.all([
     function positionDockDeck() {
         updateFullBar();
         const hideDock = isMobileMaker() && !deckFull && !bm.open;
-        dockDeck.style.display = hideDock ? 'none' : '';
-        if (hideDock) return;
+        clearTimeout(positionDockDeck._hideT);
+        if (hideDock) {
+            // parked just below the screen so opening / closing slides smoothly like the fullscreen bar does
+            Object.assign(dockDeck.style, {
+                left: '0px', top: `${window.innerHeight}px`,
+                width: `${window.innerWidth}px`,
+                height: `${Math.max(112, window.innerHeight - FULL_BAR_H)}px`,
+                pointerEvents: 'none'
+            });
+            positionDockDeck._hideT = setTimeout(() => { dockDeck.style.visibility = 'hidden'; }, 380);
+            return;
+        }
+        dockDeck.style.visibility = '';
+        dockDeck.style.pointerEvents = '';
         if (deckFull) {
             Object.assign(dockDeck.style, {
                 left: '0px', top: `${FULL_BAR_H}px`,
@@ -4437,6 +4449,13 @@ Promise.all([
 
             ctx.restore();
         });
+    };
+
+    // Mobile maker: the bottom of the screen belongs to the 3 tabs, so skip the game's flavor-text / menu box
+    const _drawDialogueAreaGame = drawDialogueArea;
+    drawDialogueArea = function () {
+        if (window.__makerMode && isMobileMaker()) return;
+        return _drawDialogueAreaGame();
     };
 
     // --- Toggle Mode ---
