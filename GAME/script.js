@@ -4040,6 +4040,12 @@ Promise.all([
     let deckFull = false;                    // true while the docked editor is raised to fullscreen
     let lastTabTap = { i: -1, t: 0 };        // double-click / double-tap detection on the party-panel tabs
 
+    // Phones / tablets (coarse primary pointer): the 3 tabs sit on the bottom edge of the screen and a single
+    // tap opens that tab's editor fullscreen. There is no docked party-panel menu. Desktop is unchanged.
+    const coarseMQ = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
+    const isMobileMaker = () => !!(coarseMQ && coarseMQ.matches);
+    const tabsBottom = () => isMobileMaker() ? V_HEIGHT : PANEL_BOTTOM;
+
     // Integrated Bullet Maker State (renders directly inside Tab 1 of the Party Panel)
     const bm = {
         open: false,
@@ -4293,6 +4299,8 @@ Promise.all([
         const tab = PANEL_TABS[activePanelTab];
         fullBar.style.setProperty('--tabc', tab.color);
         fullBar.querySelector('.ttl').textContent = `TAB ${activePanelTab + 1} \u00b7 ${tab.label}`;
+        fullBar.querySelector('.hint').textContent = isMobileMaker()
+            ? 'tap CLOSE to go back' : 'double-click this bar or press Esc to close';
         fullBar.classList.toggle('open', deckFull);
         dockDeck.classList.toggle('full', deckFull);
     }
@@ -4328,6 +4336,9 @@ Promise.all([
 
     function positionDockDeck() {
         updateFullBar();
+        const hideDock = isMobileMaker() && !deckFull && !bm.open;
+        dockDeck.style.display = hideDock ? 'none' : '';
+        if (hideDock) return;
         if (deckFull) {
             Object.assign(dockDeck.style, {
                 left: '0px', top: `${FULL_BAR_H}px`,
@@ -4366,7 +4377,7 @@ Promise.all([
 
     function makerTabRect(i) {
         const h = PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * makerTabT[i];
-        return { x: 4 + i * 214, y: Math.round(PANEL_BOTTOM - h), w: 204, h };
+        return { x: 4 + i * 214, y: Math.round(tabsBottom() - h), w: 204, h };
     }
 
     // --- Render the 3 Party Panel Tabs Directly on the Canvas (bottom edge at y = 360) ---
@@ -4374,7 +4385,7 @@ Promise.all([
         stepMakerTabs();
 
         ctx.fillStyle = '#000000';
-        ctx.fillRect(0, PANEL_BOTTOM - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
+        ctx.fillRect(0, tabsBottom() - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
 
         PANEL_TABS.forEach((tab, i) => {
             const t = makerTabT[i];
@@ -4418,7 +4429,7 @@ Promise.all([
                 ctx.fillText(tab.sub, pX + 8, top + 52);
 
                 ctx.fillStyle = '#00ff21';
-                ctx.fillText('▼ ACTIVE · 2x CLICK = FULL', pX + 8, top + 70);
+                ctx.fillText(isMobileMaker() ? '▲ TAP TO OPEN' : '▼ ACTIVE · 2x CLICK = FULL', pX + 8, top + 70);
             }
 
             ctx.restore();
@@ -5338,7 +5349,9 @@ Promise.all([
         // 3. The 3 party panel tabs
         for (let i = 0; i < PANEL_TABS.length; i++) {
             const r = makerTabRect(i);
-            if (pointInRect(pt.x, pt.y, r.x, r.y, r.w, r.h)) {
+            // on touch screens the whole raised tab height is the hit area, even while it is collapsed
+            const hit = isMobileMaker() ? { x: r.x, y: tabsBottom() - PANEL_FULL_H, w: r.w, h: PANEL_FULL_H } : r;
+            if (pointInRect(pt.x, pt.y, hit.x, hit.y, hit.w, hit.h)) {
                 if (i !== activePanelTab) {
                     activePanelTab = i;
                     if (i !== 0 && bm.open) {
@@ -5348,6 +5361,13 @@ Promise.all([
                     }
                     playSfx('menu_move');
                     renderActiveTabDock();
+                }
+                // Mobile: a single tap opens that tab's editor fullscreen
+                if (isMobileMaker()) {
+                    lastTabTap = { i: -1, t: 0 };
+                    renderActiveTabDock();
+                    setDeckFull(true);
+                    return;
                 }
                 // Double-click / double-tap the same tab header: raise its editor to fullscreen
                 const nowT = performance.now();
