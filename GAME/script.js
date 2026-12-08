@@ -4037,6 +4037,8 @@ Promise.all([
     let selectedPartyId = 'kris';
     let snapToGrid = true;
     let dragTarget = null;
+    let deckFull = false;                    // true while the docked editor is raised to fullscreen
+    let lastTabTap = { i: -1, t: 0 };        // double-click / double-tap detection on the party-panel tabs
 
     // Integrated Bullet Maker State (renders directly inside Tab 1 of the Party Panel)
     const bm = {
@@ -4234,6 +4236,24 @@ Promise.all([
             display: inline-block; touch-action: manipulation;
         }
         .dtm-swatch.active { border-color: #ffff00; transform: scale(1.12); }
+
+        /* Fullscreen editor: the docked deck slides up over the whole window */
+        #dtm-dock-deck.full { border-color: #ffff00; }
+        #dtm-full-bar {
+            position: fixed; left: 0; top: 0; width: 100vw; height: 44px; z-index: 5;
+            display: flex; align-items: center; gap: 12px; padding: 0 10px;
+            background: #000; border-bottom: 2px solid var(--tabc, #ffff00);
+            transform: translateY(-100%); pointer-events: none; cursor: pointer;
+            transition: transform 0.3s cubic-bezier(.2,.8,.2,1);
+        }
+        #dtm-full-bar.open { transform: none; pointer-events: auto; }
+        #dtm-full-bar .ttl { color: var(--tabc, #ffff00); font-weight: bold; font-size: 14px; white-space: nowrap; }
+        #dtm-full-bar .hint { flex: 1; color: #888; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        #dtm-full-bar button {
+            background: #0a0a0f; color: #ff3030; border: 2px solid #ff3030; cursor: pointer;
+            padding: 4px 12px; min-height: 34px; font-size: 12px; touch-action: manipulation;
+        }
+        #dtm-full-bar button:hover { background: #ff3030; color: #000; }
     `;
     document.head.appendChild(style);
 
@@ -4260,12 +4280,62 @@ Promise.all([
 
     const dockDeck = ui.querySelector('#dtm-dock-deck');
 
+    // Fullscreen header bar (slides down from the top while the deck is raised)
+    const FULL_BAR_H = 44;
+    const fullBar = document.createElement('div');
+    fullBar.id = 'dtm-full-bar';
+    fullBar.title = 'Double-click to close';
+    fullBar.innerHTML = '<span class="ttl"></span><span class="hint">double-click this bar or press Esc to close</span>' +
+        '<button id="dtm-full-close" type="button">\u2715 CLOSE</button>';
+    ui.appendChild(fullBar);
+
+    function updateFullBar() {
+        const tab = PANEL_TABS[activePanelTab];
+        fullBar.style.setProperty('--tabc', tab.color);
+        fullBar.querySelector('.ttl').textContent = `TAB ${activePanelTab + 1} \u00b7 ${tab.label}`;
+        fullBar.classList.toggle('open', deckFull);
+        dockDeck.classList.toggle('full', deckFull);
+    }
+
+    function setDeckFull(on) {
+        on = Boolean(on);
+        if (on === deckFull) return;
+        if (on && !window.__makerMode) return;
+        deckFull = on;
+        // animate the slide (the stylesheet's short transition is restored afterwards)
+        const ease = '0.3s cubic-bezier(.2,.8,.2,1)';
+        dockDeck.style.transition = `top ${ease}, height ${ease}, left ${ease}, width ${ease}`;
+        clearTimeout(setDeckFull._t);
+        setDeckFull._t = setTimeout(() => { dockDeck.style.transition = ''; }, 360);
+        playSfx(on ? 'menu_select' : 'menu_back');
+        positionDockDeck();
+    }
+
+    fullBar.addEventListener('dblclick', () => setDeckFull(false));
+    fullBar.querySelector('#dtm-full-close').onclick = (e) => { e.stopPropagation(); setDeckFull(false); };
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && deckFull) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            setDeckFull(false);
+        }
+    }, true);
+
     // Automatically grows the bottom panel upward when the Phase Editor or Bullet Maker is expanded
     function isDeckExpanded() {
         return activePanelTab === 0 && (phaseExpanded || bm.open);
     }
 
     function positionDockDeck() {
+        updateFullBar();
+        if (deckFull) {
+            Object.assign(dockDeck.style, {
+                left: '0px', top: `${FULL_BAR_H}px`,
+                width: `${window.innerWidth}px`,
+                height: `${Math.max(112, window.innerHeight - FULL_BAR_H)}px`
+            });
+            return;
+        }
         const dpr = window.devicePixelRatio || 1;
         const expanded = isDeckExpanded();
         const vTop = expanded ? 255 : (PANEL_BOTTOM + 2);
@@ -4348,7 +4418,7 @@ Promise.all([
                 ctx.fillText(tab.sub, pX + 8, top + 52);
 
                 ctx.fillStyle = '#00ff21';
-                ctx.fillText('▼ ACTIVE EDITOR', pX + 8, top + 70);
+                ctx.fillText('▼ ACTIVE · 2x CLICK = FULL', pX + 8, top + 70);
             }
 
             ctx.restore();
@@ -4369,6 +4439,7 @@ Promise.all([
             positionDockDeck();
             renderActiveTabDock();
         } else {
+            setDeckFull(false);
             bm.open = false;
             bm.previewPlaying = false;
         }
@@ -5278,9 +5349,15 @@ Promise.all([
                     playSfx('menu_move');
                     renderActiveTabDock();
                 }
+                // Double-click / double-tap the same tab header: raise its editor to fullscreen
+                const nowT = performance.now();
+                const isDouble = lastTabTap.i === i && nowT - lastTabTap.t < 350;
+                lastTabTap = { i, t: isDouble ? 0 : nowT };
+                if (isDouble) setDeckFull(true);
                 return;
             }
         }
+        lastTabTap = { i: -1, t: 0 };
 
         // 4. Drag Enemies on Stage
         for (let i = enemies.length - 1; i >= 0; i--) {
