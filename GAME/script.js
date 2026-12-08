@@ -4381,7 +4381,10 @@ Promise.all([
     }
 
     // --- Render the 3 Party Panel Tabs Directly on the Canvas (bottom edge at y = 360) ---
-    window.__drawMakerPartyTabs = function () {
+    // Desktop: called from drawPartyUI. Mobile: the bottom strip is later covered by the dialogue box, so the
+    // tabs are skipped there and drawn once more on top of everything (post = true) from the render hook.
+    window.__drawMakerPartyTabs = function (post) {
+        if (isMobileMaker() && post !== true) return;
         stepMakerTabs();
 
         ctx.fillStyle = '#000000';
@@ -5435,6 +5438,8 @@ Promise.all([
         ctx.save();
         ctx.translate(offsetX, offsetY);
         ctx.scale(scale, scale);
+
+        if (isMobileMaker()) window.__drawMakerPartyTabs(true);
 
         if (currentState !== STATES.ENEMY_TURN) {
             ctx.fillStyle = bm.open ? 'rgba(0, 0, 0, 0.85)' : 'rgba(0, 0, 0, 0.35)';
