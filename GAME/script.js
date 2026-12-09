@@ -691,7 +691,7 @@ function getAudioContext() {
     lofiShaper.oversample = '2x';
 
     lofiTrimGain = audioCtx.createGain();
-    lofiTrimGain.gain.value = musicLofiEnabled ? 0.85 : 1.0;
+    lofiTrimGain.gain.value = musicLofiEnabled ? 0.45 : 1.0;
 
     rewireMusicBus();
     sfxGain.connect(masterGain);
