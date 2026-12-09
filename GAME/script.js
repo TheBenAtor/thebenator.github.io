@@ -6233,6 +6233,15 @@ Promise.all([
     let titleAnimT = 0;
     let transitioningTo = null; // 'PLAY' | 'MAKE' | null
     let demoTick = 0;
+    let titleBannerImg = null;
+    let titleBannerFailed = false;
+
+    const TITLE_BANNER_PATH = ASSET_BASE + 'DFM.png';
+    if (typeof loadImageUrl === 'function') {
+        loadImageUrl(TITLE_BANNER_PATH)
+            .then(img => { titleBannerImg = img; })
+            .catch(() => { titleBannerFailed = true; });
+    }
 
     const BTN_PLAY = { x: 145, y: 268, w: 155, h: 48, label: '▶ PLAY', color: '#00ff21' };
     const BTN_MAKE = { x: 340, y: 268, w: 155, h: 48, label: '✎ MAKE', color: '#ffff00' };
@@ -6361,33 +6370,45 @@ Promise.all([
             const bannerW = 470;
             const bannerH = 104;
 
-            ctx.fillStyle = '#000000';
-            ctx.fillRect(bannerX, bannerY, bannerW, bannerH);
-            ctx.strokeStyle = '#ffff00';
-            ctx.lineWidth = 4;
-            ctx.strokeRect(bannerX, bannerY, bannerW, bannerH);
-
-            ctx.fillStyle = '#ffffff';
-            ctx.font = `bold 26px ${FONT_FAMILY}`;
             ctx.textAlign = 'center';
-            ctx.fillText('DELTARUNE', V_WIDTH / 2, bannerY + 38);
 
-            ctx.font = `bold 20px ${FONT_FAMILY}`;
-            const charW = 22;
-            const startX = V_WIDTH / 2 - (letterBoxes.length * charW) / 2 + charW / 2;
-            const baseCharY = bannerY + 76;
+            if (titleBannerImg && titleBannerImg.complete && titleBannerImg.naturalWidth > 0 && !titleBannerFailed) {
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(
+                    titleBannerImg,
+                    Math.round(bannerX),
+                    Math.round(bannerY),
+                    bannerW,
+                    bannerH
+                );
+            } else {
+                ctx.fillStyle = '#000000';
+                ctx.fillRect(bannerX, bannerY, bannerW, bannerH);
+                ctx.strokeStyle = '#ffff00';
+                ctx.lineWidth = 4;
+                ctx.strokeRect(bannerX, bannerY, bannerW, bannerH);
 
-            letterBoxes.forEach((b, idx) => {
-                const lx = startX + idx * charW;
-                const ly = baseCharY + b.offsetY;
-                b._hitX = lx - charW / 2;
-                b._hitY = ly - 18;
-                b._hitW = charW;
-                b._hitH = 24;
+                ctx.fillStyle = '#ffffff';
+                ctx.font = `bold 26px ${FONT_FAMILY}`;
+                ctx.fillText('DELTARUNE', V_WIDTH / 2, bannerY + 38);
 
-                ctx.fillStyle = idx % 2 === 0 ? '#ffff00' : '#00ffff';
-                ctx.fillText(b.ch, lx, ly);
-            });
+                ctx.font = `bold 20px ${FONT_FAMILY}`;
+                const charW = 22;
+                const startX = V_WIDTH / 2 - (letterBoxes.length * charW) / 2 + charW / 2;
+                const baseCharY = bannerY + 76;
+
+                letterBoxes.forEach((b, idx) => {
+                    const lx = startX + idx * charW;
+                    const ly = baseCharY + b.offsetY;
+                    b._hitX = lx - charW / 2;
+                    b._hitY = ly - 18;
+                    b._hitW = charW;
+                    b._hitH = 24;
+
+                    ctx.fillStyle = idx % 2 === 0 ? '#ffff00' : '#00ffff';
+                    ctx.fillText(b.ch, lx, ly);
+                });
+            }
 
             [BTN_PLAY, BTN_MAKE].forEach(btn => {
                 ctx.fillStyle = '#09090f';
