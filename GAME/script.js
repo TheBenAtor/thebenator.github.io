@@ -4028,6 +4028,7 @@ Promise.all([
 // ============================================================================
 (function initCleanEncounterMaker() {
     window.__makerMode = false;
+    window.__setMakerMode = (v) => setMakerMode(Boolean(v));
     let activePanelTab = 0; // 0 = Phases & Turns, 1 = Party & Enemies, 2 = File Management
     let selectedTurn = 1;
     let selectedPhaseIdx = 0;
@@ -4265,6 +4266,7 @@ Promise.all([
 
     // Play-mode badge (larger touch target)
     const playBadge = document.createElement('button');
+    const _titleLayerRef = () => window.DTM_LAYERS && window.DTM_LAYERS.get('titleLayer');
     playBadge.className = 'dtm-btn play';
     Object.assign(playBadge.style, { position: 'fixed', top: '8px', left: '8px', zIndex: '2600' });
     playBadge.innerHTML = '♥ EDIT [TAB]';
@@ -4462,7 +4464,8 @@ Promise.all([
     function setMakerMode(enabled) {
         window.__makerMode = enabled;
         ui.style.display = enabled ? 'block' : 'none';
-        playBadge.style.display = enabled ? 'none' : 'inline-flex';
+        const _tl = _titleLayerRef();
+    playBadge.style.display = (enabled || (_tl && _tl.enabled)) ? 'none' : 'inline-flex';
         playSfx(enabled ? 'menu_select' : 'attack_start');
 
         if (enabled) {
@@ -6158,4 +6161,347 @@ Promise.all([
 
     const _render = render;
     render = function () { uiTaps.length = 0; _render(); };
+})();
+
+
+// ============================================================================
+// MODULAR LAYER SYSTEM & MARIO MAKER TITLE SEQUENCE LAYER
+// ============================================================================
+(function initLayersAndTitleSequence() {
+    // 1. Modular Layer Registry
+    // Layers render in priority order. 'playLayer' is the core battle engine.
+    // Future plug-in modules (e.g., auth, community hub, leaderboards) can register
+    // layers via window.DTM_LAYERS.register({ id, priority, update, render, onPointerDown, onKeyDown })
+    const layers = [];
+    const layerMap = new Map();
+
+    function sortLayers() {
+        layers.sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100));
+    }
+
+    const DTM_LAYERS = {
+        register(layer) {
+            if (!layer || !layer.id) return;
+            const entry = {
+                priority: 100,
+                enabled: true,
+                update: null,
+                render: null,
+                onPointerDown: null,
+                onKeyDown: null,
+                ...layer
+            };
+            if (layerMap.has(entry.id)) {
+                const idx = layers.findIndex(l => l.id === entry.id);
+                if (idx !== -1) layers[idx] = entry;
+            } else {
+                layers.push(entry);
+            }
+            layerMap.set(entry.id, entry);
+            sortLayers();
+            return entry;
+        },
+        get(id) {
+            return layerMap.get(id) || null;
+        },
+        setEnabled(id, enabled) {
+            const l = layerMap.get(id);
+            if (l) l.enabled = Boolean(enabled);
+        },
+        list() {
+            return layers.slice();
+        }
+    };
+
+    window.DTM_LAYERS = DTM_LAYERS;
+
+    // Core playLayer hook (represents the active battle engine state)
+    DTM_LAYERS.register({
+        id: 'playLayer',
+        priority: 10,
+        enabled: true,
+        update() {
+            // Core update() already runs on the fixed 60Hz tick
+        },
+        render() {
+            // Core render() already draws the battle stage
+        }
+    });
+
+    // 2. Mario Maker-Style Title Sequence Plug-In Layer ('titleLayer')
+    let titleActive = true;
+    let titleAnimT = 0;
+    let transitioningTo = null; // 'PLAY' | 'MAKE' | null
+    let demoTick = 0;
+
+    const BTN_PLAY = { x: 145, y: 268, w: 155, h: 48, label: '▶ PLAY', color: '#00ff21' };
+    const BTN_MAKE = { x: 340, y: 268, w: 155, h: 48, label: '✎ MAKE', color: '#ffff00' };
+
+    // Interactive bouncing title letters ("ENCOUNTER MAKER")
+    const TITLE_SUB_TEXT = 'ENCOUNTER MAKER';
+    const letterBoxes = TITLE_SUB_TEXT.split('').map((ch, i) => ({
+        ch,
+        vy: 0,
+        offsetY: 0,
+        idx: i
+    }));
+
+    function triggerLetterBounce(index) {
+        const box = letterBoxes[index];
+        if (!box) return;
+        box.vy = -5.5;
+        playSfx('menu_move');
+        if (currentState === STATES.ENEMY_TURN && bullets.length < 40) {
+            const angle = (index / letterBoxes.length) * Math.PI * 2;
+            bullets.push({
+                x: arena.x + arena.w / 2,
+                y: arena.y + arena.h / 2,
+                vx: Math.cos(angle) * 1.4,
+                vy: Math.sin(angle) * 1.4,
+                size: 5,
+                target: consciousParty()[0] || null
+            });
+        }
+    }
+
+    function stepTitleDemoAI() {
+        if (!titleActive || transitioningTo || window.__makerMode) return;
+        demoTick++;
+
+        if (Array.isArray(party)) {
+            party.forEach(m => {
+                if (m.downed) {
+                    m.downed = false;
+                    m.hp = Math.max(10, Math.ceil(m.maxHp * 0.5));
+                } else if (m.hp < m.maxHp * 0.35) {
+                    m.hp = m.maxHp;
+                }
+            });
+        }
+
+        if (currentState === STATES.ACTION_SELECT && demoTick % 35 === 0) {
+            if (typeof confirmActionSelect === 'function') confirmActionSelect();
+        } else if (currentState === STATES.SUB_MENU && demoTick % 30 === 0) {
+            if (typeof confirmSubMenu === 'function') confirmSubMenu();
+        } else if (currentState === STATES.ATTACK_BAR && Array.isArray(attackTracks)) {
+            const near = attackTracks.find(t => t.active && Math.abs(t.x - TARGET_LINE_X) < 10);
+            if (near && typeof hitLeftmostReticle === 'function') hitLeftmostReticle();
+        } else if (currentState === STATES.ENEMY_DIALOGUE && pendingDialogue && demoTick % 45 === 0) {
+            dialogueCharCount = pendingDialogue.text.length;
+            if (demoTick % 90 === 0) {
+                const done = pendingDialogue.onDone;
+                pendingDialogue = null;
+                if (done) done();
+            }
+        } else if (currentState === STATES.ENEMY_TURN && typeof soul !== 'undefined' && typeof arena !== 'undefined') {
+            const cx = arena.x + arena.w / 2;
+            const cy = arena.y + arena.h / 2;
+            soul.x = cx + Math.cos(titleAnimT * 0.045) * Math.max(12, arena.w * 0.28);
+            soul.y = cy + Math.sin(titleAnimT * 0.09) * Math.max(12, arena.h * 0.28);
+        } else if (currentState === STATES.VICTORY || currentState === STATES.GAME_OVER) {
+            if (demoTick % 60 === 0 && typeof initBattle === 'function') initBattle();
+        }
+    }
+
+    function launchFromTitle(mode) {
+        if (transitioningTo) return;
+        transitioningTo = mode;
+        playSfx('attack_start');
+
+        setTimeout(() => {
+            titleActive = false;
+            transitioningTo = null;
+            DTM_LAYERS.setEnabled('titleLayer', false);
+
+            if (mode === 'MAKE') {
+                if (typeof window.__setMakerMode === 'function') {
+                    window.__setMakerMode(true);
+                } else {
+                    const editBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent && b.textContent.includes('EDIT'));
+                    if (editBtn) editBtn.click();
+                }
+            } else {
+                if (typeof initBattle === 'function') initBattle();
+            }
+        }, 280);
+    }
+
+    DTM_LAYERS.register({
+        id: 'titleLayer',
+        priority: 500,
+        enabled: true,
+        update() {
+            if (!titleActive) return;
+            titleAnimT++;
+            for (const b of letterBoxes) {
+                if (b.vy !== 0 || b.offsetY !== 0) {
+                    b.offsetY += b.vy;
+                    b.vy += 0.45;
+                    if (b.offsetY >= 0) {
+                        b.offsetY = 0;
+                        b.vy = 0;
+                    }
+                }
+            }
+            stepTitleDemoAI();
+        },
+        render() {
+            if (!titleActive) return;
+
+            ctx.save();
+            const slideOut = transitioningTo ? Math.min(1, titleAnimT / 16) : 0;
+            ctx.globalAlpha = Math.max(0, 1 - slideOut);
+
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+            ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+
+            const bobY = Math.sin(titleAnimT * 0.06) * 4;
+            const bannerX = 85;
+            const bannerY = 54 + bobY;
+            const bannerW = 470;
+            const bannerH = 104;
+
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(bannerX, bannerY, bannerW, bannerH);
+            ctx.strokeStyle = '#ffff00';
+            ctx.lineWidth = 4;
+            ctx.strokeRect(bannerX, bannerY, bannerW, bannerH);
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = `bold 26px ${FONT_FAMILY}`;
+            ctx.textAlign = 'center';
+            ctx.fillText('DELTARUNE', V_WIDTH / 2, bannerY + 38);
+
+            ctx.font = `bold 20px ${FONT_FAMILY}`;
+            const charW = 22;
+            const startX = V_WIDTH / 2 - (letterBoxes.length * charW) / 2 + charW / 2;
+            const baseCharY = bannerY + 76;
+
+            letterBoxes.forEach((b, idx) => {
+                const lx = startX + idx * charW;
+                const ly = baseCharY + b.offsetY;
+                b._hitX = lx - charW / 2;
+                b._hitY = ly - 18;
+                b._hitW = charW;
+                b._hitH = 24;
+
+                ctx.fillStyle = idx % 2 === 0 ? '#ffff00' : '#00ffff';
+                ctx.fillText(b.ch, lx, ly);
+            });
+
+            [BTN_PLAY, BTN_MAKE].forEach(btn => {
+                ctx.fillStyle = '#09090f';
+                ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+                ctx.strokeStyle = btn.color;
+                ctx.lineWidth = 3;
+                ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
+
+                ctx.fillStyle = btn.color;
+                ctx.font = `bold 20px ${FONT_FAMILY}`;
+                ctx.fillText(btn.label, btn.x + btn.w / 2, btn.y + 31);
+            });
+
+            ctx.fillStyle = '#dddddd';
+            ctx.font = `12px ${FONT_FAMILY}`;
+            ctx.fillText('PRESS [Z] TO PLAY  •  PRESS [TAB] TO MAKE', V_WIDTH / 2, 344);
+            ctx.textAlign = 'left';
+
+            ctx.restore();
+        },
+        onPointerDown(vx, vy) {
+            if (!titleActive || transitioningTo) return false;
+            const hit = (b) => vx >= b.x && vx <= b.x + b.w && vy >= b.y && vy <= b.y + b.h;
+
+            if (hit(BTN_PLAY)) {
+                launchFromTitle('PLAY');
+                return true;
+            }
+            if (hit(BTN_MAKE)) {
+                launchFromTitle('MAKE');
+                return true;
+            }
+
+            for (const b of letterBoxes) {
+                if (b._hitW && vx >= b._hitX && vx <= b._hitX + b._hitW && vy >= b._hitY && vy <= b._hitY + b._hitH) {
+                    triggerLetterBounce(b.idx);
+                    return true;
+                }
+            }
+            return true;
+        },
+        onKeyDown(e) {
+            if (!titleActive || transitioningTo) return false;
+            const k = e.key.toLowerCase();
+            if (k === 'z' || k === 'enter') {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                launchFromTitle('PLAY');
+                return true;
+            }
+            if (k === 'tab' || k === 'f2') {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                launchFromTitle('MAKE');
+                return true;
+            }
+            return false;
+        }
+    });
+
+    window.showTitleSequence = function () {
+        titleActive = true;
+        transitioningTo = null;
+        titleAnimT = 0;
+        DTM_LAYERS.setEnabled('titleLayer', true);
+    };
+
+    const _baseUpdate = update;
+    update = function () {
+        _baseUpdate();
+        for (const layer of layers) {
+            if (layer.enabled && layer.id !== 'playLayer' && typeof layer.update === 'function') {
+                layer.update();
+            }
+        }
+    };
+
+    const _baseRender = render;
+    render = function () {
+        _baseRender();
+        ctx.save();
+        ctx.translate(offsetX, offsetY);
+        ctx.scale(scale, scale);
+        for (const layer of layers) {
+            if (layer.enabled && layer.id !== 'playLayer' && typeof layer.render === 'function') {
+                layer.render();
+            }
+        }
+        ctx.restore();
+    };
+
+    canvas.addEventListener('pointerdown', (e) => {
+        if (!titleActive) return;
+        const dpr = window.devicePixelRatio || 1;
+        const vx = (e.clientX * dpr - offsetX) / scale;
+        const vy = (e.clientY * dpr - offsetY) / scale;
+        for (let i = layers.length - 1; i >= 0; i--) {
+            const layer = layers[i];
+            if (layer.enabled && typeof layer.onPointerDown === 'function') {
+                if (layer.onPointerDown(vx, vy, e)) {
+                    e.stopImmediatePropagation();
+                    return;
+                }
+            }
+        }
+    }, true);
+
+    window.addEventListener('keydown', (e) => {
+        if (!titleActive) return;
+        for (let i = layers.length - 1; i >= 0; i--) {
+            const layer = layers[i];
+            if (layer.enabled && typeof layer.onKeyDown === 'function') {
+                if (layer.onKeyDown(e)) return;
+            }
+        }
+    }, true);
 })();
