@@ -6915,6 +6915,12 @@ const DFM = (function () {
         ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 4; ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
     }
 
+    // Title logo (DFM.png). Falls back to the old text banner if the file can't be loaded.
+    const logo = { img: new Image(), ok: false, sx: 35, sy: 33, sw: 1010, sh: 217 };
+    logo.img.onload = () => { logo.ok = true; };
+    logo.img.onerror = () => console.warn('Title logo not found, using the text banner. Put DFM.png in', ASSET_BASE);
+    logo.img.src = ASSET_BASE + 'DFM.png';
+
     function drawTitle() {
         const ex = ui.exit, p = ex ? Math.min(1, ex.t / 24) : 0;
         // the middle of the screen stays clear so you can watch the SOUL weave through the demo attacks
@@ -6926,8 +6932,15 @@ const DFM = (function () {
         const g = ctx.createLinearGradient(0, 0, 0, 130);
         g.addColorStop(0, 'rgba(0,0,0,0.65)'); g.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = g; ctx.fillRect(0, 0, W, 130);
-        bouncyText('DELTARUNE', W / 2, 76, 46, '#ffe14d', '#a3002e', 2.5, 0.55, bounce);
-        bouncyText('FIGHT MAKER', W / 2, 106, 24, '#4de1ff', '#0b2f8a', 2, 0.7, bounce);
+        if (logo.ok) {
+            // custom logo: crop to the visible pixels, centre it, keep it crisp, bob with the same bounce
+            const lw = 330, lh = lw * logo.sh / logo.sw;
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(logo.img, logo.sx, logo.sy, logo.sw, logo.sh, Math.round(W / 2 - lw / 2), Math.round(14 - bounce), lw, Math.round(lh));
+        } else {
+            bouncyText('DELTARUNE', W / 2, 76, 46, '#ffe14d', '#a3002e', 2.5, 0.55, bounce);
+            bouncyText('FIGHT MAKER', W / 2, 106, 24, '#4de1ff', '#0b2f8a', 2, 0.7, bounce);
+        }
         ctx.restore();
         // buttons live on a band along the bottom
         ctx.save();
