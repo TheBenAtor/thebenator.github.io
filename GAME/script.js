@@ -610,12 +610,53 @@ const audioPrefs = { muted: false };
 try { audioPrefs.muted = localStorage.getItem('battleMuted') === '1'; } catch (_) {}
 
 let audioCtx = null, masterGain = null, musicGain = null, sfxGain = null;
+let musicLofiEnabled = false;
+let lofiHpFilter = null, lofiLpFilter = null, lofiShaper = null, lofiTrimGain = null;
 const audioCache = new Map(); // mod path -> Promise<AudioBuffer|null>
 const sfxOverrides = new Map(); // sound name -> AudioBuffer | 'none'
 const baseCache = new Map(); // sound name -> Promise<AudioBuffer|null>
 const baseSfx = new Map(); // sound name -> AudioBuffer from GAME/ASSETS
 let musicSource = null, musicKey = null, musicToken = 0;
 let muteNoticeFrames = 0;
+
+function makeLofiCurve(amount = 14) {
+    const samples = 256;
+    const curve = new Float32Array(samples);
+    for (let i = 0; i < samples; i++) {
+        const x = (i * 2) / samples - 1;
+        curve[i] = ((Math.PI + amount) * x) / (Math.PI + amount * Math.abs(x));
+    }
+    return curve;
+}
+
+function rewireMusicBus() {
+    if (!musicGain || !masterGain || !audioCtx) return;
+    musicGain.disconnect();
+    if (musicLofiEnabled && lofiHpFilter && lofiLpFilter && lofiShaper && lofiTrimGain) {
+        musicGain.connect(lofiHpFilter);
+        lofiHpFilter.connect(lofiLpFilter);
+        lofiLpFilter.connect(lofiShaper);
+        lofiShaper.connect(lofiTrimGain);
+        lofiTrimGain.connect(masterGain);
+    } else {
+        musicGain.connect(masterGain);
+    }
+}
+
+function setMusicLofi(enabled) {
+    musicLofiEnabled = Boolean(enabled);
+    getAudioContext();
+    rewireMusicBus();
+    if (lofiLpFilter && audioCtx) {
+        lofiLpFilter.frequency.setTargetAtTime(musicLofiEnabled ? 1250 : 20000, audioCtx.currentTime, 0.03);
+    }
+    if (lofiTrimGain && audioCtx) {
+        lofiTrimGain.gain.setTargetAtTime(musicLofiEnabled ? 0.85 : 1.0, audioCtx.currentTime, 0.03);
+    }
+}
+
+window.setMusicLofi = setMusicLofi;
+window.isMusicLofi = () => musicLofiEnabled;
 
 function getAudioContext() {
     if (audioCtx) return audioCtx;
@@ -626,7 +667,25 @@ function getAudioContext() {
     musicGain = audioCtx.createGain();
     sfxGain = audioCtx.createGain();
     masterGain.gain.value = audioPrefs.muted ? 0 : 1;
-    musicGain.connect(masterGain);
+
+    lofiHpFilter = audioCtx.createBiquadFilter();
+    lofiHpFilter.type = 'highpass';
+    lofiHpFilter.frequency.value = 110;
+    lofiHpFilter.Q.value = 0.7;
+
+    lofiLpFilter = audioCtx.createBiquadFilter();
+    lofiLpFilter.type = 'lowpass';
+    lofiLpFilter.frequency.value = musicLofiEnabled ? 1250 : 20000;
+    lofiLpFilter.Q.value = 0.8;
+
+    lofiShaper = audioCtx.createWaveShaper();
+    lofiShaper.curve = makeLofiCurve(14);
+    lofiShaper.oversample = '2x';
+
+    lofiTrimGain = audioCtx.createGain();
+    lofiTrimGain.gain.value = musicLofiEnabled ? 0.85 : 1.0;
+
+    rewireMusicBus();
     sfxGain.connect(masterGain);
     masterGain.connect(audioCtx.destination);
     return audioCtx;
@@ -4463,9 +4522,10 @@ Promise.all([
     // --- Toggle Mode ---
     function setMakerMode(enabled) {
         window.__makerMode = enabled;
+        if (typeof window.setMusicLofi === 'function') window.setMusicLofi(enabled);
         ui.style.display = enabled ? 'block' : 'none';
         const _tl = _titleLayerRef();
-    playBadge.style.display = (enabled || (_tl && _tl.enabled)) ? 'none' : 'inline-flex';
+        playBadge.style.display = (enabled || (_tl && _tl.enabled)) ? 'none' : 'inline-flex';
         playSfx(enabled ? 'menu_select' : 'attack_start');
 
         if (enabled) {
@@ -5002,31 +5062,25 @@ Promise.all([
                         </div>
                         <div class="dtm-field">
                             <label>Dialogue</label>
-                            <input type="text" id="atk-dlg" value="${curMeta.dialogue || ''}" placeholder="Optional pre-attack line...">
+                            <input type="text" id="atk-dlg" value="${curMeta.dialogue || ''}" placeholder="Line spoken before attack...">
                         </div>
                     </div>
-                ` : `
-                    <div style="display:flex; gap:8px; align-items:center; padding:6px; border:1px dashed #444;">
-                        <span style="font-size:11px; color:#aaa; flex:1;">No attacks in Turn ${selectedTurn} yet.</span>
-                        <button class="dtm-btn play" id="empty-open-bm">★ OPEN BULLET MAKER</button>
-                    </div>
-                `}
+                ` : ''}
             `;
 
-            colAttacks.querySelectorAll('[data-turn]').forEach(b => {
-                b.onclick = () => {
-                    selectedTurn = Number(b.dataset.turn);
-                    selectedAttackFile = '';
+            colAttacks.querySelectorAll('[data-turn]').forEach(btn => {
+                btn.onclick = () => {
+                    selectedTurn = Number(btn.dataset.turn);
                     playSfx('menu_move');
                     renderActiveTabDock();
                 };
             });
 
             colAttacks.querySelector('#t1-add-turn').onclick = () => {
-                const next = turns.length + 1;
-                phaseAttacks.turns[next] = [];
-                phaseAttacks.maxTurn = next;
-                selectedTurn = next;
+                const nextTurn = (turns[turns.length - 1] || 0) + 1;
+                phaseAttacks.turns[nextTurn] = [];
+                phaseAttacks.maxTurn = Math.max(phaseAttacks.maxTurn, nextTurn);
+                selectedTurn = nextTurn;
                 selectedAttackFile = '';
                 playSfx('menu_select');
                 renderActiveTabDock();
@@ -5036,12 +5090,10 @@ Promise.all([
             if (delTurnBtn) {
                 delTurnBtn.onclick = () => {
                     if (turns.length <= 1) return;
-                    const remaining = turns.filter(t => t !== selectedTurn);
-                    const reindexed = {};
-                    remaining.forEach((oldT, idx) => { reindexed[idx + 1] = phaseAttacks.turns[oldT] || []; });
-                    phaseAttacks.turns = reindexed;
-                    phaseAttacks.maxTurn = remaining.length;
-                    selectedTurn = Math.min(selectedTurn, remaining.length);
+                    delete phaseAttacks.turns[selectedTurn];
+                    const rem = Object.keys(phaseAttacks.turns).map(Number).sort((a, b) => a - b);
+                    phaseAttacks.maxTurn = rem[rem.length - 1] || 1;
+                    selectedTurn = rem[0] || 1;
                     selectedAttackFile = '';
                     playSfx('menu_back');
                     renderActiveTabDock();
@@ -5057,21 +5109,24 @@ Promise.all([
             });
 
             colAttacks.querySelector('#t1-add-atk-card').onclick = () => {
-                const base = `attack_p${curPhase.num}_t${selectedTurn}_${pool.length + 1}.gif`;
-                phaseAttacks.turns[selectedTurn] = phaseAttacks.turns[selectedTurn] || [];
-                phaseAttacks.turns[selectedTurn].push(base);
+                const existing = Object.keys(cfg.attackMeta);
+                const candidate = existing.length > 0 ? existing[0] : `attack_t${selectedTurn}_${pool.length + 1}.gif`;
+                const list = phaseAttacks.turns[selectedTurn] || [];
+                list.push(candidate);
+                phaseAttacks.turns[selectedTurn] = list;
                 phaseAttacks.maxTurn = Math.max(phaseAttacks.maxTurn, selectedTurn);
-                cfg.attackMeta[base.toLowerCase()] = {
-                    file: base, damage: 18, duration: 480,
-                    boxW: cfg.arena.w || 180, boxH: cfg.arena.h || 150
-                };
-                selectedAttackFile = base;
+                selectedAttackFile = candidate;
                 playSfx('menu_select');
                 renderActiveTabDock();
             };
 
             if (curMeta) {
-                colAttacks.querySelector('#atk-open-bm').onclick = () => toggleBulletMaker(true);
+                colAttacks.querySelector('#atk-open-bm').onclick = () => {
+                    bm._saveName = selectedAttackFile.replace(/\.(gif|png)$/i, '');
+                    bm.damage = curMeta.damage ?? 18;
+                    bm.duration = curMeta.duration ?? 480;
+                    toggleBulletMaker(true);
+                };
                 colAttacks.querySelector('#atk-remove').onclick = () => {
                     const list = phaseAttacks.turns[selectedTurn] || [];
                     const idx = list.indexOf(selectedAttackFile);
@@ -5082,7 +5137,7 @@ Promise.all([
                 };
                 colAttacks.querySelector('#atk-fname').onchange = e => {
                     const nextName = e.target.value.trim();
-                    if (!nextName || nextName === selectedAttackFile) return;
+                    if (!nextName) return;
                     const list = phaseAttacks.turns[selectedTurn] || [];
                     const idx = list.indexOf(selectedAttackFile);
                     if (idx !== -1) list[idx] = nextName;
@@ -5090,98 +5145,109 @@ Promise.all([
                     selectedAttackFile = nextName;
                     renderActiveTabDock();
                 };
-                colAttacks.querySelector('#atk-dmg').oninput = e => { curMeta.damage = Number(e.target.value) || 18; };
-                colAttacks.querySelector('#atk-dur').oninput = e => { curMeta.duration = Number(e.target.value) || 480; };
+                colAttacks.querySelector('#atk-dmg').oninput = e => { curMeta.damage = Number(e.target.value) || 0; };
+                colAttacks.querySelector('#atk-dur').oninput = e => { curMeta.duration = Math.max(30, Number(e.target.value) || 300); };
                 colAttacks.querySelector('#atk-bw').oninput = e => {
-                    curMeta.boxW = Number(e.target.value) || 180;
-                    cfg.arena.w = curMeta.boxW;
-                    syncRuntimeToConfig();
+                    curMeta.boxW = Math.max(48, Math.min(580, Number(e.target.value) || 180));
+                    targetArena.w = curMeta.boxW; snapArenaToTarget();
                 };
                 colAttacks.querySelector('#atk-bh').oninput = e => {
-                    curMeta.boxH = Number(e.target.value) || 150;
-                    cfg.arena.h = curMeta.boxH;
-                    syncRuntimeToConfig();
+                    curMeta.boxH = Math.max(48, Math.min(245, Number(e.target.value) || 150));
+                    targetArena.h = curMeta.boxH; snapArenaToTarget();
                 };
                 colAttacks.querySelector('#atk-dlg').oninput = e => { curMeta.dialogue = e.target.value; };
-            } else {
-                colAttacks.querySelector('#empty-open-bm').onclick = () => toggleBulletMaker(true);
             }
 
             expCols.appendChild(colPhase);
             expCols.appendChild(colAttacks);
+            return;
         }
 
         // --------------------------------------------------------------------
         // TAB 2: PARTY & ENEMIES
         // --------------------------------------------------------------------
-        else if (activePanelTab === 1) {
-            const cols = document.createElement('div');
-            cols.className = 'dtm-deck-cols';
+        if (activePanelTab === 1) {
+            dockDeck.innerHTML = `<div class="dtm-deck-cols" id="t2-cols"></div>`;
+            const t2Cols = dockDeck.querySelector('#t2-cols');
 
-            cfg.party[selectedPartyId] = cfg.party[selectedPartyId] || {};
-            const p = cfg.party[selectedPartyId];
-
-            const col1 = document.createElement('div');
-            col1.className = 'dtm-col';
-            col1.innerHTML = `
+            // Left Column: Party Member Stats & Colors
+            const p = cfg.party[selectedPartyId] || cfg.party.kris;
+            const colParty = document.createElement('div');
+            colParty.className = 'dtm-col';
+            colParty.innerHTML = `
                 <div class="dtm-sec-title"><span>PARTY STATS</span></div>
                 <div class="dtm-chip-row">
                     ${['kris', 'susie', 'ralsei'].map(id => `<button class="dtm-chip ${id===selectedPartyId?'active':''}" data-pid="${id}">${id.toUpperCase()}</button>`).join('')}
                 </div>
                 <div class="dtm-field"><label>Max HP</label><input type="number" id="p-hp" value="${p.maxHp ?? 90}"></div>
-                <div class="dtm-field"><label>Attack</label><input type="number" id="p-atk" value="${p.power ?? 35}"></div>
-                <div class="dtm-field"><label>Def / Mag</label>
+                <div class="dtm-field"><label>ATK / DEF</label>
+                    <input type="number" id="p-atk" value="${p.power ?? 35}" title="Attack Power">
                     <input type="number" id="p-def" value="${p.def ?? 0}" title="Defense">
-                    <input type="number" id="p-mag" value="${p.magic ?? 10}" title="Magic">
+                </div>
+                <div class="dtm-field"><label>Magic / Color</label>
+                    <input type="number" id="p-mag" value="${p.magic ?? 0}" title="Magic">
+                    <input type="color" id="p-col" value="${p.color || '#00ffff'}" style="max-width:48px; padding:2px;">
                 </div>
             `;
-            col1.querySelectorAll('[data-pid]').forEach(b => b.onclick = () => { selectedPartyId = b.dataset.pid; renderActiveTabDock(); });
-            col1.querySelector('#p-hp').oninput = e => { p.maxHp = Number(e.target.value); syncRuntimeToConfig(); };
-            col1.querySelector('#p-atk').oninput = e => { p.power = Number(e.target.value); syncRuntimeToConfig(); };
-            col1.querySelector('#p-def').oninput = e => { p.def = Number(e.target.value); syncRuntimeToConfig(); };
-            col1.querySelector('#p-mag').oninput = e => { p.magic = Number(e.target.value); syncRuntimeToConfig(); };
+            colParty.querySelectorAll('[data-pid]').forEach(b => {
+                b.onclick = () => { selectedPartyId = b.dataset.pid; playSfx('menu_move'); renderActiveTabDock(); };
+            });
+            colParty.querySelector('#p-hp').oninput = e => { p.maxHp = Math.max(1, Number(e.target.value) || 1); syncRuntimeToConfig(); };
+            colParty.querySelector('#p-atk').oninput = e => { p.power = Number(e.target.value) || 0; syncRuntimeToConfig(); };
+            colParty.querySelector('#p-def').oninput = e => { p.def = Number(e.target.value) || 0; syncRuntimeToConfig(); };
+            colParty.querySelector('#p-mag').oninput = e => { p.magic = Number(e.target.value) || 0; syncRuntimeToConfig(); };
+            colParty.querySelector('#p-col').oninput = e => { p.color = e.target.value; syncRuntimeToConfig(); };
 
+            // Right Column: Enemies / Bosses & Arena Box
             if (selectedEnemyIdx >= cfg.enemies.length) selectedEnemyIdx = 0;
             const en = cfg.enemies[selectedEnemyIdx];
-            const col2 = document.createElement('div');
-            col2.className = 'dtm-col';
-            col2.innerHTML = `
+
+            const colEnemy = document.createElement('div');
+            colEnemy.className = 'dtm-col';
+            colEnemy.innerHTML = `
                 <div class="dtm-sec-title">
-                    <span>ENEMIES (DRAG ON STAGE)</span>
-                    <button class="dtm-btn" id="t2-add-en">+ ENEMY</button>
+                    <span>ENEMIES & ARENA</span>
+                    <div style="display:flex; gap:4px;">
+                        <button class="dtm-btn" id="en-add">+ ENEMY</button>
+                        ${cfg.enemies.length > 1 ? `<button class="dtm-btn danger" id="en-del">DEL</button>` : ''}
+                    </div>
                 </div>
                 <div class="dtm-chip-row">
-                    ${cfg.enemies.map((e, idx) => `<button class="dtm-chip ${idx===selectedEnemyIdx?'active':''}" data-eidx="${idx}">${e.name}</button>`).join('')}
-                    ${cfg.enemies.length > 1 ? `<button class="dtm-btn danger" id="t2-del-en">DEL</button>` : ''}
+                    ${cfg.enemies.map((e, i) => `<button class="dtm-chip ${i===selectedEnemyIdx?'active':''}" data-eidx="${i}">${e.name}</button>`).join('')}
                 </div>
                 ${en ? `
                     <div class="dtm-field"><label>Name / HP</label>
                         <input type="text" id="en-name" value="${en.name}">
                         <input type="number" id="en-hp" value="${en.hp}" style="max-width:74px;">
                     </div>
-                    <div class="dtm-field"><label>Sprite</label>
-                        <input type="text" id="en-spr" value="${en.sprite || ''}" placeholder="boss.gif / sheet.png">
-                        <input type="number" step="0.5" id="en-scl" value="${en.scale || 2}" style="max-width:56px;" title="Scale">
-                    </div>
-                    <div class="dtm-field"><label>ACTs</label>
-                        <input type="text" id="en-acts" value="${(en.acts || []).join(', ')}" placeholder="Check, Flatter">
+                    <div class="dtm-field"><label>Sprite / X,Y</label>
+                        <input type="text" id="en-spr" value="${en.sprite || ''}" placeholder="boss.gif">
+                        <input type="number" id="en-x" value="${en.x}" style="max-width:56px;">
+                        <input type="number" id="en-y" value="${en.y}" style="max-width:56px;">
                     </div>
                 ` : ''}
+                <div class="dtm-field"><label>Arena W × H</label>
+                    <input type="number" id="ar-w" value="${cfg.arena.w}">
+                    <input type="number" id="ar-h" value="${cfg.arena.h}">
+                </div>
             `;
-            col2.querySelectorAll('[data-eidx]').forEach(b => b.onclick = () => { selectedEnemyIdx = Number(b.dataset.eidx); renderActiveTabDock(); });
-            col2.querySelector('#t2-add-en').onclick = () => {
+
+            colEnemy.querySelectorAll('[data-eidx]').forEach(b => {
+                b.onclick = () => { selectedEnemyIdx = Number(b.dataset.eidx); playSfx('menu_move'); renderActiveTabDock(); };
+            });
+            colEnemy.querySelector('#en-add').onclick = () => {
                 cfg.enemies.push({
-                    name: 'Enemy ' + (cfg.enemies.length + 1), hp: 120, def: 0,
-                    x: 460, y: 50 + cfg.enemies.length * 60, scale: 2,
-                    sprite: '', frameW: 0, frameH: 0, fps: 8, anims: {},
-                    flavor: ['* A new foe draws near!'], acts: ['Check', 'Flatter'], canTire: true
+                    name: `Enemy ${cfg.enemies.length + 1}`, hp: 120, def: 0,
+                    x: 450, y: 50 + cfg.enemies.length * 65, scale: 2,
+                    sprite: '', flavor: ['* A new foe appears!'], acts: ['Check', 'Flatter'], canTire: true
                 });
                 selectedEnemyIdx = cfg.enemies.length - 1;
                 initBattle();
                 renderActiveTabDock();
             };
-            if (col2.querySelector('#t2-del-en')) {
-                col2.querySelector('#t2-del-en').onclick = () => {
+            const enDelBtn = colEnemy.querySelector('#en-del');
+            if (enDelBtn) {
+                enDelBtn.onclick = () => {
                     cfg.enemies.splice(selectedEnemyIdx, 1);
                     selectedEnemyIdx = 0;
                     initBattle();
@@ -5189,980 +5255,442 @@ Promise.all([
                 };
             }
             if (en) {
-                col2.querySelector('#en-name').oninput = e => { en.name = e.target.value; syncRuntimeToConfig(); };
-                col2.querySelector('#en-hp').oninput = e => { en.hp = Number(e.target.value); syncRuntimeToConfig(); };
-                col2.querySelector('#en-spr').onchange = e => { en.sprite = e.target.value.trim(); syncRuntimeToConfig(); };
-                col2.querySelector('#en-scl').oninput = e => { en.scale = Number(e.target.value) || 2; syncRuntimeToConfig(); };
-                col2.querySelector('#en-acts').oninput = e => {
-                    en.acts = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
-                    en.acts.forEach(a => {
-                        if (!cfg.acts[a.toLowerCase()]) cfg.acts[a.toLowerCase()] = { name: a, mercy: 50, tired: false, text: `* You used ${a}!` };
-                    });
-                    syncRuntimeToConfig();
-                };
+                colEnemy.querySelector('#en-name').oninput = e => { en.name = e.target.value; syncRuntimeToConfig(); };
+                colEnemy.querySelector('#en-hp').oninput = e => { en.hp = Math.max(1, Number(e.target.value) || 1); syncRuntimeToConfig(); };
+                colEnemy.querySelector('#en-spr').onchange = e => { en.sprite = e.target.value; syncRuntimeToConfig(); };
+                colEnemy.querySelector('#en-x').oninput = e => { en.x = Number(e.target.value) || 0; syncRuntimeToConfig(); };
+                colEnemy.querySelector('#en-y').oninput = e => { en.y = Number(e.target.value) || 0; syncRuntimeToConfig(); };
             }
+            colEnemy.querySelector('#ar-w').oninput = e => { cfg.arena.w = Math.max(48, Math.min(580, Number(e.target.value) || 180)); syncRuntimeToConfig(); };
+            colEnemy.querySelector('#ar-h').oninput = e => { cfg.arena.h = Math.max(48, Math.min(245, Number(e.target.value) || 150)); syncRuntimeToConfig(); };
 
-            cols.appendChild(col1);
-            cols.appendChild(col2);
-            dockDeck.appendChild(cols);
+            t2Cols.appendChild(colParty);
+            t2Cols.appendChild(colEnemy);
+            return;
         }
 
         // --------------------------------------------------------------------
-        // TAB 3: FILE MANAGEMENT
+        // TAB 3: FILE MANAGEMENT (ASSETS, AUDIO & .INI EXPORT/IMPORT)
         // --------------------------------------------------------------------
-        else if (activePanelTab === 2) {
-            const cols = document.createElement('div');
-            cols.className = 'dtm-deck-cols';
+        if (activePanelTab === 2) {
+            dockDeck.innerHTML = `<div class="dtm-deck-cols" id="t3-cols"></div>`;
+            const t3Cols = dockDeck.querySelector('#t3-cols');
 
-            const col1 = document.createElement('div');
-            col1.className = 'dtm-col';
-            col1.innerHTML = `
-                <div class="dtm-sec-title"><span>MOD ASSETS & STAGE</span></div>
-                <div class="dtm-field">
-                    <label>Load Files</label>
-                    <input type="file" id="t3-files" multiple>
-                </div>
-                <div class="dtm-field">
-                    <label>Background</label>
-                    <input type="text" id="t3-bg" value="${cfg.background || ''}" placeholder="bg.gif">
-                </div>
-                <div class="dtm-field">
-                    <label>Music</label>
-                    <input type="text" id="t3-mus" value="${cfg.audio.music || ''}" placeholder="theme.ogg">
+            const colFiles = document.createElement('div');
+            colFiles.className = 'dtm-col';
+            colFiles.innerHTML = `
+                <div class="dtm-sec-title"><span>MOD ASSETS & AUDIO</span></div>
+                <div class="dtm-field"><label>Background</label><input type="text" id="fm-bg" value="${cfg.background || ''}" placeholder="BG/room.gif"></div>
+                <div class="dtm-field"><label>Base Music</label><input type="text" id="fm-mus" value="${cfg.audio?.music || ''}" placeholder="AUDIO/theme.ogg"></div>
+                <div class="dtm-field"><label>Mus / SFX Vol</label>
+                    <input type="number" step="0.05" min="0" max="1" id="fm-mvol" value="${cfg.audio?.musicvolume ?? 0.45}">
+                    <input type="number" step="0.05" min="0" max="1" id="fm-svol" value="${cfg.audio?.sfxvolume ?? 0.7}">
                 </div>
                 <div style="display:flex; gap:6px; margin-top:auto;">
-                    <button class="dtm-btn play" id="t3-export" style="flex:1;">DOWNLOAD encounter.ini</button>
-                    <button class="dtm-btn" id="t3-restart">RESTART</button>
+                    <button class="dtm-btn" id="fm-pick-folder" style="flex:1;">LOAD FOLDER</button>
+                    <button class="dtm-btn" id="fm-pick-ini" style="flex:1;">LOAD .INI</button>
                 </div>
             `;
-            col1.querySelector('#t3-files').onchange = (ev) => {
-                for (const f of ev.target.files) modFiles.set(normalizeModPath(f.name), f);
-                assetCache.clear();
-                audioCache.clear();
-                playSfx('spare');
-                renderActiveTabDock();
-            };
-            col1.querySelector('#t3-bg').onchange = e => { cfg.background = e.target.value.trim(); setBattleBackground(cfg.background); };
-            col1.querySelector('#t3-mus').onchange = e => { cfg.audio.music = e.target.value.trim(); playMusic(cfg.audio.music, true); };
-            col1.querySelector('#t3-export').onclick = () => {
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(new Blob([serializeIni(cfg)], { type: 'text/plain' }));
-                a.download = 'encounter.ini';
-                a.click();
-            };
-            col1.querySelector('#t3-restart').onclick = () => { initBattle(); renderActiveTabDock(); };
+            colFiles.querySelector('#fm-bg').onchange = e => { cfg.background = e.target.value; setBattleBackground(cfg.background || null); };
+            colFiles.querySelector('#fm-mus').onchange = e => { cfg.audio.music = e.target.value; playMusic(cfg.audio.music, true); };
+            colFiles.querySelector('#fm-mvol').oninput = e => { cfg.audio.musicvolume = Number(e.target.value); if (musicGain) musicGain.gain.value = cfg.audio.musicvolume; };
+            colFiles.querySelector('#fm-svol').oninput = e => { cfg.audio.sfxvolume = Number(e.target.value); if (sfxGain) sfxGain.gain.value = cfg.audio.sfxvolume; };
 
-            const col2 = document.createElement('div');
-            col2.className = 'dtm-col';
-            col2.innerHTML = `
-                <div class="dtm-sec-title"><span>LIVE ENCOUNTER.INI (PASTE OR EDIT)</span></div>
-                <textarea id="t3-ini" style="flex:1; width:100%; background:#08080c; color:#0f0; border:2px solid #444; font-size:11px; resize:none;"></textarea>
-            `;
-            const ta = col2.querySelector('#t3-ini');
-            ta.value = serializeIni(cfg);
-            ta.onchange = () => {
-                loadedModConfig = parseEncounterIni(ta.value);
+            const folderInput = document.createElement('input');
+            folderInput.type = 'file'; folderInput.webkitdirectory = true; folderInput.multiple = true;
+            folderInput.onchange = async e => {
+                if (!e.target.files.length) return;
+                const iniFile = registerModFileList(e.target.files);
+                if (iniFile) loadedModConfig = parseEncounterIni(await iniFile.text());
                 initBattle();
                 renderActiveTabDock();
             };
 
-            cols.appendChild(col1);
-            cols.appendChild(col2);
-            dockDeck.appendChild(cols);
+            const iniInput = document.createElement('input');
+            iniInput.type = 'file'; iniInput.accept = '.ini,.txt';
+            iniInput.onchange = async e => {
+                if (!e.target.files[0]) return;
+                loadedModConfig = parseEncounterIni(await e.target.files[0].text());
+                initBattle();
+                renderActiveTabDock();
+            };
+
+            colFiles.querySelector('#fm-pick-folder').onclick = () => folderInput.click();
+            colFiles.querySelector('#fm-pick-ini').onclick = () => iniInput.click();
+
+            const colIni = document.createElement('div');
+            colIni.className = 'dtm-col';
+            colIni.innerHTML = `
+                <div class="dtm-sec-title"><span>ENCOUNTER.INI EXPORT</span></div>
+                <textarea id="fm-ini-out" style="flex:1; width:100%; background:#08080c; color:#00ff21; border:2px solid #444; font-size:11px; padding:6px; resize:none;">${serializeEncounterIni(cfg)}</textarea>
+                <div style="display:flex; gap:6px;">
+                    <button class="dtm-btn play" id="fm-dl-ini" style="flex:1;">DOWNLOAD INI</button>
+                    <button class="dtm-btn" id="fm-apply-ini" style="flex:1;">APPLY TEXT</button>
+                </div>
+            `;
+            colIni.querySelector('#fm-dl-ini').onclick = () => {
+                const blob = new Blob([colIni.querySelector('#fm-ini-out').value], { type: 'text/plain' });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = 'encounter.ini';
+                a.click();
+            };
+            colIni.querySelector('#fm-apply-ini').onclick = () => {
+                loadedModConfig = parseEncounterIni(colIni.querySelector('#fm-ini-out').value);
+                initBattle();
+                renderActiveTabDock();
+            };
+
+            t3Cols.appendChild(colFiles);
+            t3Cols.appendChild(colIni);
         }
     }
 
-    // --- Coordinate Helpers ---
-    function screenToVirtual(clientX, clientY) {
-        const dpr = window.devicePixelRatio || 1;
-        return {
-            x: (clientX * dpr - offsetX) / scale,
-            y: (clientY * dpr - offsetY) / scale
-        };
+    function serializeEncounterIni(cfg) {
+        const lines = ['[BATTLE]'];
+        if (cfg.background) lines.push(`background = ${cfg.background}`);
+        if (cfg.victoryText) lines.push(`victoryText = ${cfg.victoryText}`);
+        if (cfg.gameOverText) lines.push(`gameOverText = ${cfg.gameOverText}`);
+        lines.push('', '[ARENA]', `w = ${cfg.arena.w}`, `h = ${cfg.arena.h}`);
+        lines.push('', '[AUDIO]', `music = ${cfg.audio.music || ''}`, `musicVolume = ${cfg.audio.musicvolume ?? 0.45}`, `sfxVolume = ${cfg.audio.sfxvolume ?? 0.7}`);
+
+        for (const [id, p] of Object.entries(cfg.party || {})) {
+            lines.push('', `[PARTY_${id.toUpperCase()}]`);
+            if (p.maxHp !== undefined) lines.push(`maxHp = ${p.maxHp}`);
+            if (p.power !== undefined) lines.push(`power = ${p.power}`);
+            if (p.def !== undefined) lines.push(`def = ${p.def}`);
+            if (p.magic !== undefined) lines.push(`magic = ${p.magic}`);
+            if (p.color) lines.push(`color = ${p.color}`);
+        }
+
+        (cfg.enemies || []).forEach(en => {
+            lines.push('', '[ENEMY]', `name = ${en.name}`, `hp = ${en.hp}`, `def = ${en.def || 0}`, `x = ${en.x}`, `y = ${en.y}`, `scale = ${en.scale || 2}`);
+            if (en.sprite) lines.push(`sprite = ${en.sprite}`);
+            if (en.acts && en.acts.length) lines.push(`acts = ${en.acts.join(', ')}`);
+        });
+
+        (cfg.phases || []).forEach(ph => {
+            lines.push('', `[PHASE_${ph.num}]`);
+            if (ph.trigger) lines.push(`trigger = ${ph.trigger}`);
+            if (ph.dialogue) lines.push(`dialogue = ${ph.dialogue}`);
+            if (ph.music) lines.push(`music = ${ph.music}`);
+            if (ph.boss_anim) lines.push(`boss_anim = ${ph.boss_anim}`);
+
+            if (ph.attacks && ph.attacks.turns) {
+                lines.push('', `[PHASE_${ph.num}_ATTACKS]`, `loop = ${ph.attacks.loop ?? 'last'}`);
+                Object.keys(ph.attacks.turns).map(Number).sort((a, b) => a - b).forEach(t => {
+                    lines.push(`${t} = ${(ph.attacks.turns[t] || []).join(', ')}`);
+                });
+            }
+        });
+
+        for (const [k, m] of Object.entries(cfg.attackMeta || {})) {
+            lines.push('', `[ATTACK:${m.file || k}]`);
+            if (m.file) lines.push(`file = ${m.file}`);
+            if (m.damage !== undefined) lines.push(`damage = ${m.damage}`);
+            if (m.duration !== undefined) lines.push(`duration = ${m.duration}`);
+            if (m.fps) lines.push(`fps = ${m.fps}`);
+            if (m.boxW) lines.push(`boxW = ${m.boxW}`);
+            if (m.boxH) lines.push(`boxH = ${m.boxH}`);
+            if (m.dialogue) lines.push(`dialogue = ${m.dialogue}`);
+        }
+
+        return lines.join('\n');
     }
-    const snapVal = v => snapToGrid ? Math.round(v / 5) * 5 : Math.round(v);
-    const pointInRect = (px, py, rx, ry, rw, rh) => px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
+
+    // ========================================================================
+    // MATH BULLET SIMULATION & PLAYTEST
+    // ========================================================================
+    function stepMathBullets(simBullets, tick) {
+        for (const em of bm.emitters) {
+            if (tick % em.interval !== 0) continue;
+            if (em.pattern === 'radial') {
+                for (let i = 0; i < em.count; i++) {
+                    const ang = (i / em.count) * Math.PI * 2;
+                    simBullets.push({ x: em.x, y: em.y, vx: Math.cos(ang) * em.speed, vy: Math.sin(ang) * em.speed, r: em.size, color: em.color });
+                }
+            } else if (em.pattern === 'spiral') {
+                for (let i = 0; i < em.count; i++) {
+                    const ang = tick * 0.14 + (i / em.count) * Math.PI * 2;
+                    simBullets.push({ x: em.x, y: em.y, vx: Math.cos(ang) * em.speed, vy: Math.sin(ang) * em.speed, r: em.size, color: em.color });
+                }
+            } else if (em.pattern === 'aimed') {
+                const baseAng = Math.atan2((arena.y + arena.h / 2) - (arena.y + em.y), (arena.x + arena.w / 2) - (arena.x + em.x));
+                const spreadRad = ((em.spread || 45) * Math.PI) / 180;
+                for (let i = 0; i < em.count; i++) {
+                    const frac = em.count === 1 ? 0 : (i / (em.count - 1)) - 0.5;
+                    const ang = baseAng + frac * spreadRad;
+                    simBullets.push({ x: em.x, y: em.y, vx: Math.cos(ang) * em.speed, vy: Math.sin(ang) * em.speed, r: em.size, color: em.color });
+                }
+            } else if (em.pattern === 'rain') {
+                for (let i = 0; i < em.count; i++) {
+                    const px = ((i + 0.5) / em.count) * arena.w;
+                    simBullets.push({ x: px, y: 4, vx: 0, vy: em.speed, r: em.size, color: em.color });
+                }
+            } else if (em.pattern === 'sine') {
+                for (let i = 0; i < em.count; i++) {
+                    const py = ((i + 0.5) / em.count) * arena.h;
+                    simBullets.push({ x: 6, y: py, vx: em.speed, vy: Math.cos(tick * 0.12 + i) * 1.4, r: em.size, color: em.color, sine: true, phase: tick * 0.12 + i });
+                }
+            }
+        }
+
+        for (let i = simBullets.length - 1; i >= 0; i--) {
+            const b = simBullets[i];
+            b.x += b.vx;
+            if (b.sine) { b.phase += 0.12; b.y += Math.cos(b.phase) * 1.4; }
+            else b.y += b.vy;
+            if (b.x < -20 || b.x > arena.w + 20 || b.y < -20 || b.y > arena.h + 20) simBullets.splice(i, 1);
+        }
+    }
 
     async function simulateMathFrames(totalTicks = 180) {
-        const w = arena.w, h = arena.h;
-        const simBullets = [], bakedFrames = [], loadedSprites = new Map();
-        for (const em of bm.emitters) {
-            if (em.assetFile && !loadedSprites.has(em.assetFile)) {
-                const asset = await loadAnimatedAsset(em.assetFile);
-                if (asset && asset.frames[0]) loadedSprites.set(em.assetFile, asset.frames[0].canvas);
+        const simBullets = [];
+        const out = [];
+        for (let t = 0; t < totalTicks; t += 2) {
+            stepMathBullets(simBullets, t);
+            stepMathBullets(simBullets, t + 1);
+            const fc = document.createElement('canvas');
+            fc.width = arena.w; fc.height = arena.h;
+            const fctx = fc.getContext('2d');
+            for (const b of simBullets) {
+                fctx.fillStyle = b.color || '#ffffff';
+                fctx.beginPath(); fctx.arc(b.x, b.y, b.r || 5, 0, Math.PI * 2); fctx.fill();
             }
+            out.push({ canvas: fc, delayMs: 66 });
         }
-        for (let t = 0; t < totalTicks; t++) {
-            bm.emitters.forEach((em, idx) => {
-                if (t % em.interval !== 0) return;
-                const baseAngle = em.pattern === 'aimed' ? Math.atan2(h / 2 - em.y, w / 2 - em.x) : (em.pattern === 'spiral' ? (t * 0.12 + idx) : 0);
-                for (let c = 0; c < em.count; c++) {
-                    let ang = baseAngle, sx = em.x, sy = em.y;
-                    if (em.pattern === 'radial' || em.pattern === 'spiral') ang = baseAngle + (Math.PI * 2 * c) / em.count;
-                    else if (em.pattern === 'aimed') ang = baseAngle + (em.count > 1 ? ((c / (em.count - 1)) - 0.5) * 0.55 : 0);
-                    else if (em.pattern === 'rain') { sx = ((c + 0.5) / em.count) * w; sy = 4; ang = Math.PI / 2; }
-                    else if (em.pattern === 'sine') ang = baseAngle + ((c / Math.max(1, em.count)) * Math.PI * 2);
-                    simBullets.push({ x: sx, y: sy, vx: Math.cos(ang) * em.speed, vy: Math.sin(ang) * em.speed, age: 0, pattern: em.pattern, color: em.color, size: em.size, sprite: loadedSprites.get(em.assetFile) || null });
-                }
-            });
-            for (let i = simBullets.length - 1; i >= 0; i--) {
-                const b = simBullets[i]; b.age++;
-                if (b.pattern === 'sine') { b.x += b.vx + Math.cos(b.age * 0.15) * 1.4; b.y += b.vy + Math.sin(b.age * 0.15) * 1.4; }
-                else { b.x += b.vx; b.y += b.vy; }
-                if (b.x < -20 || b.x > w + 20 || b.y < -20 || b.y > h + 20) simBullets.splice(i, 1);
-            }
-            if (t % 2 === 0) {
-                const fc = document.createElement('canvas');
-                fc.width = w; fc.height = h;
-                const fctx = fc.getContext('2d');
-                fctx.imageSmoothingEnabled = false;
-                for (const b of simBullets) {
-                    if (b.sprite) {
-                        fctx.save(); fctx.translate(Math.round(b.x), Math.round(b.y)); fctx.rotate(Math.atan2(b.vy, b.vx));
-                        fctx.drawImage(b.sprite, -b.sprite.width / 2, -b.sprite.height / 2); fctx.restore();
-                    } else {
-                        fctx.fillStyle = b.color; fctx.beginPath(); fctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); fctx.fill();
-                    }
-                }
-                bakedFrames.push({ canvas: fc, delayMs: 33 });
-            }
-        }
-        return bakedFrames;
+        return out;
     }
 
-    // --- Canvas Pointer Interactions (Switch Party Panel Tabs / Paint / Drag Enemies) ---
-    function paintInArena(pt) {
-        const fc = bm.frames[bm.curFrame];
-        if (!fc) return;
-        if (fc.width !== arena.w || fc.height !== arena.h) {
-            const resized = document.createElement('canvas');
-            resized.width = arena.w; resized.height = arena.h;
-            resized.getContext('2d').drawImage(fc, 0, 0);
-            bm.frames[bm.curFrame] = resized;
+    async function playtestSingleAttack(atkName) {
+        const cfg = ensureConfig();
+        setMakerMode(false);
+        currentState = STATES.ENEMY_TURN;
+        bullets = [];
+        soul.x = arena.x + arena.w / 2;
+        soul.y = arena.y + arena.h / 2;
+        soulInvuln = 0;
+
+        if (atkName) {
+            const meta = cfg.attackMeta[atkName.toLowerCase()] || { file: atkName, damage: 18, duration: 420 };
+            const asset = await loadAnimatedAsset(meta.file || atkName);
+            targetArena.w = meta.boxW || (asset ? asset.w : cfg.arena.w);
+            targetArena.h = meta.boxH || (asset ? asset.h : cfg.arena.h);
+            snapArenaToTarget();
+            soul.x = arena.x + arena.w / 2;
+            soul.y = arena.y + arena.h / 2;
+            activeAttack = {
+                name: atkName, asset, damage: meta.damage ?? 18, duration: meta.duration ?? 420,
+                fps: meta.fps || null, frameIdx: 0, frameTimerMs: 0,
+                warn: !isNone(meta.warn ?? true), redShowing: false, sound: meta.sound || ''
+            };
+            hitCanvas.width = arena.w; hitCanvas.height = arena.h;
+            enemyTurnTimer = activeAttack.duration;
+            playSfx('attack_start');
+            if (activeAttack.sound) playFileSfx(activeAttack.sound);
+            updateAttackWarning();
+        } else {
+            activeAttack = null;
+            enemyTurnTimer = 360;
+            playSfx('attack_start');
         }
-        const fctx = bm.frames[bm.curFrame].getContext('2d');
-        const lx = Math.floor(pt.x - arena.x), ly = Math.floor(pt.y - arena.y);
-        if (bm.brushColor === 'erase') fctx.clearRect(lx - bm.brushSize, ly - bm.brushSize, bm.brushSize * 2, bm.brushSize * 2);
-        else { fctx.fillStyle = bm.brushColor; fctx.beginPath(); fctx.arc(lx, ly, bm.brushSize / 2, 0, Math.PI * 2); fctx.fill(); }
+    }
+
+    // ========================================================================
+    // CANVAS DRAGGING (ENEMIES, ARENA & BULLET MAKER DRAWING)
+    // ========================================================================
+    function screenToVirtual(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        const vx = ((clientX - rect.left) / Math.max(1, rect.width)) * V_WIDTH;
+        const vy = ((clientY - rect.top) / Math.max(1, rect.height)) * V_HEIGHT;
+        return { vx, vy };
+    }
+
+    function paintAtVirtual(vx, vy) {
+        if (!bm.frames[bm.curFrame]) initBlankFrame();
+        const fc = bm.frames[bm.curFrame];
+        const fctx = fc.getContext('2d');
+        const lx = ((vx - arena.x) / arena.w) * fc.width;
+        const ly = ((vy - arena.y) / arena.h) * fc.height;
+        if (lx < 0 || ly < 0 || lx > fc.width || ly > fc.height) return;
+
+        if (bm.brushColor === 'erase') {
+            fctx.clearRect(lx - bm.brushSize / 2, ly - bm.brushSize / 2, bm.brushSize, bm.brushSize);
+        } else {
+            fctx.fillStyle = bm.brushColor;
+            fctx.fillRect(lx - bm.brushSize / 2, ly - bm.brushSize / 2, bm.brushSize, bm.brushSize);
+        }
     }
 
     canvas.addEventListener('pointerdown', (e) => {
-        if (!window.__makerMode || e.button !== 0) return;
-        const pt = screenToVirtual(e.clientX, e.clientY);
+        if (!window.__makerMode) return;
+        const { vx, vy } = screenToVirtual(e.clientX, e.clientY);
 
-        // 1. Arena bottom-right resize handle (larger 18px touch radius)
-        const brX = arena.x + arena.w, brY = arena.y + arena.h;
-        if (Math.hypot(pt.x - brX, pt.y - brY) <= 18) {
-            dragTarget = { type: 'arena-br', startX: pt.x, startY: pt.y, origW: arena.w, origH: arena.h };
-            playSfx('menu_select');
+        // 1. Check clicks on the 3 Party Panel Tabs (bottom edge at y = 360 on desktop, y = 480 on mobile)
+        if (vy >= tabsBottom() - PANEL_FULL_H && vy <= tabsBottom()) {
+            const tabIdx = PANEL_TABS.findIndex((_, i) => {
+                const r = makerTabRect(i);
+                return vx >= r.x && vx <= r.x + r.w && vy >= r.y && vy <= r.y + r.h;
+            });
+            if (tabIdx !== -1) {
+                const now = performance.now();
+                const isDouble = !isMobileMaker() && lastTabTap.i === tabIdx && (now - lastTabTap.t) < 420;
+                lastTabTap = { i: tabIdx, t: now };
+
+                activePanelTab = tabIdx;
+                if (tabIdx !== 0 && bm.open) {
+                    bm.open = false;
+                    bm.previewPlaying = false;
+                    ui.querySelector('#dtm-btn-bm').classList.remove('active');
+                }
+                playSfx('menu_move');
+                renderActiveTabDock();
+                if (isMobileMaker()) setDeckFull(true);
+                else if (isDouble) setDeckFull(!deckFull);
+                return;
+            }
+        }
+
+        // 2. If Bullet Maker is open in Frame mode & user clicks inside the green battle arena, paint!
+        if (bm.open && bm.mode === 'frames' && vx >= arena.x && vx <= arena.x + arena.w && vy >= arena.y && vy <= arena.y + arena.h) {
+            bm.painting = true;
+            paintAtVirtual(vx, vy);
             return;
         }
 
-        // 2. Inside the bullet maker arena
-        if (bm.open && pointInRect(pt.x, pt.y, arena.x, arena.y, arena.w, arena.h)) {
-            if (bm.mode === 'frames') { bm.painting = true; paintInArena(pt); return; }
-            else if (bm.mode === 'math') {
-                for (let i = bm.emitters.length - 1; i >= 0; i--) {
-                    const em = bm.emitters[i];
-                    if (Math.hypot(pt.x - (arena.x + em.x), pt.y - (arena.y + em.y)) <= 18) {
-                        bm.selectedEmitter = i; dragTarget = { type: 'emitter', idx: i }; renderActiveTabDock(); return;
-                    }
-                }
-            }
-        }
-
-        // 3. The 3 party panel tabs
-        for (let i = 0; i < PANEL_TABS.length; i++) {
-            const r = makerTabRect(i);
-            // on touch screens the whole raised tab height is the hit area, even while it is collapsed
-            const hit = isMobileMaker() ? { x: r.x, y: tabsBottom() - PANEL_FULL_H, w: r.w, h: PANEL_FULL_H } : r;
-            if (pointInRect(pt.x, pt.y, hit.x, hit.y, hit.w, hit.h)) {
-                if (i !== activePanelTab) {
-                    activePanelTab = i;
-                    if (i !== 0 && bm.open) {
-                        bm.open = false;
-                        bm.previewPlaying = false;
-                        ui.querySelector('#dtm-btn-bm').classList.remove('active');
-                    }
-                    playSfx('menu_move');
-                    renderActiveTabDock();
-                }
-                // Mobile: a single tap opens that tab's editor fullscreen
-                if (isMobileMaker()) {
-                    lastTabTap = { i: -1, t: 0 };
-                    renderActiveTabDock();
-                    setDeckFull(true);
-                    return;
-                }
-                // Double-click / double-tap the same tab header: raise its editor to fullscreen
-                const nowT = performance.now();
-                const isDouble = lastTabTap.i === i && nowT - lastTabTap.t < 350;
-                lastTabTap = { i, t: isDouble ? 0 : nowT };
-                if (isDouble) setDeckFull(true);
-                return;
-            }
-        }
-        lastTabTap = { i: -1, t: 0 };
-
-        // 4. Drag Enemies on Stage
-        for (let i = enemies.length - 1; i >= 0; i--) {
-            const en = enemies[i];
-            if (en.spared) continue;
-            const w = en.asset ? en.asset.w * (en.scale || 2) : 44;
-            const h = en.asset ? en.asset.h * (en.scale || 2) : 44;
-            if (pointInRect(pt.x, pt.y, en.x - 6, en.y - 6, w + 12, h + 12)) {
-                dragTarget = { type: 'enemy', idx: i, startX: pt.x, startY: pt.y, origX: en.x, origY: en.y };
+        // 3. Otherwise drag enemies or resize arena
+        const cfg = ensureConfig();
+        for (let i = cfg.enemies.length - 1; i >= 0; i--) {
+            const en = cfg.enemies[i];
+            const ew = en.asset ? en.asset.w * (en.scale || 2) : 48;
+            const eh = en.asset ? en.asset.h * (en.scale || 2) : 48;
+            if (vx >= en.x - 10 && vx <= en.x + ew + 10 && vy >= en.y - 16 && vy <= en.y + eh + 10) {
                 selectedEnemyIdx = i;
+                dragTarget = { type: 'enemy', index: i, offX: vx - en.x, offY: vy - en.y };
                 if (activePanelTab === 1) renderActiveTabDock();
-                playSfx('menu_select');
                 return;
             }
+        }
+
+        const edge = 14;
+        if (Math.abs(vx - (arena.x + arena.w)) <= edge && vy >= arena.y && vy <= arena.y + arena.h) {
+            dragTarget = { type: 'arena-r' };
+        } else if (Math.abs(vy - (arena.y + arena.h)) <= edge && vx >= arena.x && vx <= arena.x + arena.w) {
+            dragTarget = { type: 'arena-b' };
         }
     });
 
     window.addEventListener('pointermove', (e) => {
         if (!window.__makerMode) return;
-        const pt = screenToVirtual(e.clientX, e.clientY);
-        const cfg = ensureConfig();
-        if (bm.painting) { paintInArena(pt); return; }
-        if (!dragTarget) return;
+        const { vx, vy } = screenToVirtual(e.clientX, e.clientY);
 
-        if (dragTarget.type === 'emitter') {
-            const em = bm.emitters[dragTarget.idx];
-            em.x = Math.max(4, Math.min(arena.w - 4, snapVal(pt.x - arena.x)));
-            em.y = Math.max(4, Math.min(arena.h - 4, snapVal(pt.y - arena.y)));
-        } else if (dragTarget.type === 'enemy') {
-            const nx = snapVal(dragTarget.origX + (pt.x - dragTarget.startX));
-            const ny = snapVal(dragTarget.origY + (pt.y - dragTarget.startY));
-            enemies[dragTarget.idx].x = nx;
-            enemies[dragTarget.idx].y = ny;
-            if (cfg.enemies[dragTarget.idx]) { cfg.enemies[dragTarget.idx].x = nx; cfg.enemies[dragTarget.idx].y = ny; }
-        } else if (dragTarget.type === 'arena-br') {
-            const dx = (pt.x - dragTarget.startX) * 2;
-            const dy = (pt.y - dragTarget.startY) * 2;
-            cfg.arena.w = Math.max(60, Math.min(560, snapVal(dragTarget.origW + dx)));
-            cfg.arena.h = Math.max(60, Math.min(240, snapVal(dragTarget.origH + dy)));
-            targetArena.w = cfg.arena.w;
-            targetArena.h = cfg.arena.h;
-            snapArenaToTarget();
-            if (activePanelTab === 0 && !bm.open) renderActiveTabDock();
+        if (bm.painting) {
+            paintAtVirtual(vx, vy);
+            return;
+        }
+
+        if (!dragTarget) return;
+        const cfg = ensureConfig();
+        const snap = v => snapToGrid ? Math.round(v / 8) * 8 : Math.round(v);
+
+        if (dragTarget.type === 'enemy') {
+            const en = cfg.enemies[dragTarget.index];
+            if (!en) return;
+            en.x = Math.max(160, Math.min(580, snap(vx - dragTarget.offX)));
+            en.y = Math.max(10, Math.min(240, snap(vy - dragTarget.offY)));
+            syncRuntimeToConfig();
+        } else if (dragTarget.type === 'arena-r') {
+            cfg.arena.w = Math.max(48, Math.min(580, snap((vx - V_WIDTH / 2) * 2)));
+            syncRuntimeToConfig();
+        } else if (dragTarget.type === 'arena-b') {
+            cfg.arena.h = Math.max(48, Math.min(245, snap((vy - 190) * 2)));
+            syncRuntimeToConfig();
         }
     });
 
-    window.addEventListener('pointerup', () => { bm.painting = false; dragTarget = null; });
+    window.addEventListener('pointerup', () => {
+        bm.painting = false;
+        dragTarget = null;
+    });
 
-    // --- Render Live In-Arena Canvas Overlays ---
-    const origRender = render;
+    // --- Render Overlay Hook ---
+    const _origRender = render;
+    const _simBulletsLive = [];
     render = function () {
-        origRender();
+        _origRender();
         if (!window.__makerMode) return;
 
         ctx.save();
         ctx.translate(offsetX, offsetY);
         ctx.scale(scale, scale);
 
-        if (isMobileMaker()) window.__drawMakerPartyTabs(true);
-
-        if (currentState !== STATES.ENEMY_TURN) {
-            ctx.fillStyle = bm.open ? 'rgba(0, 0, 0, 0.85)' : 'rgba(0, 0, 0, 0.35)';
-            ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
-            ctx.strokeStyle = '#00ff00';
-            ctx.lineWidth = bm.open ? 4 : 2;
-            if (!bm.open) ctx.setLineDash([4, 4]);
-            ctx.strokeRect(arena.x, arena.y, arena.w, arena.h);
-            ctx.setLineDash([]);
-        }
-
         if (bm.open) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(arena.x, arena.y, arena.w, arena.h);
-            ctx.clip();
+            ctx.fillStyle = '#05050a';
+            ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
 
-            if (bm.mode === 'frames' && bm.frames.length > 0) {
-                if (bm.onionSkin && bm.frames.length > 1) {
-                    const prevIdx = (bm.curFrame - 1 + bm.frames.length) % bm.frames.length;
-                    ctx.globalAlpha = 0.25;
-                    ctx.drawImage(bm.frames[prevIdx], arena.x, arena.y);
+            if (bm.mode === 'frames') {
+                if (bm.onionSkin && bm.curFrame > 0 && bm.frames[bm.curFrame - 1]) {
+                    ctx.globalAlpha = 0.28;
+                    ctx.drawImage(bm.frames[bm.curFrame - 1], arena.x, arena.y, arena.w, arena.h);
                     ctx.globalAlpha = 1;
                 }
-                ctx.drawImage(bm.frames[bm.curFrame], arena.x, arena.y);
-            } else if (bm.mode === 'math') {
-                if (bm.previewPlaying) {
-                    bm.previewTick++;
-                    bm.emitters.forEach((em, idx) => {
-                        const baseAng = em.pattern === 'spiral' ? bm.previewTick * 0.12 + idx : 0;
-                        for (let c = 0; c < em.count; c++) {
-                            const ang = baseAng + (Math.PI * 2 * c) / em.count;
-                            const dist = (bm.previewTick * em.speed) % Math.max(arena.w, arena.h);
-                            ctx.fillStyle = em.color;
-                            ctx.beginPath();
-                            ctx.arc(arena.x + em.x + Math.cos(ang) * dist, arena.y + em.y + Math.sin(ang) * dist, em.size, 0, Math.PI * 2);
-                            ctx.fill();
-                        }
-                    });
+                if (bm.frames[bm.curFrame]) {
+                    ctx.drawImage(bm.frames[bm.curFrame], arena.x, arena.y, arena.w, arena.h);
                 }
-                bm.emitters.forEach((em, i) => {
-                    const sx = arena.x + em.x, sy = arena.y + em.y;
-                    ctx.strokeStyle = i === bm.selectedEmitter ? '#ffff00' : '#00ffff';
-                    ctx.lineWidth = 2;
+            } else if (bm.previewPlaying) {
+                bm.previewTick++;
+                stepMathBullets(_simBulletsLive, bm.previewTick);
+                for (const b of _simBulletsLive) {
+                    ctx.fillStyle = b.color || '#ffffff';
                     ctx.beginPath();
-                    ctx.arc(sx, sy, 9, 0, Math.PI * 2);
-                    ctx.moveTo(sx - 14, sy); ctx.lineTo(sx + 14, sy);
-                    ctx.moveTo(sx, sy - 14); ctx.lineTo(sx, sy + 14);
-                    ctx.stroke();
-                });
+                    ctx.arc(arena.x + b.x, arena.y + b.y, b.r || 5, 0, Math.PI * 2);
+                    ctx.fill();
+                }
             }
-            ctx.restore();
+
+            ctx.strokeStyle = '#00ff21';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(arena.x, arena.y, arena.w, arena.h);
+            drawHeart(arena.x + arena.w / 2, arena.y + arena.h / 2, 6, '#ff0000');
+        } else {
+            ctx.strokeStyle = 'rgba(0, 255, 255, 0.35)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(arena.x, arena.y, arena.w, arena.h);
+            ctx.fillStyle = '#00ffff';
+            ctx.fillRect(arena.x + arena.w - 4, arena.y + arena.h / 2 - 4, 8, 8);
+            ctx.fillRect(arena.x + arena.w / 2 - 4, arena.y + arena.h - 4, 8, 8);
+
+            const cfg = ensureConfig();
+            const selEn = cfg.enemies[selectedEnemyIdx];
+            if (selEn) {
+                const ew = selEn.asset ? selEn.asset.w * (selEn.scale || 2) : 44;
+                const eh = selEn.asset ? selEn.asset.h * (selEn.scale || 2) : 44;
+                ctx.strokeStyle = '#ffff00';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(selEn.x - 2, selEn.y - 2, ew + 4, eh + 4);
+            }
         }
 
-        // Larger corner resize handle on the bullet box
-        const hx = arena.x + arena.w, hy = arena.y + arena.h;
-        ctx.fillStyle = '#00ff21';
-        ctx.fillRect(hx - 7, hy - 7, 14, 14);
-        ctx.strokeStyle = '#000';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(hx - 7, hy - 7, 14, 14);
-
-        // Dashed outlines around draggable enemies
-        enemies.forEach((en, idx) => {
-            if (en.spared) return;
-            const w = en.asset ? en.asset.w * (en.scale || 2) : 40;
-            const h = en.asset ? en.asset.h * (en.scale || 2) : 40;
-            ctx.strokeStyle = (activePanelTab === 1 && idx === selectedEnemyIdx) ? '#ffff00' : 'rgba(255, 255, 0, 0.45)';
-            ctx.setLineDash([3, 3]);
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(en.x - 2, en.y - 2, w + 4, h + 4);
-            ctx.setLineDash([]);
-        });
+        if (isMobileMaker() && window.__drawMakerPartyTabs) window.__drawMakerPartyTabs(true);
 
         ctx.restore();
     };
 
-    // --- Instant Playtest ---
-    async function playtestSingleAttack(atkName) {
-        const cfg = ensureConfig();
-        setMakerMode(false);
-
-        if (!atkName) {
-            activeAttack = null;
-            targetArena.w = cfg.arena.w || 180;
-            targetArena.h = cfg.arena.h || 150;
-            snapArenaToTarget();
-            beginEnemyTurnBullets();
-            return;
-        }
-
-        const meta = cfg.attackMeta[atkName.toLowerCase()] || { file: atkName };
-        const asset = await loadAnimatedAsset(meta.file || atkName);
-        const autoW = asset ? asset.w : (cfg.arena.w || 180);
-        const autoH = asset ? asset.h : (cfg.arena.h || 150);
-
-        activeAttack = {
-            name: atkName, asset,
-            damage: meta.damage ?? 18,
-            duration: meta.duration ?? 480,
-            fps: meta.fps || null,
-            boxW: Math.max(48, Math.min(580, meta.boxW ?? autoW)),
-            boxH: Math.max(48, Math.min(245, meta.boxH ?? autoH)),
-            advanced: String(meta.mode || '').toLowerCase() === 'advanced',
-            freeSoul: false, warn: true, redShowing: false,
-            sound: meta.sound || '', bossAnim: meta.boss_anim || '',
-            dialogue: meta.dialogue || '', swoon: meta.swoon === true
-        };
-        targetArena.w = activeAttack.boxW;
-        targetArena.h = activeAttack.boxH;
-        snapArenaToTarget();
-        beginEnemyTurnBullets();
-    }
-
-    // --- INI Serializer ---
-    function serializeIni(cfg) {
-        const out = ['[BATTLE]'];
-        if (cfg.background) out.push(`background = ${cfg.background}`);
-        if (cfg.victoryText) out.push(`victoryText = ${cfg.victoryText}`);
-        if (cfg.gameOverText) out.push(`gameOverText = ${cfg.gameOverText}`);
-        out.push(`\n[ARENA]\nw = ${cfg.arena.w || 180}\nh = ${cfg.arena.h || 150}`);
-        if (cfg.audio && cfg.audio.music) {
-            out.push(`\n[AUDIO]\nmusic = ${cfg.audio.music}\nmusicVolume = ${cfg.audio.musicvolume ?? 0.45}\nsfxVolume = ${cfg.audio.sfxvolume ?? 0.7}`);
-        }
-        ['kris', 'susie', 'ralsei'].forEach(id => {
-            const p = cfg.party[id];
-            if (!p) return;
-            out.push(`\n[PARTY_${id.toUpperCase()}]`);
-            if (p.maxHp !== undefined) out.push(`maxHp = ${p.maxHp}`);
-            if (p.power !== undefined) out.push(`power = ${p.power}`);
-            if (p.def !== undefined) out.push(`def = ${p.def}`);
-            if (p.magic !== undefined) out.push(`magic = ${p.magic}`);
-        });
-        cfg.enemies.forEach(en => {
-            out.push(`\n[ENEMY]\nname = ${en.name}\nhp = ${en.hp}\ndef = ${en.def || 0}\nx = ${en.x}\ny = ${en.y}\nscale = ${en.scale || 2}`);
-            if (en.sprite) out.push(`sprite = ${en.sprite}`);
-            if (en.frameW) out.push(`frameW = ${en.frameW}`);
-            if (en.frameH) out.push(`frameH = ${en.frameH}`);
-            if (en.acts?.length) out.push(`acts = ${en.acts.join(', ')}`);
-            if (en.flavor?.length) en.flavor.forEach(f => out.push(`flavor = ${f}`));
-        });
-        Object.values(cfg.acts).forEach(a => {
-            out.push(`\n[ACT:${a.name}]\nmercy = ${a.mercy || 0}\ntired = ${Boolean(a.tired)}`);
-            if (a.text) out.push(`text = ${a.text}`);
-        });
-
-        const basePhase = cfg.phases[0];
-        if (basePhase && (basePhase.dialogue || basePhase.music || basePhase.boss_anim)) {
-            out.push(`\n[PHASE_1]`);
-            if (basePhase.dialogue) out.push(`dialogue = ${basePhase.dialogue}`);
-            if (basePhase.music) out.push(`music = ${basePhase.music}`);
-            if (basePhase.boss_anim) out.push(`boss_anim = ${basePhase.boss_anim}`);
-        }
-        const baseAttacks = basePhase ? basePhase.attacks : cfg.attacks;
-        out.push(`\n[ATTACKS]\nloop = ${baseAttacks.loop ?? 'last'}`);
-        Object.entries(baseAttacks.turns).forEach(([t, list]) => {
-            if (list.length) out.push(`${t} = ${list.join(', ')}`);
-        });
-
-        cfg.phases.slice(1).forEach((ph, i) => {
-            const pNum = i + 2;
-            out.push(`\n[PHASE_${pNum}]`);
-            if (ph.trigger) out.push(`trigger = ${ph.trigger}`);
-            if (ph.dialogue) out.push(`dialogue = ${ph.dialogue}`);
-            if (ph.music) out.push(`music = ${ph.music}`);
-            if (ph.boss_anim) out.push(`boss_anim = ${ph.boss_anim}`);
-            if (ph.attacks && ph.attacks.turns) {
-                out.push(`\n[PHASE_${pNum}_ATTACKS]\nloop = ${ph.attacks.loop ?? 'last'}`);
-                Object.entries(ph.attacks.turns).forEach(([t, list]) => {
-                    if (list.length) out.push(`${t} = ${list.join(', ')}`);
-                });
+    const _origUpdate = update;
+    update = function () {
+        _origUpdate();
+        if (window.__makerMode) {
+            stepMakerTabs();
+            // Hide the mobile joystick & Z/X/C buttons while the maker deck is open on a touch screen
+            const m = window.__mobileUI;
+            if (m) {
+                const hide = isMobileMaker() && !bm.open;
+                if (m.joyZone) m.joyZone.style.display = hide ? 'none' : '';
+                if (m.btnContainer) m.btnContainer.style.display = hide ? 'none' : '';
             }
-        });
-
-        Object.values(cfg.attackMeta).forEach(m => {
-            out.push(`\n[ATTACK:${m.file}]`);
-            if (m.damage !== undefined) out.push(`damage = ${m.damage}`);
-            if (m.duration !== undefined) out.push(`duration = ${m.duration}`);
-            if (m.fps) out.push(`fps = ${m.fps}`);
-            if (m.boxW) out.push(`boxW = ${m.boxW}`);
-            if (m.boxH) out.push(`boxH = ${m.boxH}`);
-            if (m.dialogue) out.push(`dialogue = ${m.dialogue}`);
-        });
-        return out.join('\n');
-    }
+        }
+    };
 })();
-
-// ============================================================================
-// CONTROLLER + TOUCH LAYER
-//
-//   PLAY MODE                          MAKE MODE (maker / F2)
-//   left stick / d-pad  move soul      left stick   soul cursor
-//                       + menus        d-pad        menu navigation (hides the cursor)
-//   A / cross           Z (confirm)    A / cross    select   (A held + left stick = drag / paint)
-//   B / circle          X (back, slow) B / circle   back (close sub-menu / stop editing)
-//   X / square          C              LB / RB      cycle the 3 party-panel tabs
-//   Y / triangle        mute (M)       right stick  scroll the panel under the cursor
-//   View / Share        toggle PLAY <-> MAKE (same as Tab / F2)
-//
-// Touch: command / sub-menu buttons are big and tappable (shown whenever the last
-// input was touch; keyboard, mouse and controllers keep the classic look).
-// Everything here wraps existing functions, so nothing above has to change.
-// ============================================================================
-(function initControllerAndTouchSupport() {
-    'use strict';
-    const $q = (s, r = document) => r.querySelector(s);
-    const $qa = (s, r = document) => Array.from(r.querySelectorAll(s));
-    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-
-    // ------------------------------------------------------------------ 1. last-used device
-    // 'classic' (keyboard / mouse) | 'touch' | 'pad'
-    let inputMode = (window.matchMedia && matchMedia('(pointer: coarse)').matches) ? 'touch' : 'classic';
-    window.addEventListener('keydown', e => { if (e.isTrusted) inputMode = 'classic'; }, true);
-    window.addEventListener('pointerdown', e => {
-        if (!e.isTrusted) return;
-        inputMode = e.pointerType === 'mouse' ? 'classic' : 'touch';
-        setNav('mouse');
-    }, true);
-    window.addEventListener('pointermove', e => {
-        if (!e.isTrusted || e.pointerType !== 'mouse') return;
-        cur.x = e.clientX; cur.y = e.clientY;
-        if (navMode !== 'mouse') setNav('mouse');
-    }, true);
-    const bigMenus = () => inputMode === 'touch' && !window.__makerMode;   // controllers keep the classic menus
-
-    // ------------------------------------------------------------------ 2. styles
-    const css = document.createElement('style');
-    css.textContent = `
-        #pad-cursor { position: fixed; left: 0; top: 0; z-index: 3000; pointer-events: none; display: none;
-            font: 34px/1 sans-serif; color: #ff0000; text-shadow: 0 0 2px #fff, 0 0 7px #000;
-            transform: translate(-50%, -50%); }
-        body.pad-cursor-on, body.pad-cursor-on * { cursor: none !important; }
-        body.padnav #dtm-ui :focus { outline: 3px solid #ffff00 !important; outline-offset: 2px; }
-        body.padnav #dtm-ui .pad-edit:focus { outline-color: #00ff21 !important; }
-        #dtm-ui .dtm-phase-card, #dtm-ui .dtm-atk-card, #dtm-ui .dtm-chip, #dtm-ui .dtm-swatch { scroll-margin: 12px; }
-
-        @media (pointer: coarse) {
-            .dtm-btn   { min-height: 48px; font-size: 15px; padding: 10px 16px; }
-            .dtm-chip  { min-height: 46px; font-size: 15px; padding: 10px 14px; }
-            .dtm-field { min-height: 46px; font-size: 14px; }
-            .dtm-field label { flex-basis: 96px; }
-            .dtm-field input, .dtm-field select, .dtm-field textarea { min-height: 44px; font-size: 16px; }
-            .dtm-swatch { width: 40px; height: 40px; }
-            .dtm-sec-title { font-size: 14px; }
-            .dtm-phase-card { flex-basis: 220px; min-height: 92px; }
-            .dtm-phase-card .ph-title { font-size: 17px; }
-            .dtm-phase-card .ph-meta  { font-size: 13px; }
-            .dtm-atk-card  { flex-basis: 170px; min-height: 80px; }
-            .dtm-atk-card .atk-name { font-size: 14px; }
-        }
-        /* Phones: each column of the expanded editor becomes its own swipeable page (a sub-menu) */
-        @media (pointer: coarse) and (max-width: 820px) {
-            .dtm-deck-cols { overflow-x: auto; scroll-snap-type: x mandatory; gap: 10px; }
-            .dtm-col { flex: 0 0 100%; scroll-snap-align: start; border-right: none; padding-right: 0; }
-        }
-    `;
-    document.head.appendChild(css);
-
-    // ------------------------------------------------------------------ 3. PLAY MODE: pad -> virtual keys
-    const owns = {};
-    function vkey(name, down) {
-        const k = name.toLowerCase();
-        if (Boolean(keys[k]) === down) return;
-        keys[k] = down;
-        window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { key: name, bubbles: true }));
-    }
-    function hold(name, want) {
-        if (want && !owns[name]) { owns[name] = true; vkey(name, true); }
-        else if (!want && owns[name]) { owns[name] = false; vkey(name, false); }
-    }
-    const tapKey = name => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }));
-        window.dispatchEvent(new KeyboardEvent('keyup', { key: name, bubbles: true }));
-    };
-    function releaseAll() { for (const n of Object.keys(owns)) hold(n, false); }
-
-    const ARROWS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
-    const rep = {};
-    function playPad(h, edge, sx, sy, now) {
-        hold('z', h[0]);
-        hold('x', h[1]);          // held B = half-speed soul, exactly like holding X
-        hold('c', h[2]);
-        if (edge[3]) tapKey('m'); // mute
-
-        const T = 0.45;
-        const want = {
-            ArrowUp: h[12] || sy < -T, ArrowDown: h[13] || sy > T,
-            ArrowLeft: h[14] || sx < -T, ArrowRight: h[15] || sx > T
-        };
-        const inTurn = currentState === STATES.ENEMY_TURN;
-        for (const k of ARROWS) {
-            if (want[k] && !owns[k]) { rep[k] = now + 380; hold(k, true); }
-            else if (want[k] && owns[k] && !inTurn && now >= rep[k]) {
-                rep[k] = now + 110; // key-repeat in menus
-                window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
-            } else if (!want[k] && owns[k]) hold(k, false);
-        }
-    }
-
-    // ------------------------------------------------------------------ 4. MAKE MODE: soul cursor, d-pad focus nav
-    const cur = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
-    const heart = document.createElement('div');
-    heart.id = 'pad-cursor';
-    heart.textContent = '♥';
-    document.body.appendChild(heart);
-
-    let navMode = 'mouse';            // 'cursor' (stick) | 'focus' (d-pad) | 'mouse'
-    function setNav(m) {
-        if (navMode === m) return;
-        navMode = m;
-        document.body.classList.toggle('padnav', m === 'focus');
-        document.body.classList.toggle('pad-cursor-on', m === 'cursor');
-        heart.style.display = (m === 'cursor' && window.__makerMode) ? 'block' : 'none';
-        if (m !== 'focus') stopEdit();
-    }
-    function placeHeart() { heart.style.left = cur.x + 'px'; heart.style.top = cur.y + 'px'; }
-
-    const dock = () => $q('#dtm-ui');
-    const FOCUSABLE = '#dtm-ui button, #dtm-ui input, #dtm-ui select, #dtm-ui textarea, ' +
-        '#dtm-ui .dtm-chip, #dtm-ui .dtm-phase-card, #dtm-ui .dtm-atk-card, #dtm-ui .dtm-swatch, #dtm-ui [tabindex="0"]';
-    function candidates() {
-        return $qa(FOCUSABLE).filter(el => {
-            if (el.disabled || el.type === 'hidden' || el.type === 'file') return false;
-            const r = el.getBoundingClientRect();
-            return r.width > 4 && r.height > 4 && el.getClientRects().length > 0;
-        });
-    }
-    const center = r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-    const sigOf = el => [el.tagName, el.id, Object.values(el.dataset).join(','), (el.textContent || '').trim().slice(0, 24)].join('|');
-    let lastSig = '', lastPos = { x: cur.x, y: cur.y };
-
-    function focusEl(el) {
-        if (!el) return;
-        el.focus({ preventScroll: true });
-        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        lastSig = sigOf(el);
-        lastPos = center(el.getBoundingClientRect());
-    }
-    function focusNearest(x, y) {
-        let best = null, bd = 1e9;
-        for (const el of candidates()) {
-            const c = center(el.getBoundingClientRect());
-            const d = Math.hypot(c.x - x, c.y - y);
-            if (d < bd) { bd = d; best = el; }
-        }
-        focusEl(best);
-    }
-    function validFocus() {
-        const ae = document.activeElement;
-        return ae && ae !== document.body && dock() && dock().contains(ae) && ae.getClientRects().length > 0;
-    }
-    function navigate(dx, dy) {
-        const ae = document.activeElement, from = center(ae.getBoundingClientRect());
-        let best = null, bs = 1e9;
-        for (const el of candidates()) {
-            if (el === ae) continue;
-            const c = center(el.getBoundingClientRect()), vx = c.x - from.x, vy = c.y - from.y;
-            const along = vx * dx + vy * dy;
-            if (along <= 2) continue;
-            const across = Math.abs(vx) * Math.abs(dy) + Math.abs(vy) * Math.abs(dx);
-            const s = along + across * 2.2;
-            if (s < bs) { bs = s; best = el; }
-        }
-        if (best) { focusEl(best); playSfx('menu_move'); }
-        else scrollNear(ae, dx * 160, dy * 160);
-    }
-
-    // --- number "edit mode": A on a number field, then d-pad changes it (L/R = 1, U/D = 10), B/A exits
-    let editing = null;
-    function startEdit(el) { editing = el; el.classList.add('pad-edit'); el.focus({ preventScroll: true }); playSfx('menu_select'); }
-    function stopEdit() { if (editing) { editing.classList.remove('pad-edit'); editing = null; } }
-    function nudge(el, amount) {
-        const step = parseFloat(el.step) || 1;
-        const base = parseFloat(el.value);
-        const v = (Number.isNaN(base) ? (parseFloat(el.placeholder) || 0) : base) + amount * step;
-        el.value = String(+v.toFixed(4));
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        playSfx('menu_move');
-    }
-
-    function activate(el) {
-        let t = el.closest('button, select, input, textarea, label, .dtm-chip, .dtm-phase-card, .dtm-atk-card, .dtm-swatch, [tabindex="0"]') || el;
-        if (t.tagName === 'LABEL' && t.control) t = t.control;
-        const tag = t.tagName;
-        if (tag === 'INPUT' && t.type === 'number') { startEdit(t); return; }
-        if (tag === 'INPUT' && t.type === 'text') { t.focus(); try { t.select(); } catch (_) {} return; }
-        if (tag === 'TEXTAREA') { t.focus(); return; }
-        if (tag === 'SELECT') {
-            t.selectedIndex = (t.selectedIndex + 1) % t.options.length;
-            t.dispatchEvent(new Event('change', { bubbles: true }));
-            t.dispatchEvent(new Event('input', { bubbles: true }));
-            playSfx('menu_move');
-            return;
-        }
-        t.click();
-    }
-
-    function back() {
-        if (editing) { stopEdit(); playSfx('menu_back'); return; }
-        const close = $q('#bm-close-panel') || $q('#t1-back-phases');   // leave the bullet maker / phase editor
-        if (close && close.getClientRects().length) { close.click(); return; }
-        const ae = document.activeElement;
-        if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) { ae.blur(); lastPos = center(ae.getBoundingClientRect()); }
-    }
-    function cycleTab(dir) {
-        if (window.__makerCycleTab) window.__makerCycleTab(dir);
-        if (navMode === 'focus') setTimeout(() => { const c = candidates(); if (c.length) focusEl(c.find(el => el.closest('#dtm-dock-deck')) || c[0]); }, 40);
-    }
-
-    function dirPress(dx, dy) {
-        if (editing) { nudge(editing, dx !== 0 ? dx : -dy * 10); return; }
-        const was = navMode;
-        setNav('focus');
-        if (was === 'cursor' || !validFocus()) { focusNearest(was === 'cursor' ? cur.x : lastPos.x, was === 'cursor' ? cur.y : lastPos.y); return; }
-        navigate(dx, dy);
-    }
-
-    function scrollable(el, horizontal) {
-        for (; el && el !== document.body; el = el.parentElement) {
-            const cs = getComputedStyle(el);
-            if (horizontal ? (el.scrollWidth > el.clientWidth + 2 && /auto|scroll/.test(cs.overflowX))
-                           : (el.scrollHeight > el.clientHeight + 2 && /auto|scroll/.test(cs.overflowY))) return el;
-        }
-        return null;
-    }
-    function scrollNear(el, dx, dy) {
-        const v = dy && scrollable(el, false), h = dx && scrollable(el, true);
-        if (v) v.scrollTop += dy;
-        if (h) h.scrollLeft += dx;
-    }
-
-    // synthetic pointer events -> the maker's own canvas handlers (paint, drag enemies / emitters / arena handle)
-    function firePtr(target, type) {
-        target.dispatchEvent(new PointerEvent(type, {
-            bubbles: true, cancelable: true, composed: true, clientX: cur.x, clientY: cur.y,
-            pointerId: 77, pointerType: 'mouse', isPrimary: true, button: 0,
-            buttons: type === 'pointerup' ? 0 : 1, view: window
-        }));
-    }
-    let dragging = false;
-
-    function makerPad(h, edge, sx, sy, rx, ry, dt, now) {
-        if (edge[4]) cycleTab(-1);
-        if (edge[5]) cycleTab(1);
-
-        if (sx || sy) {   // left stick: soul cursor (hides the d-pad focus ring)
-            if (navMode !== 'cursor') { setNav('cursor'); }
-            const mag = Math.hypot(sx, sy);
-            cur.x = clamp(cur.x + sx * mag * 620 * dt, 0, window.innerWidth - 1);
-            cur.y = clamp(cur.y + sy * mag * 620 * dt, 0, window.innerHeight - 1);
-            if (dragging) firePtr(canvas, 'pointermove');
-        }
-
-        if (edge[0]) {
-            if (navMode === 'focus' && validFocus()) activate(document.activeElement);
-            else if (navMode !== 'cursor') { setNav('cursor'); }          // first press just brings the heart back
-            else {
-                const el = document.elementFromPoint(cur.x, cur.y);
-                if (el === canvas) { dragging = true; firePtr(canvas, 'pointerdown'); }   // A + left stick drags
-                else if (el) { focusEl(el.closest(FOCUSABLE) || el); activate(el); }
-            }
-        }
-        if (!h[0] && dragging) { dragging = false; firePtr(canvas, 'pointerup'); }
-
-        const dirs = [[12, 0, -1], [13, 0, 1], [14, -1, 0], [15, 1, 0]];
-        for (const [b, dx, dy] of dirs) {
-            if (edge[b]) { rep[b] = now + 380; dirPress(dx, dy); }
-            else if (h[b] && now >= rep[b]) { rep[b] = now + 110; dirPress(dx, dy); }
-        }
-        if (edge[1]) back();
-
-        if (rx || ry) {   // right stick scrolls whatever panel the cursor / focus is over
-            const at = navMode === 'focus' && validFocus() ? document.activeElement : document.elementFromPoint(cur.x, cur.y);
-            scrollNear(at, rx * 700 * dt, ry * 700 * dt);
-        }
-        placeHeart();
-    }
-
-    // keep d-pad focus alive when the maker rebuilds its panel (it re-renders via innerHTML)
-    function decorate() {
-        $qa('.dtm-phase-card, .dtm-atk-card, .dtm-chip, .dtm-swatch', dock() || document).forEach(el => { if (el.tabIndex < 0) el.tabIndex = 0; });
-        if (navMode === 'focus' && !validFocus() && lastSig) {
-            const c = candidates();
-            focusEl(c.find(el => sigOf(el) === lastSig) || (c.length ? c.reduce((a, b) => {
-                const da = Math.hypot(center(a.getBoundingClientRect()).x - lastPos.x, center(a.getBoundingClientRect()).y - lastPos.y);
-                const db = Math.hypot(center(b.getBoundingClientRect()).x - lastPos.x, center(b.getBoundingClientRect()).y - lastPos.y);
-                return da <= db ? a : b;
-            }) : null));
-        }
-    }
-    const deck = $q('#dtm-dock-deck');
-    if (deck) new MutationObserver(decorate).observe(deck, { childList: true, subtree: true });
-
-    // ------------------------------------------------------------------ 5. gamepad poll loop
-    const prev = {};
-    let wasMaker = false, last = performance.now(), padSeen = false;
-    function findPad() {
-        const list = navigator.getGamepads ? navigator.getGamepads() : [];
-        for (const p of list) if (p && p.connected) return p;
-        return null;
-    }
-    function dz(x, y) {
-        const m = Math.hypot(x, y);
-        if (m < 0.2) return [0, 0];
-        const k = (Math.min(1, m) - 0.2) / 0.8 / m;
-        return [x * k, y * k];
-    }
-    function syncTouchOverlays() {
-        const ui = window.__mobileUI;
-        if (!ui) return;
-        const maker = !!window.__makerMode;
-        // the floating joystick only exists to dodge; elsewhere it must not swallow taps meant for the canvas
-        ui.joyZone.style.pointerEvents = (!maker && currentState === STATES.ENEMY_TURN) ? 'auto' : 'none';
-        // Z / X / C thumb buttons: only while dodging (X = slow soul). In menus the big buttons replace them,
-        // and controller users don't need them at all.
-        ui.btnContainer.style.display = (!maker && currentState === STATES.ENEMY_TURN && inputMode === 'touch') ? 'flex' : 'none';
-    }
-    function tick(now) {
-        requestAnimationFrame(tick);
-        const dt = Math.min(0.05, (now - last) / 1000);
-        last = now;
-        syncTouchOverlays();
-
-        const gp = findPad();
-        if (!gp) { if (padSeen) { releaseAll(); padSeen = false; } return; }
-        padSeen = true;
-
-        const h = {}, edge = {};
-        for (const i of [0, 1, 2, 3, 4, 5, 8, 12, 13, 14, 15]) {
-            h[i] = !!(gp.buttons[i] && gp.buttons[i].pressed);
-            edge[i] = h[i] && !prev[i];
-            prev[i] = h[i];
-        }
-        const [sx, sy] = dz(gp.axes[0] || 0, gp.axes[1] || 0);
-        const [rx, ry] = dz(gp.axes[2] || 0, gp.axes[3] || 0);
-        if (Object.values(h).some(Boolean) || sx || sy) inputMode = 'pad';
-
-        if (edge[8]) tapKey('F2');                      // View / Share: PLAY <-> MAKE
-
-        const maker = !!window.__makerMode;
-        if (maker !== wasMaker) {
-            wasMaker = maker;
-            releaseAll();
-            dragging = false;
-            if (maker) { setNav(navMode === 'mouse' ? 'mouse' : navMode); }
-            else { heart.style.display = 'none'; document.body.classList.remove('padnav', 'pad-cursor-on'); navMode = 'mouse'; stopEdit(); }
-            return;
-        }
-        if (maker) makerPad(h, edge, sx, sy, rx, ry, dt, now);
-        else playPad(h, edge, sx, sy, now);
-    }
-    window.addEventListener('blur', () => { releaseAll(); dragging = false; });
-    requestAnimationFrame(tick);
-
-    // ------------------------------------------------------------------ 6. big, tappable menus (touch + controller)
-    const uiTaps = [];
-    const inRect = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
-    const toVirtual = e => {
-        const dpr = window.devicePixelRatio || 1;
-        return { x: (e.clientX * dpr - offsetX) / scale, y: (e.clientY * dpr - offsetY) / scale };
-    };
-    canvas.addEventListener('pointerdown', e => {
-        if (!e.isTrusted || window.__makerMode || e.button !== 0) return;
-        const p = toVirtual(e);
-        for (let i = uiTaps.length - 1; i >= 0; i--) {
-            if (inRect(p, uiTaps[i])) { if (uiTaps[i].enabled) uiTaps[i].onTap(); return; }
-        }
-        // anywhere else: tap = Z (hit the FIGHT bar, advance dialogue, restart)
-        if ([STATES.ATTACK_BAR, STATES.ENEMY_DIALOGUE, STATES.VICTORY, STATES.GAME_OVER].includes(currentState)) tapKey('z');
-    });
-
-    function drawBtn(x, y, w, h, label, o = {}) {
-        const on = o.enabled !== false;
-        ctx.fillStyle = o.selected ? '#331100' : '#0a0a0a';
-        ctx.fillRect(x, y, w, h);
-        ctx.strokeStyle = !on ? '#333333' : (o.selected ? '#ffff00' : (o.border || '#d16000'));
-        ctx.lineWidth = 3;
-        ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
-        ctx.fillStyle = !on ? '#555555' : (o.selected ? '#ffff00' : (o.color || '#ff9900'));
-        ctx.font = `bold ${o.size || 18}px ${FONT_FAMILY}`;
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(label, x + w / 2, y + h / 2 + 1);
-        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-        if (o.onTap) uiTaps.push({ x, y, w, h, enabled: on, onTap: o.onTap });
-    }
-
-    function drawBigActionBar() {
-        const y = 370;
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, y, V_WIDTH, V_HEIGHT - y);
-        ctx.font = `bold 18px ${FONT_FAMILY}`;
-        ctx.fillStyle = '#ffffff';
-        drawWrapped(flavorText, 20, y + 24, 500, 22);
-        const acts = currentActions(), gap = 6;
-        const bw = Math.floor((V_WIDTH - 16 - gap * (acts.length - 1)) / acts.length);
-        acts.forEach((a, i) => {
-            const disabled = a === 'ITEM' && !items.some(it => it.count > 0);
-            drawBtn(8 + i * (bw + gap), 432, bw, 40, a, {
-                selected: i === selectedAction, enabled: !disabled,
-                onTap: () => { selectedAction = i; confirmActionSelect(); }
-            });
-        });
-        if (queuedCommands.length > 0) {
-            drawBtn(526, 376, 106, 40, '◀ UNDO', { size: 16, border: '#888888', color: '#cccccc', onTap: cancelPreviousCommand });
-        }
-    }
-
-    function crumb() {
-        const a = menu.action;
-        switch (menu.stage) {
-            case 'TARGET':     return menu.spell ? `${menu.spell.name} › Target` : `${a} › Choose target`;
-            case 'ACT_LIST':   return `ACT › ${menu.target ? menu.target.name : ''}`;
-            case 'MAGIC_LIST': return 'MAGIC › Choose spell';
-            case 'ITEM_LIST':  return 'ITEM › Choose item';
-            case 'PARTY':      return `${menu.item ? menu.item.name : (menu.spell ? menu.spell.name : a)} › Choose who`;
-        }
-        return a;
-    }
-
-    // Sub-menus take over the whole lower screen: 4 big rows + scroll / back column
-    function drawBigSubMenu() {
-        const top = 280, actor = party[currentPartyIndex], opts = menuOptions();
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, top, V_WIDTH, V_HEIGHT - top);
-        ctx.fillStyle = actor.color;
-        ctx.fillRect(0, top, V_WIDTH, 3);
-        ctx.font = `bold 16px ${FONT_FAMILY}`;
-        ctx.fillText(`${actor.name}  ›  ${crumb()}`, 14, top + 24);
-
-        const rowH = 40, vis = 4, listY = top + 34;
-        menu.scroll = menu.scroll || 0;
-        if (menu.index < menu.scroll) menu.scroll = menu.index;
-        if (menu.index >= menu.scroll + vis) menu.scroll = menu.index - vis + 1;
-        menu.scroll = clamp(menu.scroll, 0, Math.max(0, opts.length - vis));
-
-        for (let r = 0; r < vis; r++) {
-            const idx = menu.scroll + r, opt = opts[idx];
-            if (!opt) break;
-            const ry = listY + r * rowH, sel = idx === menu.index, off = opt.enabled === false;
-            ctx.fillStyle = sel ? '#331100' : '#0a0a0a';
-            ctx.fillRect(12, ry, 516, rowH - 4);
-            ctx.strokeStyle = sel ? '#ffff00' : '#5a3000';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(13, ry + 1, 514, rowH - 6);
-            if (sel) drawHeart(30, ry + 17, 7, '#ff0000');
-            ctx.font = `bold 22px ${FONT_FAMILY}`;
-            ctx.fillStyle = off ? '#666666' : (opt.enemy ? enemyNameColor(opt.enemy) : '#ffffff');
-            ctx.fillText(opt.label, 48, ry + 26);
-            if (opt.extra) {
-                ctx.font = `15px ${FONT_FAMILY}`;
-                ctx.fillStyle = off ? '#666666' : '#cccccc';
-                ctx.textAlign = 'right';
-                ctx.fillText(opt.extra, 518, ry + 25);
-                ctx.textAlign = 'left';
-            }
-            uiTaps.push({ x: 12, y: ry, w: 516, h: rowH - 4, enabled: true, onTap: () => { menu.index = idx; confirmSubMenu(); } });
-        }
-        if (opts.length > vis) {
-            ctx.fillStyle = '#888888';
-            ctx.font = `12px ${FONT_FAMILY}`;
-            ctx.textAlign = 'right';
-            ctx.fillText(`${menu.index + 1}/${opts.length}`, 528, top + 24);
-            ctx.textAlign = 'left';
-        }
-        const sx = 540, sw = 92;
-        drawBtn(sx, listY, sw, 46, '▲', { enabled: menu.index > 0, onTap: () => { menu.index--; playSfx('menu_move'); } });
-        drawBtn(sx, listY + 52, sw, 46, '▼', { enabled: menu.index < opts.length - 1, onTap: () => { menu.index++; playSfx('menu_move'); } });
-        drawBtn(sx, listY + 104, sw, 52, '◀ BACK', { size: 16, border: '#888888', color: '#cccccc', onTap: backOutOfSubMenu });
-    }
-
-    // --- hook into the existing draw pipeline (same pattern the maker uses for render) ---
-    const _drawDialogueArea = drawDialogueArea;
-    drawDialogueArea = function () {
-        if (bigMenus()) {
-            if (currentState === STATES.ACTION_SELECT) return drawBigActionBar();
-            if (currentState === STATES.SUB_MENU && menu) return drawBigSubMenu();
-        }
-        return _drawDialogueArea();
-    };
-
-    // the small 32x28 sprite buttons inside the party panel are replaced by the big bar
-    const _drawActionButtonSprite = drawActionButtonSprite;
-    drawActionButtonSprite = function (...args) { return bigMenus() ? true : _drawActionButtonSprite(...args); };
-
-    const _drawPartyUI = drawPartyUI;
-    drawPartyUI = function () {
-        _drawPartyUI();
-        if (!bigMenus() || currentState !== STATES.ACTION_SELECT) return;
-        const m = party[currentPartyIndex];
-        const t = m ? (m.panelT ?? 0) : 0;
-        if (t < 0.5) return;
-        const top = Math.round(PANEL_BOTTOM - (PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * t));
-        ctx.font = `bold 20px ${FONT_FAMILY}`;
-        ctx.fillStyle = m.color;
-        ctx.fillText('▶ ' + currentActions()[selectedAction], 4 + currentPartyIndex * 214 + 14, top + 66);
-    };
-
-    const _render = render;
-    render = function () { uiTaps.length = 0; _render(); };
-})();
-
 
 // ============================================================================
 // MODULAR LAYER SYSTEM & MARIO MAKER TITLE SEQUENCE LAYER
