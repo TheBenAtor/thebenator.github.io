@@ -4528,8 +4528,9 @@ Promise.all([
     };
 
     // --- Toggle Mode ---
-    function setMakerMode(enabled) {
+   function setMakerMode(enabled) {
         window.__makerMode = enabled;
+        if (typeof window.setMusicLofi === 'function') window.setMusicLofi(enabled);
         ui.style.display = enabled ? 'block' : 'none';
         const _tl = _titleLayerRef();
     playBadge.style.display = (enabled || (_tl && _tl.enabled)) ? 'none' : 'inline-flex';
