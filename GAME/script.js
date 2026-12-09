@@ -1938,7 +1938,7 @@ resizeCanvas();
 
 // --- Keyboard ---
 window.addEventListener('keydown', (e) => {
-    if (window.__makerMode) return;
+    if (window.__makerMode || window.__appMode !== 'play') return;
     const key = e.key.toLowerCase();
     keys[key] = true;
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) e.preventDefault();
@@ -3732,6 +3732,7 @@ function createToolbarButtons(applyFiles, applyZip) {
     makeBtn('EDITOR', () => window.open(EDITOR_URL, '_blank', 'noopener'));
     makeBtn('LOAD ZIP', () => zipInput.click());
     makeBtn('LOAD MOD', () => input.click());
+    bar.id = 'dfm-toolbar';
     document.body.appendChild(bar);
 }
 
@@ -4028,7 +4029,6 @@ Promise.all([
 // ============================================================================
 (function initCleanEncounterMaker() {
     window.__makerMode = false;
-    window.__setMakerMode = (v) => setMakerMode(Boolean(v));
     let activePanelTab = 0; // 0 = Phases & Turns, 1 = Party & Enemies, 2 = File Management
     let selectedTurn = 1;
     let selectedPhaseIdx = 0;
@@ -4266,7 +4266,6 @@ Promise.all([
 
     // Play-mode badge (larger touch target)
     const playBadge = document.createElement('button');
-    const _titleLayerRef = () => window.DTM_LAYERS && window.DTM_LAYERS.get('titleLayer');
     playBadge.className = 'dtm-btn play';
     Object.assign(playBadge.style, { position: 'fixed', top: '8px', left: '8px', zIndex: '2600' });
     playBadge.innerHTML = '♥ EDIT [TAB]';
@@ -4464,8 +4463,7 @@ Promise.all([
     function setMakerMode(enabled) {
         window.__makerMode = enabled;
         ui.style.display = enabled ? 'block' : 'none';
-        const _tl = _titleLayerRef();
-    playBadge.style.display = (enabled || (_tl && _tl.enabled)) ? 'none' : 'inline-flex';
+        playBadge.style.display = enabled ? 'none' : 'inline-flex';
         playSfx(enabled ? 'menu_select' : 'attack_start');
 
         if (enabled) {
@@ -4482,6 +4480,7 @@ Promise.all([
     }
 
     playBadge.onclick = () => setMakerMode(true);
+    window.__dfmMaker = { setMakerMode, serializeIni, ensureConfig };
 
     // Used by the controller layer (LB / RB): same behaviour as tapping a party-panel tab.
     window.__makerCycleTab = function (dir) {
@@ -5230,9 +5229,17 @@ Promise.all([
                     <label>Music</label>
                     <input type="text" id="t3-mus" value="${cfg.audio.music || ''}" placeholder="theme.ogg">
                 </div>
-                <div style="display:flex; gap:6px; margin-top:auto;">
-                    <button class="dtm-btn play" id="t3-export" style="flex:1;">DOWNLOAD encounter.ini</button>
-                    <button class="dtm-btn" id="t3-restart">RESTART</button>
+                <div style="margin-top:auto; display:flex; flex-direction:column; gap:6px;">
+                    <div id="t3-diff" style="min-height:14px; color:#ffff00; font-size:11px;"></div>
+                    <div style="display:flex; gap:6px;">
+                        <button class="dtm-btn" id="t3-zip" style="flex:1;">LEVEL .ZIP</button>
+                        <button class="dtm-btn" id="t3-analyze" style="flex:1;">DIFFICULTY</button>
+                        <button class="dtm-btn" id="t3-publish" style="flex:1;">PUBLISH</button>
+                    </div>
+                    <div style="display:flex; gap:6px;">
+                        <button class="dtm-btn play" id="t3-export" style="flex:1;">DOWNLOAD encounter.ini</button>
+                        <button class="dtm-btn" id="t3-restart">RESTART</button>
+                    </div>
                 </div>
             `;
             col1.querySelector('#t3-files').onchange = (ev) => {
@@ -5251,6 +5258,22 @@ Promise.all([
                 a.click();
             };
             col1.querySelector('#t3-restart').onclick = () => { initBattle(); renderActiveTabDock(); };
+            const t3msg = col1.querySelector('#t3-diff');
+            const t3say = m => { t3msg.textContent = m; };
+            const t3err = err => t3say('ERROR: ' + String(err && err.message || err).toUpperCase());
+            col1.querySelector('#t3-zip').onclick = async () => {
+                try { t3say('PACKING...'); const r = await DFM.downloadZip(); t3say(`SAVED level.zip (${r.files} FILES, ${Math.ceil(r.blob.size / 1024)} KB)`); } catch (e) { t3err(e); }
+            };
+            col1.querySelector('#t3-analyze').onclick = async () => {
+                try {
+                    t3say('ANALYZING...');
+                    const r = await DFM.analyze(cfg);
+                    t3say(r.attacks.length ? `EST. DIFFICULTY: ${r.tier.label} (${r.score}/100, ${r.attacks.length} ATTACKS)` : r.note);
+                } catch (e) { t3err(e); }
+            };
+            col1.querySelector('#t3-publish').onclick = async () => {
+                try { const r = await DFM.publish(t3say); t3say('PUBLISHED' + (r && r.id ? ': ' + r.id : '!')); } catch (e) { t3err(e); }
+            };
 
             const col2 = document.createElement('div');
             col2.className = 'dtm-col';
@@ -5974,10 +5997,10 @@ Promise.all([
         if (!ui) return;
         const maker = !!window.__makerMode;
         // the floating joystick only exists to dodge; elsewhere it must not swallow taps meant for the canvas
-        ui.joyZone.style.pointerEvents = (!maker && currentState === STATES.ENEMY_TURN) ? 'auto' : 'none';
+        ui.joyZone.style.pointerEvents = (!maker && window.__appMode === 'play' && currentState === STATES.ENEMY_TURN) ? 'auto' : 'none';
         // Z / X / C thumb buttons: only while dodging (X = slow soul). In menus the big buttons replace them,
         // and controller users don't need them at all.
-        ui.btnContainer.style.display = (!maker && currentState === STATES.ENEMY_TURN && inputMode === 'touch') ? 'flex' : 'none';
+        ui.btnContainer.style.display = (!maker && window.__appMode === 'play' && currentState === STATES.ENEMY_TURN && inputMode === 'touch') ? 'flex' : 'none';
     }
     function tick(now) {
         requestAnimationFrame(tick);
@@ -6011,7 +6034,7 @@ Promise.all([
             return;
         }
         if (maker) makerPad(h, edge, sx, sy, rx, ry, dt, now);
-        else playPad(h, edge, sx, sy, now);
+        else if (window.__appMode === 'play') playPad(h, edge, sx, sy, now);
     }
     window.addEventListener('blur', () => { releaseAll(); dragging = false; });
     requestAnimationFrame(tick);
@@ -6024,7 +6047,7 @@ Promise.all([
         return { x: (e.clientX * dpr - offsetX) / scale, y: (e.clientY * dpr - offsetY) / scale };
     };
     canvas.addEventListener('pointerdown', e => {
-        if (!e.isTrusted || window.__makerMode || e.button !== 0) return;
+        if (!e.isTrusted || window.__makerMode || window.__appMode !== 'play' || e.button !== 0) return;
         const p = toVirtual(e);
         for (let i = uiTaps.length - 1; i >= 0; i--) {
             if (inRect(p, uiTaps[i])) { if (uiTaps[i].enabled) uiTaps[i].onTap(); return; }
@@ -6163,366 +6186,1035 @@ Promise.all([
     render = function () { uiTaps.length = 0; _render(); };
 })();
 
-
 // ============================================================================
-// MODULAR LAYER SYSTEM & MARIO MAKER TITLE SEQUENCE LAYER
+// DFM FRONT END: TITLE SEQUENCE, LOGIN GATE, FIGHT BROWSER, DIFFICULTY, LEVEL EXPORT
+// ----------------------------------------------------------------------------
+// window.__appMode:  'title' = a front-end screen is up (demo battle runs behind it)
+//                    'play'  = normal battle           'make' = the encounter maker
+// Everything here is client-side. Server features switch on when DFM_CONFIG.apiBase is set.
+//   GET  {api}/fights                 -> { levels: [...] }   (falls back to fights_manifest.json)
+//   GET  {api}/leaderboard            -> { builders: [{ id, name, cp, levels }] }
+//   GET  {api}/auth/github|discord?return=<page url>   -> redirects back with #token=<jwt>
+//   POST {api}/levels  (multipart: meta + level.zip)   -> publish
+//   POST {api}/levels/:id/runs  (json)                 -> play results (clear / fail)
 // ============================================================================
-(function initLayersAndTitleSequence() {
-    // 1. Modular Layer Registry
-    // Layers render in priority order. 'playLayer' is the core battle engine.
-    // Future plug-in modules (e.g., auth, community hub, leaderboards) can register
-    // layers via window.DTM_LAYERS.register({ id, priority, update, render, onPointerDown, onKeyDown })
-    const layers = [];
-    const layerMap = new Map();
+const DFM_CONFIG = {
+    apiBase: '',                           // e.g. 'https://dfm-api.YOURNAME.workers.dev'. Empty = no login, no publishing.
+    manifestUrl: 'fights_manifest.json',   // static community index, used when there is no server (or it is down)
+    maxLevelBytes: 8 * 1024 * 1024,
+    sessionKey: 'dfm.session.v1'
+};
 
-    function sortLayers() {
-        layers.sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100));
+const DFM = (function () {
+    'use strict';
+    const W = V_WIDTH, H = V_HEIGHT;
+    const clamp01 = v => Math.max(0, Math.min(1, v));
+    const rand = n => Math.floor(Math.random() * n);
+
+    // ------------------------------------------------------------------------
+    // Difficulty tiers and Creator Points
+    // ------------------------------------------------------------------------
+    const TIERS = [
+        { id: 'auto',   label: 'AUTO',   max: 8,   color: '#ffe14d' },
+        { id: 'easy',   label: 'EASY',   max: 22,  color: '#4de1ff' },
+        { id: 'normal', label: 'NORMAL', max: 38,  color: '#4dff7a' },
+        { id: 'hard',   label: 'HARD',   max: 54,  color: '#ffa31a' },
+        { id: 'harder', label: 'HARDER', max: 70,  color: '#ff6a6a' },
+        { id: 'insane', label: 'INSANE', max: 86,  color: '#ff4de1' },
+        { id: 'demon',  label: 'DEMON',  max: 101, color: '#ff1a1a' }
+    ];
+    const tierFor = score => TIERS.find(t => score < t.max) || TIERS[TIERS.length - 1];
+    const tierById = id => TIERS.find(t => t.id === id) || null;
+    // Placeholder rules. Once the server exists its numbers win; this only powers the offline leaderboard.
+    const CP_RULES = { rated: 1, featured: 1, epic: 1 };
+    const computeCP = lv => (lv.stars > 0 ? CP_RULES.rated : 0) + (lv.featured ? CP_RULES.featured : 0) + (lv.epic ? CP_RULES.epic : 0);
+
+    // ------------------------------------------------------------------------
+    // Session (the token is issued by the Worker; the client only stores and shows it)
+    // ------------------------------------------------------------------------
+    function readSession() {
+        try {
+            const s = JSON.parse(localStorage.getItem(DFM_CONFIG.sessionKey));
+            if (!s || !s.token) return null;
+            if (s.exp && s.exp * 1000 < Date.now()) { localStorage.removeItem(DFM_CONFIG.sessionKey); return null; }
+            return s;
+        } catch (_) { return null; }
+    }
+    function writeSession(s) {
+        try {
+            if (s) localStorage.setItem(DFM_CONFIG.sessionKey, JSON.stringify(s));
+            else localStorage.removeItem(DFM_CONFIG.sessionKey);
+        } catch (_) { /* storage blocked: the session just lasts until the page closes */ }
+    }
+    let session = readSession();
+    let authError = '';
+
+    // Display-only decode. The server never trusts anything the client says about who it is.
+    function decodeJwt(token) {
+        try {
+            const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+            const bytes = Uint8Array.from(atob(part), c => c.charCodeAt(0));
+            return JSON.parse(new TextDecoder().decode(bytes));
+        } catch (_) { return null; }
     }
 
-    const DTM_LAYERS = {
-        register(layer) {
-            if (!layer || !layer.id) return;
-            const entry = {
-                priority: 100,
-                enabled: true,
-                update: null,
-                render: null,
-                onPointerDown: null,
-                onKeyDown: null,
-                ...layer
-            };
-            if (layerMap.has(entry.id)) {
-                const idx = layers.findIndex(l => l.id === entry.id);
-                if (idx !== -1) layers[idx] = entry;
-            } else {
-                layers.push(entry);
+    // The Worker sends the browser back to us as  page#token=<jwt>  (or  #auth_error=<text>).
+    function consumeAuthRedirect() {
+        if (!location.hash || location.hash.length < 2) return false;
+        const q = new URLSearchParams(location.hash.slice(1));
+        const token = q.get('token'), err = q.get('auth_error');
+        if (!token && !err) return false;
+        history.replaceState(null, '', location.pathname + location.search);
+        if (err) { authError = err.slice(0, 80).toUpperCase(); return true; }
+        const c = decodeJwt(token);
+        if (!c || !c.sub) { authError = 'BAD LOGIN RESPONSE'; return true; }
+        session = { token, exp: c.exp || 0, user: { id: String(c.sub), name: String(c.name || c.sub).slice(0, 32), provider: String(c.provider || '') } };
+        writeSession(session);
+        return true;
+    }
+
+    const apiUrl = p => DFM_CONFIG.apiBase.replace(/\/+$/, '') + p;
+    async function timedFetch(url, opts = {}, ms = 10000) {
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), ms);
+        try { return await fetch(url, { ...opts, signal: ac.signal }); }
+        finally { clearTimeout(timer); }
+    }
+    async function apiFetch(path, opts = {}) {
+        const { timeout, ...rest } = opts;
+        const headers = { ...(rest.headers || {}) };
+        if (session) headers.Authorization = 'Bearer ' + session.token;
+        const res = await timedFetch(apiUrl(path), { ...rest, headers }, timeout || 15000);
+        if (res.status === 401) { session = null; writeSession(null); throw new Error('SESSION EXPIRED. LOG IN AGAIN'); }
+        if (!res.ok) {
+            let msg = 'HTTP ' + res.status;
+            try { const j = await res.json(); if (j && j.error) msg = String(j.error).slice(0, 80); } catch (_) { /* no body */ }
+            throw new Error(msg);
+        }
+        return res;
+    }
+    function startLogin(provider) {
+        const back = location.origin + location.pathname;
+        location.href = apiUrl('/auth/' + provider + '?return=' + encodeURIComponent(back));
+    }
+
+    // ------------------------------------------------------------------------
+    // Community index and leaderboard
+    // ------------------------------------------------------------------------
+    const community = { status: 'idle', levels: [], source: '', base: '' };
+    function normLevel(r) {
+        if (!r || typeof r !== 'object' || !r.url) return null;
+        const s = (v, n) => String(v == null ? '' : v).slice(0, n);
+        const n = v => Math.max(0, Number(v) || 0);
+        const d = r.difficulty && typeof r.difficulty === 'object' ? r.difficulty : null;
+        const tier = d ? (tierById(d.tier) || (d.score != null ? tierFor(Number(d.score)) : null)) : null;
+        return {
+            id: s(r.id || r.url, 64),
+            name: s(r.name || 'UNTITLED', 40),
+            creator: { id: s(r.creator && r.creator.id, 64), name: s((r.creator && r.creator.name) || 'UNKNOWN', 32) },
+            url: s(r.url, 300),
+            stars: n(r.stars), featured: !!r.featured, epic: !!r.epic,
+            plays: n(r.plays), clears: n(r.clears),
+            created: Date.parse(r.created) || 0,
+            tier, diffScore: d && d.score != null ? Number(d.score) : (tier ? tier.max - 5 : -1)
+        };
+    }
+    let communityP = null;
+    function loadCommunity(force) {
+        if (communityP) return communityP;
+        if (community.status === 'ok' && !force) return Promise.resolve();
+        community.status = 'loading';
+        communityP = (async () => {
+            const attempts = [];
+            if (DFM_CONFIG.apiBase) attempts.push({ url: apiUrl('/fights'), base: apiUrl('/'), source: 'LIVE' });
+            attempts.push({ url: DFM_CONFIG.manifestUrl, base: new URL(DFM_CONFIG.manifestUrl, location.href).href, source: 'LOCAL INDEX' });
+            for (const a of attempts) {
+                try {
+                    const res = await timedFetch(a.url, { cache: 'no-cache' }, 8000);
+                    if (!res.ok) continue;
+                    const data = await res.json();
+                    const list = Array.isArray(data) ? data : data.levels;
+                    if (!Array.isArray(list)) continue;
+                    community.levels = list.map(normLevel).filter(Boolean);
+                    community.source = a.source;
+                    community.base = a.base;
+                    community.status = 'ok';
+                    return;
+                } catch (_) { /* try the next source */ }
             }
-            layerMap.set(entry.id, entry);
-            sortLayers();
-            return entry;
-        },
-        get(id) {
-            return layerMap.get(id) || null;
-        },
-        setEnabled(id, enabled) {
-            const l = layerMap.get(id);
-            if (l) l.enabled = Boolean(enabled);
-        },
-        list() {
-            return layers.slice();
-        }
-    };
-
-    window.DTM_LAYERS = DTM_LAYERS;
-
-    // Core playLayer hook (represents the active battle engine state)
-    DTM_LAYERS.register({
-        id: 'playLayer',
-        priority: 10,
-        enabled: true,
-        update() {
-            // Core update() already runs on the fixed 60Hz tick
-        },
-        render() {
-            // Core render() already draws the battle stage
-        }
-    });
-
-    // 2. Mario Maker-Style Title Sequence Plug-In Layer ('titleLayer')
-    let titleActive = true;
-    let titleAnimT = 0;
-    let transitioningTo = null; // 'PLAY' | 'MAKE' | null
-    let demoTick = 0;
-    let titleBannerImg = null;
-    let titleBannerFailed = false;
-
-    const TITLE_BANNER_PATH = ASSET_BASE + 'DFM.png';
-    if (typeof loadImageUrl === 'function') {
-        loadImageUrl(TITLE_BANNER_PATH)
-            .then(img => { titleBannerImg = img; })
-            .catch(() => { titleBannerFailed = true; });
+            community.status = 'offline';
+        })().finally(() => { communityP = null; });
+        return communityP;
+    }
+    function levelUrl(lv) {
+        const href = new URL(lv.url, community.base || location.href).href;
+        if (!/^https?:/i.test(href)) throw new Error('BAD FIGHT URL');
+        return href;
     }
 
-    const BTN_PLAY = { x: 145, y: 268, w: 155, h: 48, label: '▶ PLAY', color: '#00ff21' };
-    const BTN_MAKE = { x: 340, y: 268, w: 155, h: 48, label: '✎ MAKE', color: '#ffff00' };
-
-    // Interactive bouncing title letters ("ENCOUNTER MAKER")
-    const TITLE_SUB_TEXT = 'ENCOUNTER MAKER';
-    const letterBoxes = TITLE_SUB_TEXT.split('').map((ch, i) => ({
-        ch,
-        vy: 0,
-        offsetY: 0,
-        idx: i
-    }));
-
-    function triggerLetterBounce(index) {
-        const box = letterBoxes[index];
-        if (!box) return;
-        box.vy = -5.5;
-        playSfx('menu_move');
-        if (currentState === STATES.ENEMY_TURN && bullets.length < 40) {
-            const angle = (index / letterBoxes.length) * Math.PI * 2;
-            bullets.push({
-                x: arena.x + arena.w / 2,
-                y: arena.y + arena.h / 2,
-                vx: Math.cos(angle) * 1.4,
-                vy: Math.sin(angle) * 1.4,
-                size: 5,
-                target: consciousParty()[0] || null
-            });
-        }
-    }
-
-    function stepTitleDemoAI() {
-        if (!titleActive || transitioningTo || window.__makerMode) return;
-        demoTick++;
-
-        if (Array.isArray(party)) {
-            party.forEach(m => {
-                if (m.downed) {
-                    m.downed = false;
-                    m.hp = Math.max(10, Math.ceil(m.maxHp * 0.5));
-                } else if (m.hp < m.maxHp * 0.35) {
-                    m.hp = m.maxHp;
-                }
-            });
-        }
-
-        if (currentState === STATES.ACTION_SELECT && demoTick % 35 === 0) {
-            if (typeof confirmActionSelect === 'function') confirmActionSelect();
-        } else if (currentState === STATES.SUB_MENU && demoTick % 30 === 0) {
-            if (typeof confirmSubMenu === 'function') confirmSubMenu();
-        } else if (currentState === STATES.ATTACK_BAR && Array.isArray(attackTracks)) {
-            const near = attackTracks.find(t => t.active && Math.abs(t.x - TARGET_LINE_X) < 10);
-            if (near && typeof hitLeftmostReticle === 'function') hitLeftmostReticle();
-        } else if (currentState === STATES.ENEMY_DIALOGUE && pendingDialogue && demoTick % 45 === 0) {
-            dialogueCharCount = pendingDialogue.text.length;
-            if (demoTick % 90 === 0) {
-                const done = pendingDialogue.onDone;
-                pendingDialogue = null;
-                if (done) done();
-            }
-        } else if (currentState === STATES.ENEMY_TURN && typeof soul !== 'undefined' && typeof arena !== 'undefined') {
-            const cx = arena.x + arena.w / 2;
-            const cy = arena.y + arena.h / 2;
-            soul.x = cx + Math.cos(titleAnimT * 0.045) * Math.max(12, arena.w * 0.28);
-            soul.y = cy + Math.sin(titleAnimT * 0.09) * Math.max(12, arena.h * 0.28);
-        } else if (currentState === STATES.VICTORY || currentState === STATES.GAME_OVER) {
-            if (demoTick % 60 === 0 && typeof initBattle === 'function') initBattle();
-        }
-    }
-
-    function launchFromTitle(mode) {
-        if (transitioningTo) return;
-        transitioningTo = mode;
-        playSfx('attack_start');
-
-        setTimeout(() => {
-            titleActive = false;
-            transitioningTo = null;
-            DTM_LAYERS.setEnabled('titleLayer', false);
-
-            if (mode === 'MAKE') {
-                if (typeof window.__setMakerMode === 'function') {
-                    window.__setMakerMode(true);
-                } else {
-                    const editBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent && b.textContent.includes('EDIT'));
-                    if (editBtn) editBtn.click();
-                }
-            } else {
-                if (typeof initBattle === 'function') initBattle();
-            }
-        }, 280);
-    }
-
-    DTM_LAYERS.register({
-        id: 'titleLayer',
-        priority: 500,
-        enabled: true,
-        update() {
-            if (!titleActive) return;
-            titleAnimT++;
-            for (const b of letterBoxes) {
-                if (b.vy !== 0 || b.offsetY !== 0) {
-                    b.offsetY += b.vy;
-                    b.vy += 0.45;
-                    if (b.offsetY >= 0) {
-                        b.offsetY = 0;
-                        b.vy = 0;
+    const board = { status: 'idle', rows: [], source: '' };
+    async function loadBoard(force) {
+        if (board.status === 'loading') return;
+        if (board.status === 'ok' && !force) return;
+        board.status = 'loading';
+        if (DFM_CONFIG.apiBase) {
+            try {
+                const res = await timedFetch(apiUrl('/leaderboard'), { cache: 'no-cache' }, 8000);
+                if (res.ok) {
+                    const j = await res.json();
+                    const list = Array.isArray(j) ? j : j.builders;
+                    if (Array.isArray(list)) {
+                        board.rows = list.map(b => ({
+                            key: String(b.id || b.name).slice(0, 64), name: String(b.name || 'UNKNOWN').slice(0, 32),
+                            cp: Math.max(0, Number(b.cp) || 0), levels: Math.max(0, Number(b.levels) || 0)
+                        })).sort((a, b) => b.cp - a.cp);
+                        board.source = 'LIVE';
+                        board.status = 'ok';
+                        return;
                     }
                 }
-            }
-            stepTitleDemoAI();
-        },
-        render() {
-            if (!titleActive) return;
+            } catch (_) { /* fall through to the local index */ }
+        }
+        await loadCommunity();
+        if (community.status !== 'ok') { board.status = 'offline'; return; }
+        const by = new Map();
+        for (const lv of community.levels) {
+            const key = lv.creator.id || lv.creator.name;
+            const r = by.get(key) || { key, name: lv.creator.name, cp: 0, levels: 0 };
+            r.cp += computeCP(lv);
+            r.levels++;
+            by.set(key, r);
+        }
+        board.rows = [...by.values()].sort((a, b) => b.cp - a.cp || b.levels - a.levels || a.name.localeCompare(b.name));
+        board.source = 'LOCAL INDEX';
+        board.status = 'ok';
+    }
 
-            ctx.save();
-            const slideOut = transitioningTo ? Math.min(1, titleAnimT / 16) : 0;
-            ctx.globalAlpha = Math.max(0, 1 - slideOut);
+    // ------------------------------------------------------------------------
+    // Difficulty estimate (static: reads the attack art the same way the engine's hit test does)
+    // ------------------------------------------------------------------------
+    const isDanger = (r, g, b) =>
+        (r > 230 && g > 230 && b > 230) ||                 // white
+        (r < 80 && g > 200 && b > 220) ||                  // cyan
+        (r > 220 && g > 100 && g < 190 && b < 80);         // orange
 
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
-            ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+    function attackFilesOf(cfg) {
+        const set = new Set();
+        const scan = a => { if (a && a.turns) Object.values(a.turns).forEach(l => (l || []).forEach(f => { if (f) set.add(String(f).trim()); })); };
+        scan(cfg.attacks);
+        (cfg.phases || []).forEach(p => scan(p.attacks));
+        return [...set].filter(Boolean);
+    }
+    const findMeta = (cfg, file) => (cfg.attackMeta && cfg.attackMeta[file.toLowerCase()]) || {};
 
-            const bobY = Math.sin(titleAnimT * 0.06) * 4;
-            const bannerX = 85;
-            const bannerY = 54 + bobY;
-            const bannerW = 470;
-            const bannerH = 104;
-
-            ctx.textAlign = 'center';
-
-            if (titleBannerImg && titleBannerImg.complete && titleBannerImg.naturalWidth > 0 && !titleBannerFailed) {
-                ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(
-                    titleBannerImg,
-                    Math.round(bannerX),
-                    Math.round(bannerY),
-                    bannerW,
-                    bannerH
-                );
-            } else {
-                ctx.fillStyle = '#000000';
-                ctx.fillRect(bannerX, bannerY, bannerW, bannerH);
-                ctx.strokeStyle = '#ffff00';
-                ctx.lineWidth = 4;
-                ctx.strokeRect(bannerX, bannerY, bannerW, bannerH);
-
-                ctx.fillStyle = '#ffffff';
-                ctx.font = `bold 26px ${FONT_FAMILY}`;
-                ctx.fillText('DELTARUNE', V_WIDTH / 2, bannerY + 38);
-
-                ctx.font = `bold 20px ${FONT_FAMILY}`;
-                const charW = 22;
-                const startX = V_WIDTH / 2 - (letterBoxes.length * charW) / 2 + charW / 2;
-                const baseCharY = bannerY + 76;
-
-                letterBoxes.forEach((b, idx) => {
-                    const lx = startX + idx * charW;
-                    const ly = baseCharY + b.offsetY;
-                    b._hitX = lx - charW / 2;
-                    b._hitY = ly - 18;
-                    b._hitW = charW;
-                    b._hitH = 24;
-
-                    ctx.fillStyle = idx % 2 === 0 ? '#ffff00' : '#00ffff';
-                    ctx.fillText(b.ch, lx, ly);
-                });
-            }
-
-            [BTN_PLAY, BTN_MAKE].forEach(btn => {
-                ctx.fillStyle = '#09090f';
-                ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
-                ctx.strokeStyle = btn.color;
-                ctx.lineWidth = 3;
-                ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
-
-                ctx.fillStyle = btn.color;
-                ctx.font = `bold 20px ${FONT_FAMILY}`;
-                ctx.fillText(btn.label, btn.x + btn.w / 2, btn.y + 31);
-            });
-
-            ctx.fillStyle = '#dddddd';
-            ctx.font = `12px ${FONT_FAMILY}`;
-            ctx.fillText('PRESS [Z] TO PLAY  •  PRESS [TAB] TO MAKE', V_WIDTH / 2, 344);
-            ctx.textAlign = 'left';
-
-            ctx.restore();
-        },
-        onPointerDown(vx, vy) {
-            if (!titleActive || transitioningTo) return false;
-            const hit = (b) => vx >= b.x && vx <= b.x + b.w && vy >= b.y && vy <= b.y + b.h;
-
-            if (hit(BTN_PLAY)) {
-                launchFromTitle('PLAY');
-                return true;
-            }
-            if (hit(BTN_MAKE)) {
-                launchFromTitle('MAKE');
-                return true;
-            }
-
-            for (const b of letterBoxes) {
-                if (b._hitW && vx >= b._hitX && vx <= b._hitX + b._hitW && vy >= b._hitY && vy <= b._hitY + b._hitH) {
-                    triggerLetterBounce(b.idx);
-                    return true;
+    async function analyzeDifficulty(cfg) {
+        cfg = cfg || window.__dfmMaker.ensureConfig();
+        const arenaW = (cfg.arena && cfg.arena.w) || 180, arenaH = (cfg.arena && cfg.arena.h) || 150;
+        const cv = document.createElement('canvas');
+        const cx = cv.getContext('2d', { willReadFrequently: true });
+        const out = [];
+        for (const file of attackFilesOf(cfg)) {
+            const meta = findMeta(cfg, file);
+            let asset = null;
+            try { asset = await loadAnimatedAsset(meta.file || file); } catch (_) { /* skip unreadable art */ }
+            if (!asset || !asset.frames.length) continue;
+            const bw = Math.max(40, Math.min(400, meta.boxW || arenaW));
+            const bh = Math.max(40, Math.min(400, meta.boxH || arenaH));
+            cv.width = bw; cv.height = bh;
+            const n = asset.frames.length, samples = Math.min(n, 24);
+            let sum = 0, peak = 0, delta = 0, dn = 0, prev = null;
+            try {
+                for (let i = 0; i < samples; i++) {
+                    cx.imageSmoothingEnabled = false;
+                    cx.clearRect(0, 0, bw, bh);
+                    cx.drawImage(asset.frames[Math.floor(i * n / samples)].canvas, 0, 0, bw, bh);
+                    const d = cx.getImageData(0, 0, bw, bh).data;
+                    const mask = new Uint8Array(bw * bh);
+                    let c = 0;
+                    for (let p = 0, q = 0; q < mask.length; p += 4, q++) {
+                        if (d[p + 3] >= 128 && isDanger(d[p], d[p + 1], d[p + 2])) { mask[q] = 1; c++; }
+                    }
+                    const cov = c / mask.length;
+                    sum += cov; peak = Math.max(peak, cov);
+                    if (prev) {
+                        let diff = 0;
+                        for (let q = 0; q < mask.length; q++) if (mask[q] !== prev[q]) diff++;
+                        delta += diff / mask.length; dn++;
+                    }
+                    prev = mask;
                 }
-            }
-            return true;
-        },
-        onKeyDown(e) {
-            if (!titleActive || transitioningTo) return false;
-            const k = e.key.toLowerCase();
-            if (k === 'z' || k === 'enter') {
-                e.preventDefault();
-                e.stopImmediatePropagation();
-                launchFromTitle('PLAY');
-                return true;
-            }
-            if (k === 'tab' || k === 'f2') {
-                e.preventDefault();
-                e.stopImmediatePropagation();
-                launchFromTitle('MAKE');
-                return true;
-            }
-            return false;
+            } catch (_) { continue; }   // tainted or unreadable canvas
+            const mean = sum / samples, motion = dn ? delta / dn : 0;
+            const seconds = (meta.duration != null ? meta.duration : 480) / 60;
+            const dmg = meta.damage != null ? meta.damage : 18;
+            const I  = clamp01((0.6 * mean + 0.4 * peak) / 0.40);    // how much of the box is deadly
+            const M  = clamp01(motion / 0.20);                        // how fast the pattern changes
+            const A  = clamp01(1 - (bw * bh) / (320 * 240));          // smaller box = harder
+            const Dm = clamp01((dmg - 10) / 40);                      // how hard a hit hurts
+            const score = 100 * (0.50 * I + 0.22 * M + 0.13 * A + 0.15 * Dm) * (0.75 + 0.25 * clamp01(seconds / 10));
+            out.push({ file, score, mean, peak, motion, seconds });
         }
-    });
+        if (!out.length) return { score: 0, tier: TIERS[0], attacks: [], note: 'NO ATTACK ART FOUND' };
+        const avg = out.reduce((s, a) => s + a.score, 0) / out.length;
+        const top = Math.max(...out.map(a => a.score));
+        const hp = ['kris', 'susie', 'ralsei'].reduce((s, id, i) => s + ((cfg.party && cfg.party[id] && cfg.party[id].maxHp) || [90, 110, 70][i]), 0);
+        const hpBonus = clamp01((270 - hp) / 150) * 8;               // low party HP makes everything harder
+        const score = Math.round(Math.min(100, 0.6 * avg + 0.4 * top + hpBonus));
+        return { score, tier: tierFor(score), attacks: out, note: '' };
+    }
 
-    window.showTitleSequence = function () {
-        titleActive = true;
-        transitioningTo = null;
-        titleAnimT = 0;
-        DTM_LAYERS.setEnabled('titleLayer', true);
+    // ------------------------------------------------------------------------
+    // Level export: a store-only ZIP writer (the loader above already reads these)
+    // ------------------------------------------------------------------------
+    const CRC_TABLE = (() => {
+        const t = new Uint32Array(256);
+        for (let n = 0; n < 256; n++) {
+            let c = n;
+            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+            t[n] = c >>> 0;
+        }
+        return t;
+    })();
+    function crc32(u8) {
+        let c = 0xFFFFFFFF;
+        for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 255] ^ (c >>> 8);
+        return (c ^ 0xFFFFFFFF) >>> 0;
+    }
+    function buildZip(entries) {
+        const enc = new TextEncoder(), parts = [], central = [];
+        const d = new Date();
+        const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+        const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+        let offset = 0;
+        for (const e of entries) {
+            const name = enc.encode(e.name), crc = crc32(e.data), size = e.data.length;
+            const lh = new DataView(new ArrayBuffer(30));
+            lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+            lh.setUint16(10, dosTime, true); lh.setUint16(12, dosDate, true);
+            lh.setUint32(14, crc, true); lh.setUint32(18, size, true); lh.setUint32(22, size, true);
+            lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+            parts.push(new Uint8Array(lh.buffer), name, e.data);
+
+            const ch = new DataView(new ArrayBuffer(46));
+            ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true);
+            ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+            ch.setUint16(12, dosTime, true); ch.setUint16(14, dosDate, true);
+            ch.setUint32(16, crc, true); ch.setUint32(20, size, true); ch.setUint32(24, size, true);
+            ch.setUint16(28, name.length, true);
+            ch.setUint32(42, offset, true);
+            central.push(new Uint8Array(ch.buffer), name);
+            offset += 30 + name.length + size;
+        }
+        const cdSize = central.reduce((s, p) => s + p.length, 0);
+        const end = new DataView(new ArrayBuffer(22));
+        end.setUint32(0, 0x06054b50, true);
+        end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+        end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+        return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
+    }
+
+    const ASSET_EXT = /\.(png|gif|jpe?g|webp|ogg|mp3|wav)$/i;
+    function refsOf(cfg) {
+        const r = [];
+        (cfg.enemies || []).forEach(e => { if (e.sprite) r.push({ path: e.sprite, kind: 'enemy' }); });
+        if (cfg.background) r.push({ path: cfg.background, kind: 'bg' });
+        if (cfg.audio && cfg.audio.music) r.push({ path: cfg.audio.music, kind: 'audio' });
+        (cfg.phases || []).forEach(p => { if (p.music) r.push({ path: p.music, kind: 'audio' }); });
+        attackFilesOf(cfg).forEach(f => r.push({ path: findMeta(cfg, f).file || f, kind: 'attack' }));
+        return r;
+    }
+
+    // encounter.ini from the live editor config + every asset the fight uses
+    async function collectLevel() {
+        const maker = window.__dfmMaker;
+        if (!maker) throw new Error('EDITOR NOT READY');
+        const cfg = maker.ensureConfig();
+        const entries = [{ name: 'encounter.ini', data: new TextEncoder().encode(maker.serializeIni(cfg)) }];
+        const used = new Set(['encounter.ini']);
+        let total = entries[0].data.length;
+        const add = (name, data) => {
+            const k = name.toLowerCase();
+            if (used.has(k)) return;
+            used.add(k);
+            entries.push({ name, data });
+            total += data.length;
+            if (total > DFM_CONFIG.maxLevelBytes) throw new Error('FIGHT TOO BIG (MAX ' + (DFM_CONFIG.maxLevelBytes >> 20) + ' MB)');
+        };
+        // 1. files loaded or dropped from disk. modFiles indexes each file under its path and its bare name, keep the longer key.
+        const best = new Map();
+        for (const [key, file] of modFiles) {
+            if (!ASSET_EXT.test(key)) continue;
+            const prev = best.get(file);
+            if (!prev || key.length > prev.length) best.set(file, key);
+        }
+        for (const [file, key] of best) add(key, new Uint8Array(await file.arrayBuffer()));
+        // 2. assets the page serves from MOD/ (never loaded from disk)
+        for (const ref of refsOf(cfg)) {
+            if (isAbsoluteUrl(ref.path) || findModFile(ref.path)) continue;
+            try {
+                const buf = await fetchModBuffer(ref.path, ref.kind);
+                const norm = normalizeModPath(ref.path);
+                add(norm.includes('/') ? norm : (MOD_SUBDIRS[ref.kind] || '').toLowerCase() + norm, new Uint8Array(buf));
+            } catch (_) { /* missing asset: the ini still exports, the game falls back */ }
+        }
+        const blob = buildZip(entries);
+        return { blob, cfg, files: entries.length };
+    }
+    async function downloadZip() {
+        const r = await collectLevel();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(r.blob);
+        a.download = 'level.zip';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+        return r;
+    }
+    async function publish(report) {
+        if (!DFM_CONFIG.apiBase) throw new Error('PUBLISH SERVER NOT SET UP YET. USE .ZIP');
+        if (!session) throw new Error('LOG IN FIRST (TITLE > PLAY)');
+        const name = (prompt('NAME YOUR FIGHT (max 40 chars):', 'My Fight') || '').trim().slice(0, 40);
+        if (!name) throw new Error('CANCELLED');
+        report('ANALYZING...');
+        const { blob, cfg } = await collectLevel();
+        const diff = await analyzeDifficulty(cfg);
+        report('UPLOADING...');
+        const fd = new FormData();
+        fd.append('meta', JSON.stringify({ name, difficulty: { score: diff.score, tier: diff.tier.id }, attacks: diff.attacks.length }));
+        fd.append('level', blob, 'level.zip');
+        const res = await apiFetch('/levels', { method: 'POST', body: fd, timeout: 60000 });
+        return res.json().catch(() => ({}));
+    }
+
+    // ------------------------------------------------------------------------
+    // Front-end state
+    // ------------------------------------------------------------------------
+    const ui = {
+        active: true, scene: 'title', returnTo: 'title',
+        t: 0, sel: 0, fcount: 0, tab: 0, scroll: 0, sort: 0, creator: null,
+        exit: null, toast: null, busy: false, hover: false, currentLevel: null
     };
+    window.__appMode = 'title';
+    let hits = [], actions = [], autoIdx = 0, untrusted = false;
+    const SORTS = ['NEWEST', 'TOP RATED', 'HARDEST', 'MOST PLAYED'];
 
-    const _baseUpdate = update;
-    update = function () {
-        _baseUpdate();
-        for (const layer of layers) {
-            if (layer.enabled && layer.id !== 'playLayer' && typeof layer.update === 'function') {
-                layer.update();
+    const _playSfx = playSfx, _playFileSfx = playFileSfx, _playMusic = playMusic, _isAbsoluteUrl = isAbsoluteUrl;
+    const sfx = n => { try { _playSfx(n); } catch (_) { /* audio not ready */ } };
+    const toast = (msg, frames = 180) => { ui.toast = { msg, t: frames }; };
+    const releaseKeys = () => { for (const k in keys) keys[k] = false; };
+
+    // ------------------------------------------------------------------------
+    // Navigation and actions
+    // ------------------------------------------------------------------------
+    function setTab(n) {
+        ui.tab = (n + 3) % 3; ui.sel = 0; ui.scroll = 0;
+        if (ui.tab === 1) loadCommunity();
+        if (ui.tab === 2) loadBoard();
+    }
+    function openLevels(from) {
+        ui.scene = 'levels'; ui.returnTo = from; ui.active = true; ui.exit = null;
+        window.__appMode = 'title';
+        ui.tab = 0; ui.sel = 0; ui.scroll = 0;
+        releaseKeys(); syncBody();
+    }
+    function closeOverlay() {
+        ui.active = false; ui.exit = null;
+        window.__appMode = 'play';
+        releaseKeys(); syncBody();
+    }
+    function beginPlay() {
+        closeOverlay();
+        initBattle();
+    }
+    function onPlay() {
+        sfx('menu_select');
+        if (DFM_CONFIG.apiBase && !session) { ui.scene = 'login'; ui.sel = 0; return; }
+        ui.scene = 'levels'; ui.returnTo = 'title'; ui.tab = 0; ui.sel = 0; ui.scroll = 0;
+    }
+    function onMake() {
+        if (ui.exit) return;
+        sfx('menu_select');
+        ui.exit = { to: 'make', t: 0 };       // the demo freezes while the banner flies away
+    }
+    function finishMake() {
+        ui.exit = null; ui.active = false;
+        window.__appMode = 'make';
+        releaseKeys(); syncBody();
+        initBattle();                          // clean slate for the editor
+        if (window.__dfmMaker) window.__dfmMaker.setMakerMode(true);
+        else window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }));
+    }
+    function toggleAccount() {
+        if (!DFM_CONFIG.apiBase) return;
+        if (session) { session = null; writeSession(null); toast('LOGGED OUT'); sfx('menu_select'); }
+        else { ui.scene = 'login'; ui.sel = 0; }
+    }
+    function back() {
+        sfx('menu_move');
+        if (ui.scene === 'levels') {
+            if (ui.tab === 1 && ui.creator) { ui.creator = null; ui.sel = 0; ui.scroll = 0; return; }
+            if (ui.returnTo === 'play') { closeOverlay(); return; }
+        }
+        ui.scene = 'title'; ui.sel = 0;
+    }
+    function activate() {
+        const f = actions[ui.sel];
+        if (f) f(); else sfx('menu_denied');
+    }
+    function nav(a) {
+        if (ui.exit || ui.busy) return;
+        if (a === 'ok') { activate(); return; }
+        if (a === 'back') { back(); return; }
+        const n = Math.max(1, ui.fcount);
+        if (ui.scene === 'levels') {
+            if (a === 'up') { if (ui.sel > 0) { ui.sel--; sfx('menu_move'); } }
+            else if (a === 'down') { if (ui.sel < n - 1) { ui.sel++; sfx('menu_move'); } }
+            else if (a === 'left' || a === 'tabL') { sfx('menu_move'); setTab(ui.tab - 1); }
+            else if (a === 'right' || a === 'tabR') { sfx('menu_move'); setTab(ui.tab + 1); }
+            else if (a === 'sort' && ui.tab === 1) { ui.sort = (ui.sort + 1) % SORTS.length; ui.sel = 0; ui.scroll = 0; sfx('menu_move'); }
+            else if (a === 'creator' && ui.tab === 1) {
+                const row = buildRows()[ui.sel];
+                if (row && row.level) filterCreator(row.level);
+            }
+            else if (a === 'account') toggleAccount();
+        } else {
+            if (a === 'left' || a === 'up') { ui.sel = (ui.sel + n - 1) % n; sfx('menu_move'); }
+            else if (a === 'right' || a === 'down') { ui.sel = (ui.sel + 1) % n; sfx('menu_move'); }
+        }
+    }
+    function filterCreator(lv) {
+        ui.creator = { key: lv.creator.id || lv.creator.name, name: lv.creator.name };
+        ui.tab = 1; ui.sel = 0; ui.scroll = 0; sfx('menu_select');
+        loadCommunity();
+    }
+
+    // ------------------------------------------------------------------------
+    // Loading fights
+    // ------------------------------------------------------------------------
+    async function loadFromFiles(files) {
+        const ini = registerModFileList(files);
+        if (!ini) throw new Error('NO encounter.ini FOUND');
+        loadedModConfig = parseEncounterIni(await ini.text());
+    }
+    function pick(kind) {
+        sfx('menu_select');
+        const input = document.createElement('input');
+        input.type = 'file';
+        if (kind === 'zip') input.accept = '.zip,application/zip';
+        else { input.webkitdirectory = true; input.multiple = true; }
+        input.style.display = 'none';
+        document.body.appendChild(input);
+        input.onchange = async () => {
+            try {
+                if (!input.files.length) return;
+                untrusted = false; ui.currentLevel = null;
+                await loadFromFiles(kind === 'zip' ? await zipToFiles(await input.files[0].arrayBuffer()) : input.files);
+                beginPlay();
+            } catch (err) { toast('FAILED: ' + String(err.message || err).slice(0, 60).toUpperCase()); }
+            finally { input.remove(); }
+        };
+        input.click();
+    }
+    async function playMain() {
+        if (ui.busy) return;
+        sfx('menu_select'); ui.busy = true;
+        try {
+            modFiles.clear(); assetCache.clear(); audioCache.clear(); stopMusic();
+            loadedModConfig = null; untrusted = false; ui.currentLevel = null;
+            await tryAutoLoadDefaultIni();
+            beginPlay();
+        } catch (err) { toast('FAILED: ' + String(err.message || err).slice(0, 60).toUpperCase()); }
+        finally { ui.busy = false; }
+    }
+    async function playCommunity(lv) {
+        if (ui.busy) return;
+        sfx('menu_select'); ui.busy = true; toast('DOWNLOADING...', 600);
+        try {
+            const res = await timedFetch(levelUrl(lv), {}, 20000);
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const buf = await res.arrayBuffer();
+            if (buf.byteLength > DFM_CONFIG.maxLevelBytes) throw new Error('FIGHT TOO BIG');
+            untrusted = true;                   // downloaded content may never make the game fetch outside URLs
+            await loadFromFiles(await zipToFiles(buf));
+            ui.currentLevel = lv; ui.toast = null;
+            beginPlay();
+        } catch (err) { untrusted = false; toast('FAILED: ' + String(err.message || err).slice(0, 60).toUpperCase()); }
+        finally { ui.busy = false; }
+    }
+
+    // ------------------------------------------------------------------------
+    // Play results (survival metrics for the server's difficulty tiers)
+    // ------------------------------------------------------------------------
+    let run = null;
+    function trackRun() {
+        if (!ui.currentLevel) { run = null; return; }
+        if (!run || run.epoch !== battleEpoch) run = { epoch: battleEpoch, t0: performance.now(), done: false };
+        if (!run.done && (currentState === STATES.VICTORY || currentState === STATES.GAME_OVER)) {
+            run.done = true;
+            reportRun(currentState === STATES.VICTORY);
+        }
+    }
+    function reportRun(won) {
+        if (!DFM_CONFIG.apiBase || !session || !ui.currentLevel) return;
+        const body = JSON.stringify({
+            result: won ? 'clear' : 'fail', turns: totalTurn, ms: Math.round(performance.now() - run.t0),
+            hp: party.reduce((s, p) => s + Math.max(0, p.hp), 0), maxHp: party.reduce((s, p) => s + p.maxHp, 0)
+        });
+        apiFetch('/levels/' + encodeURIComponent(ui.currentLevel.id) + '/runs',
+            { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).catch(() => { /* best effort */ });
+    }
+
+    // ------------------------------------------------------------------------
+    // Demo AI: plays the real battle behind the title screen
+    // ------------------------------------------------------------------------
+    const demo = { wait: 30, stuck: 0, lastState: '', dir: [0, 0], dirT: 0, tol: 8, warned: false };
+    const DIRS = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+
+    function setSoulKeys(dx, dy) {
+        keys['arrowleft'] = dx < 0; keys['arrowright'] = dx > 0;
+        keys['arrowup'] = dy < 0;   keys['arrowdown'] = dy > 0;
+    }
+    function dangerAt(px, py, look) {
+        let d = 0;
+        const ax = soul.x, ay = soul.y;
+        if (activeAttack && activeAttack.asset && activeAttack.asset.frames.length) {
+            const frames = activeAttack.asset.frames;
+            const f = frames[(activeAttack.frameIdx + (look > 4 ? 1 : 0)) % frames.length];
+            soul.x = px; soul.y = py;
+            const res = checkAttackPixels(f.canvas);
+            soul.x = ax; soul.y = ay;
+            if (res.hit) d -= 100; else if (res.graze) d += 0.4;     // grazing looks cool, so it gets a small bonus
+        } else {
+            for (const b of bullets) {
+                const dist = Math.hypot(px - (b.x + b.vx * look), py - (b.y + b.vy * look));
+                if (dist < soul.radius + b.size + 6) d -= 100;
+                else if (dist < 34) d -= (34 - dist) * 0.25;
             }
         }
-    };
+        return d;
+    }
+    function demoSteer() {
+        if (demo.dirT-- > 0) { setSoulKeys(demo.dir[0], demo.dir[1]); return; }
+        demo.dirT = 3 + rand(4);
+        const area = activeAttack && activeAttack.freeSoul ? attackArea() : arena;
+        const minX = area.x + soul.radius + 4, maxX = area.x + area.w - soul.radius - 4;
+        const minY = area.y + soul.radius + 4, maxY = area.y + area.h - soul.radius - 4;
+        const cx = area.x + area.w / 2, cy = area.y + area.h / 2;
+        let best = DIRS[0], bestScore = -Infinity;
+        for (const [dx, dy] of DIRS) {
+            const k = (dx && dy) ? 0.7071 : 1;
+            let score = 0;
+            for (const look of [2, 8]) {
+                const px = Math.max(minX, Math.min(maxX, soul.x + dx * k * soul.speed * look));
+                const py = Math.max(minY, Math.min(maxY, soul.y + dy * k * soul.speed * look));
+                score += dangerAt(px, py, look) * (look === 2 ? 1 : 0.6);
+            }
+            score -= Math.hypot(soul.x - cx, soul.y - cy) * 0.01 * (dx || dy ? 0 : 1);   // standing far from the middle is mildly bad
+            score += (dx || dy) ? 0.25 : 0;                                              // keep weaving
+            score += Math.random() * 0.6;
+            if (score > bestScore) { bestScore = score; best = [dx, dy]; }
+        }
+        demo.dir = best;
+        setSoulKeys(best[0], best[1]);
+    }
+    function demoAI() {
+        try {
+            if (currentState !== demo.lastState) { demo.lastState = currentState; demo.stuck = 0; demo.wait = 25 + rand(25); }
+            else demo.stuck++;
+            if (currentState !== STATES.ENEMY_TURN) setSoulKeys(0, 0);
+            if (demo.stuck > 1800) { demo.stuck = 0; initBattle(); return; }    // watchdog: never stay wedged
+            switch (currentState) {
+                case STATES.ACTION_SELECT:
+                    if (--demo.wait > 0) break;
+                    demo.wait = 40 + rand(40);
+                    selectedAction = rand(currentActions().length);
+                    confirmActionSelect();
+                    break;
+                case STATES.SUB_MENU:
+                    if (demo.stuck > 400) { demo.stuck = 0; backOutOfSubMenu(); break; }
+                    if (--demo.wait > 0) break;
+                    demo.wait = 25 + rand(25);
+                    menu.index = rand(Math.max(1, menuOptions().length));
+                    confirmSubMenu();
+                    break;
+                case STATES.ATTACK_BAR: {
+                    const t = attackTracks.filter(a => a.active).sort((a, b) => a.x - b.x)[0];
+                    if (t && Math.abs(t.x - TARGET_LINE_X) < demo.tol) { hitLeftmostReticle(); demo.tol = 3 + rand(14); }
+                    break;
+                }
+                case STATES.ENEMY_DIALOGUE:
+                    if (pendingDialogue && dialogueCharCount >= pendingDialogue.text.length && --demo.wait <= 0) {
+                        demo.wait = 45;
+                        const done = pendingDialogue.onDone;
+                        pendingDialogue = null;
+                        if (done) done();
+                    }
+                    break;
+                case STATES.ENEMY_TURN:
+                    demoSteer();
+                    break;
+                case STATES.VICTORY:
+                case STATES.GAME_OVER:
+                    if (demo.stuck > 150) { demo.stuck = 0; initBattle(); }
+                    break;
+            }
+        } catch (err) {
+            if (!demo.warned) { demo.warned = true; console.warn('Demo AI hiccup, restarting the demo battle:', err); }
+            demo.stuck = 0; setSoulKeys(0, 0);
+            try { initBattle(); } catch (_) { /* nothing more to do */ }
+        }
+    }
 
-    const _baseRender = render;
-    render = function () {
-        _baseRender();
+    // ------------------------------------------------------------------------
+    // Drawing
+    // ------------------------------------------------------------------------
+    const setFont = (size, bold = true) => { ctx.font = `${bold ? 'bold ' : ''}${size}px ${FONT_FAMILY}`; };
+    function text(str, x, y, size, color, align = 'left', bold = true) {
+        setFont(size, bold);
+        ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'alphabetic';
+        ctx.fillText(str, x, y);
+        ctx.textAlign = 'left';
+    }
+    function fit(str, maxW, size, bold = true) {
+        setFont(size, bold);
+        if (ctx.measureText(str).width <= maxW) return str;
+        while (str.length > 1 && ctx.measureText(str + '…').width > maxW) str = str.slice(0, -1);
+        return str + '…';
+    }
+    function reg(x, y, w, h, onTap, idx) {
+        hits.push({ x, y, w, h, onTap, idx });
+        if (idx >= 0) actions[idx] = onTap;
+    }
+    function btn(x, y, w, h, label, o = {}) {
+        const idx = o.disabled ? -1 : (o.idx != null ? o.idx : autoIdx++);
+        reg(x, y, w, h, o.disabled ? null : o.onTap, idx);
+        const sel = idx >= 0 && idx === ui.sel;
+        const size = o.size || 20;
+        ctx.fillStyle = sel ? '#331100' : '#0a0a0a'; ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = o.disabled ? '#333' : sel ? '#ffff00' : (o.border || '#d16000');
+        ctx.lineWidth = 3; ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
+        text(label, x + w / 2, y + h / 2 + size * 0.35, size, o.disabled ? '#555' : sel ? '#ffff00' : (o.color || '#ff9900'), 'center');
+        if (sel) drawHeart(x - 16, y + h / 2, 6, '#ff0000');
+    }
+    function bouncyText(str, cx, y, size, fill, shadow, amp, phaseStep, bounce) {
+        setFont(size);
+        ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+        const chars = [...str];
+        const widths = chars.map(ch => ctx.measureText(ch).width + 1);
+        let x = cx - widths.reduce((a, b) => a + b, 0) / 2;
+        chars.forEach((ch, i) => {
+            const yy = y - bounce - Math.sin(ui.t * 0.12 + i * phaseStep) * amp;
+            ctx.fillStyle = shadow; ctx.fillText(ch, x + 3, yy + 3);
+            ctx.fillStyle = fill;   ctx.fillText(ch, x, yy);
+            x += widths[i];
+        });
+    }
+    function panel(x, y, w, h) {
+        ctx.fillStyle = 'rgba(0,0,0,0.94)'; ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 4; ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
+    }
+
+    function drawTitle() {
+        const ex = ui.exit, p = ex ? Math.min(1, ex.t / 24) : 0;
+        // the middle of the screen stays clear so you can watch the SOUL weave through the demo attacks
+        ctx.fillStyle = `rgba(0,0,0,${0.22 * (1 - p)})`; ctx.fillRect(0, 0, W, H);
+        // banner: the whole thing bounces like a ball, letters ripple on top
+        const bounce = Math.abs(Math.sin(ui.t * 0.05)) * 10;
+        ctx.save();
+        ctx.translate(0, -p * p * 200);
+        const g = ctx.createLinearGradient(0, 0, 0, 130);
+        g.addColorStop(0, 'rgba(0,0,0,0.65)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, W, 130);
+        bouncyText('DELTARUNE', W / 2, 76, 46, '#ffe14d', '#a3002e', 2.5, 0.55, bounce);
+        bouncyText('FIGHT MAKER', W / 2, 106, 24, '#4de1ff', '#0b2f8a', 2, 0.7, bounce);
+        ctx.restore();
+        // buttons live on a band along the bottom
+        ctx.save();
+        ctx.translate(0, p * p * 100);
+        ctx.globalAlpha = 1 - p;
+        ctx.fillStyle = 'rgba(0,0,0,0.85)'; ctx.fillRect(0, 392, W, 88);
+        const bw = 170, bh = 40, gap = 40, x0 = (W - (bw * 2 + gap)) / 2, by = 400;
+        btn(x0, by, bw, bh, '[ ▶ PLAY ]', { onTap: onPlay, disabled: !!ex, idx: 0 });
+        btn(x0 + bw + gap, by, bw, bh, '[ ✎ MAKE ]', { onTap: onMake, disabled: !!ex, idx: 1 });
+        autoIdx = 2;
+        if (ex) {   // keep the highlight on the chosen button while it slides away
+            ctx.strokeStyle = '#ffff00'; ctx.lineWidth = 3; ctx.strokeRect(x0 + bw + gap + 1.5, by + 1.5, bw - 3, bh - 3);
+        }
+        const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+        text(touch ? 'TAP A BUTTON' : '←→ CHOOSE     Z / ENTER CONFIRM     TAB: EDITOR', W / 2, 460, 11, '#cfcfcf', 'center', false);
+        text('FAN-MADE · NOT AFFILIATED WITH TOBY FOX OR DELTARUNE', W / 2, 474, 9, '#7a7a7a', 'center', false);
+        ctx.restore();
+        if (session) text('LOGGED IN: ' + fit(session.user.name, 220, 12), W - 10, 20, 12, '#4de1ff', 'right');
+    }
+
+    function drawLogin() {
+        ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0, 0, W, H);
+        panel(110, 90, 420, 300);
+        text('LOG IN', W / 2, 138, 28, '#ffff00', 'center');
+        setFont(13, false); ctx.fillStyle = '#cccccc'; ctx.textAlign = 'center';
+        drawWrapped('SIGN IN TO BROWSE, PLAY, RATE AND PUBLISH COMMUNITY FIGHTS.', W / 2, 168, 360, 18);
+        ctx.textAlign = 'left';
+        btn(190, 204, 260, 40, 'GITHUB', { onTap: () => { sfx('menu_select'); startLogin('github'); } });
+        btn(190, 254, 260, 40, 'DISCORD', { onTap: () => { sfx('menu_select'); startLogin('discord'); } });
+        btn(190, 316, 260, 40, 'SKIP (OFFLINE)', { size: 16, border: '#555', color: '#bbbbbb',
+            onTap: () => { sfx('menu_select'); ui.scene = 'levels'; ui.returnTo = 'title'; ui.tab = 0; ui.sel = 0; ui.scroll = 0; } });
+        if (authError) text(fit(authError, 380, 12), W / 2, 376, 12, '#ff6a6a', 'center');
+        ui.fcount = autoIdx;
+    }
+
+    function sortedLevels() {
+        let list = community.levels.slice();
+        if (ui.creator) list = list.filter(l => (l.creator.id || l.creator.name) === ui.creator.key);
+        const by = [
+            (a, b) => b.created - a.created,
+            (a, b) => b.stars - a.stars || b.plays - a.plays,
+            (a, b) => b.diffScore - a.diffScore,
+            (a, b) => b.plays - a.plays
+        ][ui.sort];
+        return list.sort(by);
+    }
+    function buildRows() {
+        if (ui.tab === 0) return [
+            { title: 'MAIN FIGHT', sub: 'THE FIGHT THAT SHIPS WITH THIS PAGE', onTap: playMain },
+            { title: 'LOAD ZIP...', sub: 'PLAY A FIGHT FROM A .ZIP FILE ON YOUR COMPUTER', onTap: () => pick('zip') },
+            { title: 'LOAD FOLDER...', sub: 'PLAY A FIGHT FROM A MOD FOLDER', onTap: () => pick('folder') }
+        ];
+        const dots = '.'.repeat(1 + ((ui.t >> 4) % 3));
+        if (ui.tab === 1) {
+            if (community.status === 'idle') loadCommunity();
+            if (community.status === 'idle' || community.status === 'loading') return [{ title: 'LOADING' + dots, sub: 'CONTACTING THE FIGHT ARCHIVE' }];
+            if (community.status === 'offline') return [{ title: 'ARCHIVE OFFLINE', sub: 'NO SERVER AND NO ' + DFM_CONFIG.manifestUrl.toUpperCase() + '. PRESS Z TO RETRY', onTap: () => loadCommunity(true) }];
+            const list = sortedLevels();
+            if (!list.length) return [{ title: ui.creator ? 'NO FIGHTS BY ' + ui.creator.name : 'NO FIGHTS YET', sub: 'BE THE FIRST: HIT MAKE, THEN PUBLISH' }];
+            return list.map(lv => ({ level: lv, onTap: () => playCommunity(lv) }));
+        }
+        if (board.status === 'idle') loadBoard();
+        if (board.status === 'idle' || board.status === 'loading') return [{ title: 'LOADING' + dots, sub: 'COUNTING CREATOR POINTS' }];
+        if (board.status === 'offline') return [{ title: 'LEADERBOARD OFFLINE', sub: 'PRESS Z TO RETRY', onTap: () => loadBoard(true) }];
+        if (!board.rows.length) return [{ title: 'NO BUILDERS YET', sub: 'PUBLISH A FIGHT TO GET ON THE BOARD' }];
+        return board.rows.map(b => ({ builder: b, onTap: () => { ui.creator = { key: b.key, name: b.name }; setTab(1); sfx('menu_select'); } }));
+    }
+    function drawRow(r, i, x, y, w, h) {
+        const sel = i === ui.sel;
+        reg(x, y, w, h, r.onTap, i);
+        ctx.fillStyle = sel ? '#1a1000' : '#080808'; ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = sel ? '#ffff00' : '#2a2a2a'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+        if (sel) drawHeart(x + 14, y + h / 2, 5, '#ff0000');
+        const tx = x + 30, right = x + w - 12;
+        if (r.level) {
+            const lv = r.level, tierW = 84, tierX = right - 62 - tierW;
+            text(fit((lv.featured ? '✦ ' : '') + lv.name, tierX - tx - 10, 18), tx, y + 19, 18, lv.featured ? '#4de1ff' : '#ffffff');
+            text('BY ' + fit(lv.creator.name, 200, 11, false), tx, y + 34, 11, '#8a8a8a', 'left', false);
+            reg(tx, y + 24, 170, 14, () => filterCreator(lv), -1);   // tap the creator name to see their library
+            if (lv.tier) {
+                ctx.strokeStyle = lv.tier.color; ctx.lineWidth = 2; ctx.strokeRect(tierX, y + 8, tierW, 22);
+                text(lv.tier.label, tierX + tierW / 2, y + 24, 12, lv.tier.color, 'center');
+            } else text('UNRATED', tierX + tierW / 2, y + 24, 11, '#666666', 'center');
+            text('★ ' + lv.stars, right, y + 20, 15, '#ffe14d', 'right');
+            text('▶ ' + lv.plays, right, y + 35, 10, '#777777', 'right', false);
+        } else if (r.builder) {
+            const b = r.builder;
+            text('#' + (i + 1), tx, y + 26, 16, i === 0 ? '#ffe14d' : '#aaaaaa');
+            text(fit(b.name, 300, 18), tx + 52, y + 26, 18, '#ffffff');
+            text(b.cp + ' CP', right, y + 20, 16, '#4dff7a', 'right');
+            text(b.levels + (b.levels === 1 ? ' FIGHT' : ' FIGHTS'), right, y + 35, 10, '#777777', 'right', false);
+        } else {
+            text(r.title, tx, y + 19, 18, '#ffffff');
+            text(fit(r.sub, w - 60, 11, false), tx, y + 34, 11, '#8a8a8a', 'left', false);
+        }
+    }
+    function drawLevels() {
+        ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0, 0, W, H);
+        panel(26, 26, 588, 428);
+        text('SELECT A FIGHT', 44, 62, 24, '#ffff00');
+        if (DFM_CONFIG.apiBase) {
+            if (session) text(fit(session.user.name, 150, 12), 470, 58, 12, '#4de1ff', 'right');
+            btn(480, 40, 116, 26, session ? 'LOG OUT [L]' : 'LOG IN [L]', { idx: -1, size: 12, border: '#555', color: '#bbbbbb', onTap: toggleAccount });
+        }
+        ['BUILT-IN', 'COMMUNITY', 'TOP BUILDERS'].forEach((lab, i) => {
+            const x = 44 + i * 136, on = ui.tab === i;
+            ctx.fillStyle = on ? '#2a2200' : '#0a0a0a'; ctx.fillRect(x, 76, 130, 26);
+            ctx.strokeStyle = on ? '#ffff00' : '#444444'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, 77, 128, 24);
+            text(lab, x + 65, 95, 14, on ? '#ffff00' : '#888888', 'center');
+            reg(x, 76, 130, 26, () => { sfx('menu_move'); setTab(i); }, -1);
+        });
+        if (ui.tab === 1) {
+            btn(456, 76, 140, 26, 'SORT: ' + SORTS[ui.sort] + ' [S]', { idx: -1, size: 10, border: '#555', color: '#bbbbbb',
+                onTap: () => { ui.sort = (ui.sort + 1) % SORTS.length; ui.sel = 0; ui.scroll = 0; sfx('menu_move'); } });
+        }
+        const rows = buildRows();
+        const y0 = 112, rowH = 42, vis = 7;
+        ui.sel = Math.max(0, Math.min(ui.sel, rows.length - 1));
+        if (ui.sel < ui.scroll) ui.scroll = ui.sel;
+        if (ui.sel >= ui.scroll + vis) ui.scroll = ui.sel - vis + 1;
+        ui.scroll = Math.max(0, Math.min(ui.scroll, Math.max(0, rows.length - vis)));
+        rows.forEach((r, i) => { actions[i] = r.onTap; });
+        for (let k = 0; k < vis && ui.scroll + k < rows.length; k++) drawRow(rows[ui.scroll + k], ui.scroll + k, 40, y0 + k * rowH, 560, rowH - 4);
+        ui.fcount = rows.length;
+        if (ui.scroll > 0) text('▲', 604, y0 + 10, 12, '#ffff00', 'right');
+        if (ui.scroll + vis < rows.length) text('▼', 604, y0 + vis * rowH - 6, 12, '#ffff00', 'right');
+        let foot = '';
+        if (ui.tab === 1 && community.status === 'ok') {
+            foot = `${rows.filter(r => r.level).length} FIGHTS · ${community.source}` + (ui.creator ? ` · BY ${ui.creator.name} [X: CLEAR]` : '');
+        } else if (ui.tab === 2 && board.status === 'ok') foot = `${board.rows.length} BUILDERS · ${board.source}`;
+        text(fit(foot, 540, 11, false), 44, 424, 11, '#4de1ff', 'left', false);
+        text('Z: SELECT   X: BACK   ←→ / Q E: TABS' + (ui.tab === 1 ? '   C: BUILDER' : ''), 44, 444, 11, '#777777', 'left', false);
+    }
+    function drawToast() {
+        if (!ui.toast) return;
+        setFont(14);
+        const w = Math.min(600, ctx.measureText(ui.toast.msg).width + 28), x = (W - w) / 2;
+        ctx.fillStyle = 'rgba(0,0,0,0.92)'; ctx.fillRect(x, 440, w, 28);
+        ctx.strokeStyle = '#ffff00'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, 441, w - 2, 26);
+        text(ui.toast.msg, W / 2, 459, 14, '#ffff00', 'center');
+    }
+    function drawFrontEnd() {
+        hits = []; actions = []; autoIdx = 0;
         ctx.save();
         ctx.translate(offsetX, offsetY);
         ctx.scale(scale, scale);
-        for (const layer of layers) {
-            if (layer.enabled && layer.id !== 'playLayer' && typeof layer.render === 'function') {
-                layer.render();
-            }
-        }
+        if (ui.scene === 'title') drawTitle();
+        else if (ui.scene === 'login') drawLogin();
+        else drawLevels();
+        if (ui.scene === 'title') ui.fcount = 2;
+        drawToast();
         ctx.restore();
+        canvas.style.cursor = ui.hover ? 'pointer' : '';
+    }
+
+    // ------------------------------------------------------------------------
+    // Input: keyboard, pointer, gamepad
+    // ------------------------------------------------------------------------
+    const KEYMAP = { arrowup: 'up', arrowdown: 'down', arrowleft: 'left', arrowright: 'right', z: 'ok', enter: 'ok', ' ': 'ok',
+        x: 'back', escape: 'back', backspace: 'back', q: 'tabL', e: 'tabR', s: 'sort', c: 'creator', l: 'account' };
+    window.addEventListener('keydown', e => {
+        const tag = document.activeElement && document.activeElement.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (!ui.active) {
+            if (e.key === 'Escape' && window.__appMode === 'play' && !e.repeat) openLevels('play');
+            return;
+        }
+        const a = KEYMAP[e.key.toLowerCase()];
+        if (!a) return;
+        e.preventDefault();
+        if (e.repeat && (a === 'ok' || a === 'back')) return;
+        nav(a);
+    });
+    const toV = e => {
+        const dpr = window.devicePixelRatio || 1;
+        return { x: (e.clientX * dpr - offsetX) / scale, y: (e.clientY * dpr - offsetY) / scale };
+    };
+    const hitAt = p => {
+        for (let i = hits.length - 1; i >= 0; i--) {
+            const h = hits[i];
+            if (p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h) return h;
+        }
+        return null;
+    };
+    canvas.addEventListener('pointermove', e => {
+        if (!ui.active) return;
+        const h = hitAt(toV(e));
+        ui.hover = !!(h && h.onTap);
+        if (h && h.idx >= 0 && !ui.exit) ui.sel = h.idx;
+    });
+    canvas.addEventListener('pointerdown', e => {
+        if (!ui.active || e.button !== 0 || ui.exit || ui.busy) return;
+        const h = hitAt(toV(e));
+        if (h && h.onTap) { if (h.idx >= 0) ui.sel = h.idx; h.onTap(); }
+    });
+    canvas.addEventListener('wheel', e => {
+        if (!ui.active || ui.scene !== 'levels') return;
+        e.preventDefault();
+        nav(e.deltaY > 0 ? 'down' : 'up');
+    }, { passive: false });
+    const padPrev = {};
+    function pollPad() {
+        const list = navigator.getGamepads ? navigator.getGamepads() : [];
+        let gp = null;
+        for (const p of list) if (p && p.connected) { gp = p; break; }
+        if (!gp) return;
+        const b = i => !!(gp.buttons[i] && gp.buttons[i].pressed);
+        const ax = gp.axes[0] || 0, ay = gp.axes[1] || 0;
+        const cur = { ok: b(0), back: b(1), tabL: b(4), tabR: b(5),
+            up: b(12) || ay < -0.6, down: b(13) || ay > 0.6, left: b(14) || ax < -0.6, right: b(15) || ax > 0.6 };
+        for (const k in cur) { if (cur[k] && !padPrev[k]) nav(k); padPrev[k] = cur[k]; }
+    }
+
+    // ------------------------------------------------------------------------
+    // Hooks into the game loop
+    // ------------------------------------------------------------------------
+    const isDemo = () => ui.active && ui.returnTo === 'title';
+    playSfx = function () { return isDemo() ? undefined : _playSfx.apply(this, arguments); };
+    playFileSfx = function () { return isDemo() ? Promise.resolve() : _playFileSfx.apply(this, arguments); };
+    playMusic = function () { return isDemo() ? Promise.resolve() : _playMusic.apply(this, arguments); };
+    isAbsoluteUrl = function (p) { return untrusted ? false : _isAbsoluteUrl(p); };
+
+    const menuBtn = document.createElement('button');
+    menuBtn.textContent = '⌂ MENU [ESC]';
+    Object.assign(menuBtn.style, {
+        position: 'fixed', top: '8px', left: '150px', zIndex: '2600', display: 'none',
+        background: '#111', color: '#888', border: '1px solid #333', fontFamily: FONT_FAMILY,
+        fontSize: '14px', padding: '9px 13px', cursor: 'pointer', touchAction: 'manipulation'
+    });
+    menuBtn.onclick = () => openLevels('play');
+    document.body.appendChild(menuBtn);
+    const css = document.createElement('style');
+    css.textContent = 'body.dfm-overlay .dtm-btn.play, body.dfm-overlay #dfm-toolbar { display: none !important; }';
+    document.head.appendChild(css);
+    function syncBody() {
+        document.body.classList.toggle('dfm-overlay', ui.active);
+        menuBtn.style.display = (!ui.active && window.__appMode === 'play') ? 'block' : 'none';
+    }
+
+    // Tab / F2 / the controller's View button flip the maker directly: follow along.
+    function watchMode() {
+        const m = window.__appMode;
+        if (window.__makerMode) {
+            if (m !== 'make') {
+                const fromOverlay = ui.active;
+                window.__appMode = 'make'; ui.active = false; ui.exit = null;
+                if (fromOverlay) { releaseKeys(); if (ui.returnTo === 'title') initBattle(); }
+            }
+        } else if (m === 'make') window.__appMode = 'play';
+        syncBody();
+    }
+
+    const _update = update;
+    update = function () {
+        watchMode();
+        if (ui.active) {
+            ui.t++;
+            if (ui.toast && --ui.toast.t <= 0) ui.toast = null;
+            pollPad();
+            if (ui.exit && ++ui.exit.t >= 24) { finishMake(); return; }
+            if (ui.returnTo === 'title' && !ui.exit) { demoAI(); _update(); }   // exiting = frozen demo
+            return;                                                             // opened from play = battle paused
+        }
+        _update();
+        if (window.__appMode === 'play') trackRun();
+    };
+    const _render = render;
+    render = function () {
+        _render();
+        if (ui.active) drawFrontEnd(); else if (canvas.style.cursor) canvas.style.cursor = '';
     };
 
-    canvas.addEventListener('pointerdown', (e) => {
-        if (!titleActive) return;
-        const dpr = window.devicePixelRatio || 1;
-        const vx = (e.clientX * dpr - offsetX) / scale;
-        const vy = (e.clientY * dpr - offsetY) / scale;
-        for (let i = layers.length - 1; i >= 0; i--) {
-            const layer = layers[i];
-            if (layer.enabled && typeof layer.onPointerDown === 'function') {
-                if (layer.onPointerDown(vx, vy, e)) {
-                    e.stopImmediatePropagation();
-                    return;
-                }
-            }
-        }
-    }, true);
+    // ------------------------------------------------------------------------
+    // Boot
+    // ------------------------------------------------------------------------
+    if (consumeAuthRedirect()) {
+        ui.returnTo = 'title';
+        if (session) { ui.scene = 'levels'; ui.tab = 1; loadCommunity(); }
+        else ui.scene = 'login';
+    }
+    syncBody();
 
-    window.addEventListener('keydown', (e) => {
-        if (!titleActive) return;
-        for (let i = layers.length - 1; i >= 0; i--) {
-            const layer = layers[i];
-            if (layer.enabled && typeof layer.onKeyDown === 'function') {
-                if (layer.onKeyDown(e)) return;
-            }
-        }
-    }, true);
+    return {
+        config: DFM_CONFIG, TIERS, tierFor, computeCP,
+        analyze: analyzeDifficulty, downloadZip, publish,
+        openMenu: () => openLevels('play'), getSession: () => session,
+        _buildZip: buildZip, _crc32: crc32
+    };
 })();
+window.DFM = DFM;
