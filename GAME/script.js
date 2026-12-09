@@ -617,6 +617,55 @@ const baseSfx = new Map(); // sound name -> AudioBuffer from GAME/ASSETS
 let musicSource = null, musicKey = null, musicToken = 0;
 let muteNoticeFrames = 0;
 
+let audioCtx = null, masterGain = null, musicGain = null, sfxGain = null;
+let musicLofiEnabled = false;
+let lofiHpFilter = null, lofiLpFilter = null, lofiShaper = null, lofiTrimGain = null;
+const audioCache = new Map(); // mod path -> Promise<AudioBuffer|null>
+const sfxOverrides = new Map(); // sound name -> AudioBuffer | 'none'
+const baseCache = new Map(); // sound name -> Promise<AudioBuffer|null>
+const baseSfx = new Map(); // sound name -> AudioBuffer from GAME/ASSETS
+let musicSource = null, musicKey = null, musicToken = 0;
+let muteNoticeFrames = 0;
+
+function makeLofiCurve(amount = 14) {
+    const samples = 256;
+    const curve = new Float32Array(samples);
+    for (let i = 0; i < samples; i++) {
+        const x = (i * 2) / samples - 1;
+        curve[i] = ((Math.PI + amount) * x) / (Math.PI + amount * Math.abs(x));
+    }
+    return curve;
+}
+
+function rewireMusicBus() {
+    if (!musicGain || !masterGain || !audioCtx) return;
+    musicGain.disconnect();
+    if (musicLofiEnabled && lofiHpFilter && lofiLpFilter && lofiShaper && lofiTrimGain) {
+        musicGain.connect(lofiHpFilter);
+        lofiHpFilter.connect(lofiLpFilter);
+        lofiLpFilter.connect(lofiShaper);
+        lofiShaper.connect(lofiTrimGain);
+        lofiTrimGain.connect(masterGain);
+    } else {
+        musicGain.connect(masterGain);
+    }
+}
+
+function setMusicLofi(enabled) {
+    musicLofiEnabled = Boolean(enabled);
+    getAudioContext();
+    rewireMusicBus();
+    if (lofiLpFilter && audioCtx) {
+        lofiLpFilter.frequency.setTargetAtTime(musicLofiEnabled ? 1250 : 20000, audioCtx.currentTime, 0.03);
+    }
+    if (lofiTrimGain && audioCtx) {
+        lofiTrimGain.gain.setTargetAtTime(musicLofiEnabled ? 0.85 : 1.0, audioCtx.currentTime, 0.03);
+    }
+}
+
+window.setMusicLofi = setMusicLofi;
+window.isMusicLofi = () => musicLofiEnabled;
+
 function getAudioContext() {
     if (audioCtx) return audioCtx;
     const Ctor = window.AudioContext || window.webkitAudioContext;
@@ -626,7 +675,25 @@ function getAudioContext() {
     musicGain = audioCtx.createGain();
     sfxGain = audioCtx.createGain();
     masterGain.gain.value = audioPrefs.muted ? 0 : 1;
-    musicGain.connect(masterGain);
+
+    lofiHpFilter = audioCtx.createBiquadFilter();
+    lofiHpFilter.type = 'highpass';
+    lofiHpFilter.frequency.value = 110;
+    lofiHpFilter.Q.value = 0.7;
+
+    lofiLpFilter = audioCtx.createBiquadFilter();
+    lofiLpFilter.type = 'lowpass';
+    lofiLpFilter.frequency.value = musicLofiEnabled ? 1250 : 20000;
+    lofiLpFilter.Q.value = 0.8;
+
+    lofiShaper = audioCtx.createWaveShaper();
+    lofiShaper.curve = makeLofiCurve(14);
+    lofiShaper.oversample = '2x';
+
+    lofiTrimGain = audioCtx.createGain();
+    lofiTrimGain.gain.value = musicLofiEnabled ? 0.85 : 1.0;
+
+    rewireMusicBus();
     sfxGain.connect(masterGain);
     masterGain.connect(audioCtx.destination);
     return audioCtx;
