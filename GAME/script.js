@@ -4559,12 +4559,13 @@ Promise.all([
     ${P}{inset:0;width:100%!important;height:100%!important;border:0;box-shadow:none;transition:none;gap:2px;
       padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
     #dtm-ui.in-studio #dtm-top-pill{display:none}
-    .st-bar{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:4px 6px;background:#111118;flex:none;pointer-events:auto}
+    .st-bar{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:0;background:transparent;flex:1;min-width:0;pointer-events:auto}
     .st-bar .dtm-btn{white-space:nowrap;flex:none}
-    ${P}.menu>.dtm-sec-title{padding:4px 8px}
-    ${P}.menu #t1-back-phases{display:none}
-    ${P}.menu .dtm-col{padding:8px}
-    ${P}.ed{display:grid;background:none;pointer-events:none;
+    ${P}.ed>.st-top{grid-area:top;padding:4px 8px;display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;overflow-x:auto}
+    ${P}.ed>.st-top .dtm-sec-title{display:flex;flex-direction:row;align-items:center;gap:6px;margin:0;width:auto;flex:none;text-align:left}
+    ${P}.ed>.st-top .dtm-sec-title>div{display:flex;flex-direction:row;align-items:center;gap:6px;width:auto}
+    ${P}.ed>.st-top .dtm-btn{display:inline-flex;align-items:center;justify-content:center;width:auto;margin:0;flex:none;white-space:nowrap}
+    .st-bar{display:flex;flex-direction:row;gap:6px;align-items:center;overflow-x:auto;padding:0;background:transparent;width:auto;flex:none;pointer-events:auto}
       grid-template:"top top" auto "insp stage" minmax(0,1fr) "atk tl" minmax(210px,40%) / 310px minmax(0,1fr)}
     ${P}.ed #bm-panel-cols{display:contents}
     ${P}.ed .dtm-col,${P}.ed>.st-top{pointer-events:auto;background:#0b0b11;border:1px solid #333;min-height:0;min-width:0;padding:8px}
