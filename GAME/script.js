@@ -1878,7 +1878,8 @@ function initBattle() {
         mod.phases.forEach(p => collectSeq(p.attacks));
         allFiles.forEach(f => {
             const meta = mod.attackMeta[f.toLowerCase()] || {};
-            loadAnimatedAsset(meta.file || f);
+            if (isKfMeta(meta)) kfLoadFromMeta(meta);   // warms the sprite cache
+            else loadAnimatedAsset(meta.file || f);
         });
     }
 }
@@ -2518,15 +2519,20 @@ async function prepareEnemyTurnImpl() {
     const atkName = pickAttackForTurn(seq, phaseTurn);
     const meta = (atkName && loadedModConfig && loadedModConfig.attackMeta[atkName.toLowerCase()]) || {};
 
-    let asset = null;
-    if (atkName) {
+    let asset = null, kfAttack = null, kfError = '';
+    if (atkName && isKfMeta(meta)) {
+        const r = await kfLoadFromMeta(meta);
+        kfAttack = r.kf; kfError = r.error;
+        if (kfError) console.error(`Keyframe attack "${atkName}": ${kfError}`);
+        if (epoch !== battleEpoch) return;
+    } else if (atkName) {
         asset = await loadAnimatedAsset(meta.file || atkName);
         if (epoch !== battleEpoch) return; // battle was restarted / mod reloaded while loading
     }
 
     // Advanced mode: a full-screen 640x480 GIF that is not tied to the battle box
     const advanced = String(meta.mode || '').toLowerCase() === 'advanced';
-    let error = '';
+    let error = kfError;
     if (advanced) {
         const file = String(meta.file || atkName);
         if (!asset) error = `${file} could not be loaded`;
@@ -2548,6 +2554,7 @@ async function prepareEnemyTurnImpl() {
     activeAttack = atkName ? {
         name: atkName,
         asset,
+        kf: kfAttack, kfTick: 0,
         damage: meta.damage ?? 18,
         duration: meta.duration ?? 480,
         fps: meta.fps || null,
@@ -2633,6 +2640,7 @@ function beginEnemyTurnBullets() {
     if (activeAttack) {
         activeAttack.frameIdx = 0;
         activeAttack.frameTimerMs = 0;
+        activeAttack.kfTick = 0;
         const area = attackArea();
         hitCanvas.width = Math.round(area.w);
         hitCanvas.height = Math.round(area.h);
@@ -2658,16 +2666,198 @@ function beginEnemyTurnBullets() {
 // ============================================================================
 // ENEMY TURN & OFFSCREEN PIXEL COLLISION
 // ============================================================================
+// ============================================================================
+// KEYFRAME ATTACKS
+// An attack is a list of objects (circle / rectangle / sprite). Each object has keyframes
+// (time in ticks at 60/sec, position relative to the battle box, rotation, scale, alpha, easing).
+// Nothing is baked into frames: shapes and sprites are drawn live at full resolution, they can
+// travel anywhere on screen (outside the box too), and hits are tested against the same scene.
+// ============================================================================
+const KF_COLORS = { white: '#ffffff', cyan: '#00f0ff', orange: '#ff8c00', warn: '#ff0000' };
+const KF_EASES = ['linear', 'in', 'out', 'inout', 'step'];
+const KF_SHAPES = ['circle', 'rect', 'sprite'];
+const isKfMeta = m => !!m && String(m.mode || '').toLowerCase() === 'keyframe';
+
+function kfNormalize(raw) {
+    const num = (v, d) => (Number.isFinite(Number(v)) && v !== '' && v !== null) ? Number(v) : d;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const kf = { v: 1, clip: !!(raw && raw.clip), objects: [] };
+    const list = raw && Array.isArray(raw.objects) ? raw.objects.slice(0, 200) : [];
+    list.forEach((o, i) => {
+        if (!o) return;
+        const byT = new Map();
+        (Array.isArray(o.keys) ? o.keys : []).forEach(k => {
+            const t = Math.max(0, Math.round(num(k.t, 0)));
+            byT.set(t, {
+                t, x: num(k.x, 0), y: num(k.y, 0), rot: num(k.rot, 0),
+                sx: num(k.sx, 1), sy: num(k.sy, 1), a: clamp(num(k.a, 1), 0, 1),
+                e: KF_EASES.includes(k.e) ? k.e : 'linear'
+            });
+        });
+        const keys = [...byT.values()].sort((a, b) => a.t - b.t);
+        if (!keys.length) return;
+        kf.objects.push({
+            id: String(o.id || ('o' + (i + 1))),
+            name: String(o.name || ('Object ' + (i + 1))).slice(0, 24),
+            shape: KF_SHAPES.includes(o.shape) ? o.shape : 'circle',
+            color: KF_COLORS[o.color] ? o.color : 'white',
+            r: clamp(num(o.r, 6), 1, 300), w: clamp(num(o.w, 16), 1, 600), h: clamp(num(o.h, 16), 1, 600),
+            sprite: String(o.sprite || ''), fps: clamp(num(o.fps, 10), 1, 60),
+            harm: o.harm !== false, hs: clamp(num(o.hs, 1), 0.05, 3),
+            rep: clamp(Math.round(num(o.rep, 1)), 1, 60), repDt: clamp(Math.round(num(o.repDt, 0)), 0, 3600),
+            smooth: !!o.smooth, keys
+        });
+    });
+    return kf;
+}
+
+// plain copy for saving: drops caches such as loaded sprites
+const kfPlain = kf => JSON.parse(JSON.stringify(kf, (k, v) => (k === 'sprites' || k[0] === '_') ? undefined : v));
+
+function kfEase(e, u) {
+    switch (e) {
+        case 'in': return u * u;
+        case 'out': return 1 - (1 - u) * (1 - u);
+        case 'inout': return u < 0.5 ? 2 * u * u : 1 - 2 * (1 - u) * (1 - u);
+        case 'step': return 0;
+        default: return u;
+    }
+}
+
+// State of one object at time t (ticks), or null while it does not exist (before its first / after its last key)
+function kfSample(o, t) {
+    const k = o.keys, n = k.length;
+    if (!n || t < k[0].t || t > k[n - 1].t) return null;
+    const end = k[n - 1];
+    if (n === 1 || t === end.t) return { x: end.x, y: end.y, rot: end.rot, sx: end.sx, sy: end.sy, a: end.a };   // exactly on the last key (also keeps "hold" easing right)
+    let i = 0;
+    while (i < n - 2 && t >= k[i + 1].t) i++;
+    const a = k[i], b = k[i + 1];
+    const span = b.t - a.t;
+    const u = kfEase(a.e, span > 0 ? (t - a.t) / span : 1);
+    const L = (p, q) => p + (q - p) * u;
+    let x = L(a.x, b.x), y = L(a.y, b.y);
+    if (o.smooth) {   // Catmull-Rom curve through the keyframes
+        const p0 = k[i - 1] || a, p3 = k[i + 2] || b, u2 = u * u, u3 = u2 * u;
+        const cr = (v0, v1, v2, v3) => 0.5 * ((2 * v1) + (-v0 + v2) * u + (2 * v0 - 5 * v1 + 4 * v2 - v3) * u2 + (-v0 + 3 * v1 - 3 * v2 + v3) * u3);
+        x = cr(p0.x, a.x, b.x, p3.x);
+        y = cr(p0.y, a.y, b.y, p3.y);
+    }
+    return { x, y, rot: L(a.rot, b.rot), sx: L(a.sx, b.sx), sy: L(a.sy, b.sy), a: L(a.a, b.a) };
+}
+
+function kfSilhouette(kf, file, idx, fr, col) {
+    kf._sil = kf._sil || new Map();
+    const key = file + '|' + idx + '|' + col;
+    let s = kf._sil.get(key);
+    if (!s) {
+        s = document.createElement('canvas');
+        s.width = fr.width; s.height = fr.height;
+        const x = s.getContext('2d');
+        x.drawImage(fr, 0, 0);
+        x.globalCompositeOperation = 'source-in';
+        x.fillStyle = col;
+        x.fillRect(0, 0, s.width, s.height);
+        kf._sil.set(key, s);
+    }
+    return s;
+}
+
+// Draws every object at `tick` into context `c` (origin = top-left of the battle box).
+// opt.hit: draw only what can hurt, as flat danger colours, for the collision scan.
+function kfDrawScene(c, kf, tick, opt = {}) {
+    const hit = !!opt.hit, sprites = opt.sprites || kf.sprites || {};
+    for (const o of kf.objects) {
+        if (hit && (!o.harm || o.color === 'warn')) continue;
+        for (let i = 0; i < o.rep; i++) {
+            const lt = tick - i * o.repDt;
+            const st = kfSample(o, lt);
+            if (!st || (hit && st.a < 0.5)) continue;
+            c.save();
+            c.translate(st.x, st.y);
+            c.rotate(st.rot * Math.PI / 180);
+            const k = hit ? o.hs : 1;
+            c.scale(st.sx * k, st.sy * k);
+            c.globalAlpha = hit ? 1 : st.a;
+            const col = KF_COLORS[o.color];
+            c.fillStyle = col;
+            if (o.shape === 'sprite') {
+                const asset = sprites[o.sprite];
+                if (asset && asset.frames.length) {
+                    const idx = asset.frames.length > 1 ? Math.floor(Math.max(0, lt) * o.fps / 60) % asset.frames.length : 0;
+                    const fr = asset.frames[idx].canvas;
+                    c.imageSmoothingEnabled = false;   // keep the art at its original, crisp pixels
+                    c.drawImage(hit ? kfSilhouette(kf, o.sprite, idx, fr, col) : fr, -fr.width / 2, -fr.height / 2);
+                } else {
+                    c.fillRect(-o.w / 2, -o.h / 2, o.w, o.h);   // sprite missing: plain box stands in
+                    if (opt.editor) { c.strokeStyle = '#ff00ff'; c.lineWidth = 1; c.strokeRect(-o.w / 2, -o.h / 2, o.w, o.h); }
+                }
+            } else if (o.shape === 'rect') {
+                c.fillRect(-o.w / 2, -o.h / 2, o.w, o.h);
+            } else {
+                c.beginPath();
+                c.arc(0, 0, o.r, 0, Math.PI * 2);
+                c.fill();
+            }
+            c.restore();
+        }
+    }
+}
+
+function kfWarnActive(kf, tick) {
+    for (const o of kf.objects) {
+        if (o.color !== 'warn') continue;
+        for (let i = 0; i < o.rep; i++) {
+            const st = kfSample(o, tick - i * o.repDt);
+            if (st && st.a > 0.05) return true;
+        }
+    }
+    return false;
+}
+
+function kfSpritesOf(metaOrKf) {
+    let kf = null;
+    try {
+        kf = metaOrKf && metaOrKf.objects ? metaOrKf : kfNormalize(metaOrKf.kfData || JSON.parse(String(metaOrKf.kf || '{}')));
+    } catch (_) { return []; }
+    return [...new Set(kf.objects.filter(o => o.shape === 'sprite' && o.sprite).map(o => o.sprite))];
+}
+
+async function kfLoadSprites(kf) {
+    kf.sprites = {};
+    for (const file of kfSpritesOf(kf)) {
+        const asset = await loadAnimatedAsset(file);
+        if (asset) kf.sprites[file] = asset;
+    }
+    return kf;
+}
+
+// meta.kfData (live editor copy) or meta.kf (JSON text from encounter.ini) -> ready-to-play attack
+async function kfLoadFromMeta(meta) {
+    try {
+        const raw = meta.kfData || JSON.parse(String(meta.kf || ''));
+        const kf = await kfLoadSprites(kfNormalize(raw));
+        return { kf, error: '' };
+    } catch (e) {
+        return { kf: null, error: `keyframe data is broken (${e.message})` };
+    }
+}
+
 // Screen rectangle the attack frame covers: the whole screen in advanced mode, else the box
 function attackArea() {
     return activeAttack && activeAttack.advanced ? { x: 0, y: 0, w: V_WIDTH, h: V_HEIGHT } : arena;
 }
 
 function checkAttackPixels(frameCanvas) {
+    hitCtx.setTransform(1, 0, 0, 1, 0, 0);
     hitCtx.imageSmoothingEnabled = false;
     hitCtx.clearRect(0, 0, hitCanvas.width, hitCanvas.height);
     hitCtx.drawImage(frameCanvas, 0, 0, hitCanvas.width, hitCanvas.height);
+    return scanHitCanvas();
+}
 
+// Looks for danger colours around the soul in whatever is currently on hitCanvas
+function scanHitCanvas() {
     const area = attackArea();
     const relX = Math.round(soul.x - area.x);
     const relY = Math.round(soul.y - area.y);
@@ -2728,8 +2918,29 @@ function updateEnemyTurn() {
     if (soulInvuln > 0) soulInvuln--;
     let grazing = false;
 
+    // Mode K: keyframe attack, drawn live and tested against the same scene
+    if (activeAttack && activeAttack.kf) {
+        const kf = activeAttack.kf;
+        const tick = activeAttack.kfTick++;
+        if (activeAttack.warn) {
+            const red = kfWarnActive(kf, tick);
+            if (red && !activeAttack.redShowing) playSfx('warning');
+            activeAttack.redShowing = red;
+        }
+        hitCtx.setTransform(1, 0, 0, 1, 0, 0);
+        hitCtx.clearRect(0, 0, hitCanvas.width, hitCanvas.height);
+        kfDrawScene(hitCtx, kf, tick, { hit: true });
+        const res = scanHitCanvas();
+        if (soulInvuln <= 0 && res.hit) {
+            const attacker = activeEnemies()[0];
+            damageParty(attacker ? attacker.target : null, activeAttack.damage);
+            soulInvuln = 90;
+            if (currentState === STATES.GAME_OVER) return;
+        } else if (res.graze) {
+            grazing = true;
+        }
     // Mode A: GIF / Image pixel-based attack pattern
-    if (activeAttack && activeAttack.asset && activeAttack.asset.frames.length > 0) {
+    } else if (activeAttack && activeAttack.asset && activeAttack.asset.frames.length > 0) {
         const frames = activeAttack.asset.frames;
         const curFrame = frames[activeAttack.frameIdx % frames.length];
         const frameDuration = activeAttack.fps ? (1000 / activeAttack.fps) : curFrame.delayMs;
@@ -3595,6 +3806,9 @@ function drawBattleArena() {
     ctx.fillStyle = '#000000';
     ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
 
+    const kfa = currentState === STATES.ENEMY_TURN && activeAttack && activeAttack.kf ? activeAttack : null;
+    if (kfa && kfa.kf.clip) drawKeyframeAttack(kfa, true);
+
     // Draw active GIF/image attack clipped inside the battle box
     if (currentState === STATES.ENEMY_TURN && activeAttack && !activeAttack.advanced && activeAttack.asset && activeAttack.asset.frames.length > 0) {
         const frames = activeAttack.asset.frames;
@@ -3611,6 +3825,9 @@ function drawBattleArena() {
     ctx.strokeStyle = '#00ff00';
     ctx.lineWidth = 4;
     ctx.strokeRect(arena.x, arena.y, arena.w, arena.h);
+
+    // keyframe bullets are not clipped by default: they can fly in from outside the box
+    if (kfa && !kfa.kf.clip) drawKeyframeAttack(kfa, false);
 
     if (currentState !== STATES.ENEMY_TURN) return;
 
@@ -3629,6 +3846,18 @@ function drawBattleArena() {
     });
 
     drawSoul();
+}
+
+function drawKeyframeAttack(a, clip) {
+    ctx.save();
+    if (clip) {
+        ctx.beginPath();
+        ctx.rect(arena.x, arena.y, arena.w, arena.h);
+        ctx.clip();
+    }
+    ctx.translate(arena.x, arena.y);
+    kfDrawScene(ctx, a.kf, a.kfTick);
+    ctx.restore();
 }
 
 function drawAdvancedAttack() {
@@ -4050,16 +4279,16 @@ Promise.all([
     // Integrated Bullet Maker State (renders directly inside Tab 1 of the Party Panel)
     const bm = {
         open: false,
-        mode: 'frames', // 'frames' | 'math'
-        fps: 10,
+        mode: 'keys', // 'keys' | 'math'
         duration: 360,
         damage: 18,
-        frames: [],
-        curFrame: 0,
-        onionSkin: true,
-        brushColor: '#ffffff',
-        brushSize: 4,
-        painting: false,
+        kf: null,          // keyframe attack being edited
+        sel: 0,            // selected object
+        t: 0,              // playhead (frames, 60 per second)
+        playing: false,
+        last: 0,
+        zoom: 2,           // timeline pixels per frame
+        sprites: {},       // loaded bullet art for the stage
         emitters: [],
         selectedEmitter: 0,
         previewPlaying: false,
@@ -4162,6 +4391,39 @@ Promise.all([
         .dtm-btn.active { border-color: #ffff00; color: #ffff00; background: #222200; }
         .dtm-btn.danger { border-color: #ff3030; color: #ff3030; }
         .dtm-btn.danger:hover { background: #ff3030; color: #000; }
+
+        /* Keyframe studio */
+        .kf-bar { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+        .kf-bar .dtm-btn { min-height: 28px; padding: 3px 8px; }
+        .kf-time { font-size: 12px; color: #00ff21; min-width: 104px; }
+        .kf-scroll { flex: 1 1 0; min-height: 70px; overflow: auto; border: 1px solid #444; background: #05050a; position: relative; -webkit-overflow-scrolling: touch; }
+        .kf-content { position: relative; min-height: 100%; touch-action: pan-y; }
+        .kf-row { display: flex; height: 26px; border-bottom: 1px solid #1d1d28; }
+        .kf-row.sel { background: #14140a; }
+        .kf-lbl { position: sticky; left: 0; z-index: 3; flex: 0 0 92px; width: 92px; background: #0a0a12; border-right: 1px solid #444;
+            font-size: 11px; padding: 0 6px; display: flex; align-items: center; gap: 5px; overflow: hidden; white-space: nowrap; cursor: pointer; }
+        .kf-row.sel .kf-lbl { background: #1e1e08; color: #ffff00; }
+        .kf-lbl i { flex: 0 0 9px; height: 9px; border: 1px solid #888; }
+        .kf-lane { position: relative; flex: 0 0 auto; cursor: crosshair; }
+        .kf-life { position: absolute; top: 10px; height: 6px; opacity: 0.3; pointer-events: none; }
+        .kf-key { position: absolute; top: 7px; width: 12px; height: 12px; margin-left: -6px; background: #00f0ff; border: 2px solid #000;
+            transform: rotate(45deg); cursor: ew-resize; z-index: 2; }
+        .kf-key.cur { background: #ffff00; box-shadow: 0 0 0 2px #fff; }
+        .kf-ruler-row { position: sticky; top: 0; z-index: 5; background: #0a0a12; }
+        .kf-ruler { cursor: col-resize; }
+        .kf-tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid #555; font-size: 9px; color: #aaa; padding: 3px 0 0 3px; pointer-events: none; }
+        .kf-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff3030; pointer-events: none; z-index: 4; }
+        @media (pointer: fine) {
+            .dtm-deck-cols > .kf-c-insp { flex: 1.15 1 0; }
+            .dtm-deck-cols > .kf-c-tl { flex: 2.7 1 0; }
+            .dtm-deck-cols > .kf-c-atk { flex: 0.95 1 0; }
+        }
+        @media (pointer: coarse) {
+            .kf-bar .dtm-btn { min-height: 44px; }
+            .kf-row { height: 40px; }
+            .kf-key { top: 11px; width: 18px; height: 18px; margin-left: -9px; }
+            .kf-life { top: 17px; }
+        }
 
         /* Docked Party Panel Deck (Expands upward when a Phase or Bullet Maker is open!) */
         #dtm-dock-deck {
@@ -4362,7 +4624,7 @@ Promise.all([
         }
         const dpr = window.devicePixelRatio || 1;
         const expanded = isDeckExpanded();
-        const vTop = expanded ? 255 : (PANEL_BOTTOM + 2);
+        const vTop = expanded ? ((bm.open && bm.mode === 'keys') ? 285 : 255) : (PANEL_BOTTOM + 2);
         const left = (offsetX + 2 * scale) / dpr;
         const top = (offsetY + vTop * scale) / dpr;
         const width = (636 * scale) / dpr;
@@ -4552,7 +4814,6 @@ Promise.all([
         bm.open = typeof force === 'boolean' ? force : !bm.open;
         if (bm.open) {
             activePanelTab = 0;
-            if (bm.frames.length === 0) initBlankFrame();
             if (bm.emitters.length === 0) {
                 bm.emitters.push({
                     x: Math.round(arena.w / 2), y: 20, pattern: 'radial',
@@ -4560,12 +4821,11 @@ Promise.all([
                     color: '#ffffff', assetFile: '', size: 5
                 });
             }
-            if (selectedAttackFile) {
-                const base = selectedAttackFile.replace(/\.(gif|png)$/i, '');
-                bm._saveName = base;
-            }
+            if (selectedAttackFile) bm._saveName = selectedAttackFile.replace(/\.(gif|png|kf)$/i, '');
+            kfLoadForSelection();
         } else {
             bm.previewPlaying = false;
+            bm.playing = false;
         }
         ui.querySelector('#dtm-btn-bm').classList.toggle('active', bm.open);
         playSfx(bm.open ? 'menu_select' : 'menu_back');
@@ -4575,23 +4835,454 @@ Promise.all([
 
     ui.querySelector('#dtm-btn-bm').onclick = () => toggleBulletMaker();
 
-    function initBlankFrame() {
-        const c = document.createElement('canvas');
-        c.width = arena.w; c.height = arena.h;
-        bm.frames.push(c);
-        bm.curFrame = bm.frames.length - 1;
+    // ========================================================================
+    // KEYFRAME STUDIO: objects + keyframes + timeline (replaces the frame painter)
+    // ========================================================================
+    const KF_LBL_W = 92;
+    const KF_KIND_LABEL = { white: 'White (hurts)', cyan: 'Cyan (hurts if moving)', orange: 'Orange (hurts if still)', warn: 'Red (warning only)' };
+    const kfEsc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const kfRound = v => Math.round(v * 100) / 100;
+    const kfInt = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
+    const kfNum = (v, lo, hi, d) => { const n = Number(v); return (Number.isFinite(n) && v !== '') ? Math.max(lo, Math.min(hi, n)) : d; };
+    const kfObj = () => (bm.kf && bm.kf.objects[bm.sel]) || null;
+    const kfDeepCopy = x => JSON.parse(JSON.stringify(x));
+
+    function kfMakeObject(shape, t, n) {
+        const mid = Math.round(arena.w / 2);
+        return {
+            id: 'o' + Date.now().toString(36) + n,
+            name: (shape === 'rect' ? 'Rect ' : shape === 'sprite' ? 'Sprite ' : 'Bullet ') + n,
+            shape, color: 'white', r: 6, w: 24, h: 8, sprite: '', fps: 10,
+            harm: true, hs: 1, rep: 1, repDt: 0, smooth: false,
+            keys: [
+                { t, x: mid, y: -24, rot: 0, sx: 1, sy: 1, a: 1, e: 'linear' },
+                { t: t + 90, x: mid, y: Math.round(arena.h) + 24, rot: 0, sx: 1, sy: 1, a: 1, e: 'linear' }
+            ]
+        };
+    }
+    const kfSeed = () => ({ v: 1, clip: false, objects: [kfMakeObject('circle', 0, 1)] });
+
+    // Loads the selected attack into the studio (or keeps the work in progress when none is selected)
+    function kfLoadForSelection() {
+        const cfg = ensureConfig();
+        bm.sprites = bm.sprites || {};
+        if (selectedAttackFile && selectedAttackFile !== bm._loadedFor) {
+            bm._loadedFor = selectedAttackFile;
+            const meta = cfg.attackMeta[selectedAttackFile.toLowerCase()] || null;
+            bm.kf = null;
+            if (meta && isKfMeta(meta)) {
+                try { bm.kf = kfNormalize(kfDeepCopy(meta.kfData || JSON.parse(String(meta.kf || '')))); } catch (_) { bm.kf = null; }
+            }
+            if (!bm.kf || !bm.kf.objects.length) bm.kf = kfSeed();
+            if (meta) { bm.duration = meta.duration ?? bm.duration; bm.damage = meta.damage ?? bm.damage; }
+            bm.sel = 0; bm.t = 0; bm.playing = false;
+        } else if (!bm.kf) {
+            bm.kf = kfSeed();
+        }
+        if (bm.sel >= bm.kf.objects.length) bm.sel = Math.max(0, bm.kf.objects.length - 1);
+        bm.kf.objects.forEach(o => kfEnsureSprite(o.sprite));
+    }
+
+    function kfEnsureSprite(file) {
+        if (!file || bm.sprites[file]) return;
+        loadAnimatedAsset(file).then(a => {
+            if (a) { bm.sprites[file] = a; kfRefreshSpriteInfo(); }
+        });
+    }
+    function kfRefreshSpriteInfo() {
+        const el = bm._insp && bm._insp.querySelector('#kf-sprinfo'), o = kfObj();
+        if (!el || !o) return;
+        const a = bm.sprites[o.sprite];
+        el.textContent = !o.sprite ? 'TYPE A FILE NAME' : a ? `LOADED ${a.w}x${a.h}${a.frames.length > 1 ? ' · ' + a.frames.length + ' FRAMES' : ''}` : 'NOT FOUND (BOX SHOWN)';
+        el.style.color = a || !o.sprite ? '#00ff21' : '#ff8c00';
+    }
+
+    // Value of an object at time t; outside its lifetime we show the nearest key
+    function kfPoseAt(o, t) {
+        const s = kfSample(o, t);
+        if (s) return s;
+        const near = t < o.keys[0].t ? o.keys[0] : o.keys[o.keys.length - 1];
+        return { x: near.x, y: near.y, rot: near.rot, sx: near.sx, sy: near.sy, a: near.a };
+    }
+
+    // Key at time t (made from the current pose if missing: that is the "auto key" behaviour)
+    function kfEnsureKey(o, t) {
+        let k = o.keys.find(kk => kk.t === t);
+        if (k) return k;
+        const p = kfPoseAt(o, t);
+        k = { t, x: kfRound(p.x), y: kfRound(p.y), rot: kfRound(p.rot), sx: kfRound(p.sx), sy: kfRound(p.sy), a: kfRound(p.a), e: 'linear' };
+        o.keys.push(k);
+        o.keys.sort((a, b) => a.t - b.t);
+        return k;
+    }
+
+    function kfRadius(o, st) {
+        const m = Math.max(Math.abs(st.sx), Math.abs(st.sy));
+        let r;
+        if (o.shape === 'circle') r = o.r * m;
+        else if (o.shape === 'sprite' && bm.sprites[o.sprite]) r = Math.hypot(bm.sprites[o.sprite].w, bm.sprites[o.sprite].h) / 2 * m;
+        else r = Math.hypot(o.w, o.h) / 2 * m;
+        return Math.max(7, r);
+    }
+
+    const kfToast = msg => {
+        const el = dockDeck.querySelector('#kf-status');
+        if (el) {
+            el.textContent = msg;
+            clearTimeout(kfToast._t);
+            kfToast._t = setTimeout(() => { if (el.isConnected) el.textContent = ''; }, 3200);
+        }
+        playSfx('menu_back');
+    };
+
+    function kfSetTime(t, light) {
+        bm.t = Math.max(0, Math.min(bm.duration, t));
+        const shown = Math.round(bm.t);
+        const head = dockDeck.querySelector('#kf-head');
+        if (head) head.style.left = (KF_LBL_W + bm.t * bm.zoom) + 'px';
+        const lbl = dockDeck.querySelector('#kf-time');
+        if (lbl) lbl.textContent = `${shown}f · ${(bm.t / 60).toFixed(2)}s`;
+        const o = kfObj();
+        dockDeck.querySelectorAll('.kf-key').forEach(el => {
+            const k = o && +el.dataset.o === bm.sel ? o.keys[+el.dataset.k] : null;
+            el.classList.toggle('cur', !!k && k.t === shown);
+        });
+        if (!light || ((bm._valTick = ((bm._valTick || 0) + 1) % 6) === 0)) kfRefreshValues();
+    }
+
+    function kfRefreshValues() {
+        const o = kfObj(), col = bm._insp;
+        if (!col || !o) return;
+        const t = Math.round(bm.t);
+        const p = kfPoseAt(o, t), k = o.keys.find(kk => kk.t === t);
+        ['x', 'y', 'rot', 'sx', 'sy', 'a'].forEach(id => {
+            const el = col.querySelector('#kp-' + id);
+            if (el && document.activeElement !== el) el.value = kfRound(p[id]);
+        });
+        const ez = col.querySelector('#kp-e');
+        if (ez && document.activeElement !== ez) ez.value = k ? k.e : 'linear';
+        const st = col.querySelector('#kp-state');
+        if (st) {
+            st.textContent = k ? '◆ KEY AT THIS FRAME' : (kfSample(o, t) ? 'BETWEEN KEYS: EDITING ADDS A KEY' : 'OUTSIDE LIFETIME: EDITING ADDS A KEY');
+            st.style.color = k ? '#ffff00' : '#888';
+        }
+    }
+
+    function kfPlaybackStep() {
+        if (!bm.playing) return;
+        const now = performance.now();
+        const dt = Math.min(100, now - (bm.last || now));
+        bm.last = now;
+        let t = bm.t + dt * 0.06;
+        if (t > bm.duration) t = 0;
+        kfSetTime(t, true);
+        const sc = dockDeck.querySelector('#kf-scroll');
+        if (sc) {
+            const x = KF_LBL_W + bm.t * bm.zoom;
+            if (x > sc.scrollLeft + sc.clientWidth - 24 || x < sc.scrollLeft + KF_LBL_W) sc.scrollLeft = Math.max(0, x - KF_LBL_W - 40);
+        }
+    }
+    function kfSyncPlayBtn() {
+        const b = dockDeck.querySelector('#kf-play');
+        if (b) { b.textContent = bm.playing ? '❚❚' : '▶'; b.classList.toggle('active', bm.playing); }
+    }
+    function kfPlay(on) {
+        bm.playing = on;
+        if (on) { bm.last = performance.now(); if (bm.t >= bm.duration - 1) kfSetTime(0); }
+        else kfSetTime(Math.round(bm.t));
+        kfSyncPlayBtn();
+    }
+
+    function kfSelect(i) {
+        if (i === bm.sel) return;
+        bm.sel = i;
+        kfMarkSelection();
+        kfRenderInspector();
+        kfSetTime(bm.t);
+    }
+    function kfMarkSelection() {
+        dockDeck.querySelectorAll('.kf-row[data-o]').forEach(r => r.classList.toggle('sel', +r.dataset.o === bm.sel));
+    }
+    function kfRefreshAll() {
+        kfRenderTimeline();
+        kfRenderInspector();
+        kfSetTime(bm.t);
+    }
+
+    function kfAddObject(shape) {
+        if (bm.kf.objects.length >= 200) { kfToast('MAX 200 OBJECTS'); return; }
+        const o = kfMakeObject(shape, Math.round(bm.t), bm.kf.objects.length + 1);
+        bm.kf.objects.push(o);
+        bm.sel = bm.kf.objects.length - 1;
+        playSfx('menu_select');
+        kfRefreshAll();
+    }
+
+    function kfRenderTimeline() {
+        const host = bm._tl;
+        const scroll = host && host.querySelector('#kf-scroll');
+        if (!scroll || !bm.kf) return;
+        const zoom = bm.zoom, W = Math.round(bm.duration * zoom);
+        const sx = scroll.scrollLeft, sy = scroll.scrollTop;
+        const step = zoom >= 4 ? 15 : zoom >= 2 ? 30 : 60;
+        let ticks = '';
+        for (let t = 0; t <= bm.duration; t += step) ticks += `<div class="kf-tick" style="left:${t * zoom}px"><span>${t % 60 ? t + 'f' : (t / 60) + 's'}</span></div>`;
+        const rows = bm.kf.objects.map((o, i) => {
+            const first = o.keys[0].t, last = o.keys[o.keys.length - 1].t;
+            const keys = o.keys.map((k, ki) =>
+                `<div class="kf-key" data-o="${i}" data-k="${ki}" style="left:${k.t * zoom}px" title="frame ${k.t} · ease ${k.e}"></div>`).join('');
+            const rep = o.rep > 1 ? ` ×${o.rep}` : '';
+            return `<div class="kf-row ${i === bm.sel ? 'sel' : ''}" data-o="${i}">
+                <div class="kf-lbl" data-o="${i}" title="${kfEsc(o.name)}"><i style="background:${KF_COLORS[o.color]}"></i>${kfEsc(o.name)}${rep}</div>
+                <div class="kf-lane" data-o="${i}" style="width:${W}px">
+                    <div class="kf-life" style="left:${first * zoom}px; width:${Math.max(2, (last - first) * zoom)}px; background:${KF_COLORS[o.color]};"></div>${keys}
+                </div></div>`;
+        }).join('');
+        scroll.innerHTML = `<div class="kf-content" style="width:${KF_LBL_W + W}px">
+            <div class="kf-row kf-ruler-row"><div class="kf-lbl" style="cursor:default;">TIME</div><div class="kf-lane kf-ruler" style="width:${W}px">${ticks}</div></div>
+            ${rows || '<div style="padding:10px; font-size:11px; color:#888;">No objects yet. Use + CIRCLE / + RECT / + SPRITE on the left.</div>'}
+            <div class="kf-head" id="kf-head" style="left:${KF_LBL_W + bm.t * zoom}px"></div></div>`;
+        scroll.scrollLeft = sx; scroll.scrollTop = sy;
+
+        const content = scroll.querySelector('.kf-content');
+        const timeAt = e => Math.max(0, Math.min(bm.duration, Math.round((e.clientX - (content.getBoundingClientRect().left + KF_LBL_W)) / bm.zoom)));
+        let drag = null;
+
+        content.onpointerdown = e => {
+            if (e.button !== 0) return;
+            const keyEl = e.target.closest('.kf-key'), laneEl = e.target.closest('.kf-lane'), lblEl = e.target.closest('.kf-lbl');
+            const rowEl = keyEl || laneEl || lblEl;
+            const idx = rowEl && rowEl.dataset.o !== undefined ? +rowEl.dataset.o : -1;
+            if (bm.playing) kfPlay(false);
+            if (keyEl && idx >= 0) {
+                const o = bm.kf.objects[idx], k = o.keys[+keyEl.dataset.k];
+                kfSelect(idx);
+                drag = { type: 'key', o, k, el: keyEl, idx };
+                kfSetTime(k.t);
+            } else if (e.target.closest('.kf-ruler')) {
+                drag = { type: 'scrub' };
+                kfSetTime(timeAt(e));
+            } else if (laneEl && idx >= 0) {
+                kfSelect(idx);
+                drag = { type: 'scrub' };
+                kfSetTime(timeAt(e));
+            } else if (lblEl && idx >= 0) {
+                kfSelect(idx);
+                return;
+            } else return;
+            try { content.setPointerCapture(e.pointerId); } catch (_) { /* fine */ }
+        };
+        content.onpointermove = e => {
+            if (!drag) return;
+            if (drag.type === 'scrub') { kfSetTime(timeAt(e)); return; }
+            const nt = timeAt(e);
+            if (nt === drag.k.t || drag.o.keys.some(kk => kk !== drag.k && kk.t === nt)) return;
+            drag.k.t = nt;
+            drag.o.keys.sort((a, b) => a.t - b.t);
+            drag.el.style.left = (nt * bm.zoom) + 'px';
+            const life = content.querySelector(`.kf-row[data-o="${drag.idx}"] .kf-life`);
+            if (life) {
+                const a = drag.o.keys[0].t, b = drag.o.keys[drag.o.keys.length - 1].t;
+                life.style.left = (a * bm.zoom) + 'px';
+                life.style.width = Math.max(2, (b - a) * bm.zoom) + 'px';
+            }
+            kfSetTime(nt);
+        };
+        const endDrag = () => {
+            if (!drag) return;
+            const wasKey = drag.type === 'key';
+            drag = null;
+            if (wasKey) kfRefreshAll();
+        };
+        content.onpointerup = endDrag;
+        content.onpointercancel = endDrag;
+        content.ondblclick = e => {
+            const laneEl = e.target.closest('.kf-lane');
+            if (!laneEl || laneEl.classList.contains('kf-ruler') || e.target.closest('.kf-key') || laneEl.dataset.o === undefined) return;
+            const o = bm.kf.objects[+laneEl.dataset.o];
+            if (!o) return;
+            bm.sel = +laneEl.dataset.o;
+            const t = timeAt(e);
+            kfEnsureKey(o, t);
+            bm.t = t;
+            playSfx('menu_select');
+            kfRefreshAll();
+        };
+        kfSetTime(bm.t);
+    }
+
+    function kfRenderInspector() {
+        const col = bm._insp;
+        if (!col || !bm.kf) return;
+        const o = kfObj();
+        const imgs = [...new Set([...modFiles.keys()].filter(k => /\.(png|gif)$/i.test(k)).map(k => k.split('/').pop()))].sort();
+        const head = `
+            <div class="dtm-sec-title"><span>OBJECT</span>
+                <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                    <button class="dtm-btn" id="kf-add-c">+ CIRCLE</button>
+                    <button class="dtm-btn" id="kf-add-r">+ RECT</button>
+                    <button class="dtm-btn" id="kf-add-s">+ SPRITE</button>
+                </div>
+            </div>`;
+        const wireAdd = () => {
+            col.querySelector('#kf-add-c').onclick = () => kfAddObject('circle');
+            col.querySelector('#kf-add-r').onclick = () => kfAddObject('rect');
+            col.querySelector('#kf-add-s').onclick = () => kfAddObject('sprite');
+        };
+        if (!o) {
+            col.innerHTML = head + '<div style="font-size:11px; color:#888;">Add an object to start animating.</div>';
+            wireAdd();
+            return;
+        }
+        const nf = (id, label, val, extra = '') => `<div class="dtm-field"><label>${label}</label><input type="number" id="${id}" value="${val}" ${extra}></div>`;
+        col.innerHTML = head + `
+            <div class="dtm-field"><label>Name</label><input type="text" id="ko-name" value="${kfEsc(o.name)}" maxlength="24"></div>
+            <div class="dtm-field"><label>Shape</label>
+                <select id="ko-shape">
+                    <option value="circle" ${o.shape === 'circle' ? 'selected' : ''}>Circle</option>
+                    <option value="rect" ${o.shape === 'rect' ? 'selected' : ''}>Rectangle</option>
+                    <option value="sprite" ${o.shape === 'sprite' ? 'selected' : ''}>Sprite (png / gif)</option>
+                </select></div>
+            <div class="dtm-field"><label>Colour</label>
+                <select id="ko-color">${Object.keys(KF_COLORS).map(c => `<option value="${c}" ${o.color === c ? 'selected' : ''}>${KF_KIND_LABEL[c]}</option>`).join('')}</select></div>
+            ${o.shape === 'circle' ? nf('ko-r', 'Radius', o.r, 'min="1" max="300" step="1"') : ''}
+            ${o.shape === 'rect' ? `<div class="dtm-field"><label>Width / H</label>
+                <input type="number" id="ko-w" value="${o.w}" min="1" max="600"><input type="number" id="ko-h" value="${o.h}" min="1" max="600"></div>` : ''}
+            ${o.shape === 'sprite' ? `
+                <div class="dtm-field"><label>Image file</label><input type="text" id="ko-spr" list="kf-img-list" value="${kfEsc(o.sprite)}" placeholder="bullet.png">
+                    <datalist id="kf-img-list">${imgs.map(n => `<option value="${kfEsc(n)}">`).join('')}</datalist></div>
+                <div id="kf-sprinfo" style="font-size:10px; margin:-2px 0 2px 92px;"></div>
+                ${nf('ko-fps', 'Anim FPS', o.fps, 'min="1" max="60"')}` : ''}
+            <div class="dtm-field"><label>Hurts soul</label>
+                <button class="dtm-btn ${o.harm ? 'active' : ''}" id="ko-harm" style="flex:1;">${o.harm ? 'DEADLY: ON' : 'DECORATION'}</button>
+                <input type="number" id="ko-hs" value="${o.hs}" min="0.05" max="3" step="0.05" title="Hitbox size (1 = same as the picture)"></div>
+            <div class="dtm-field"><label>Repeat ×/every</label>
+                <input type="number" id="ko-rep" value="${o.rep}" min="1" max="60" title="How many copies">
+                <input type="number" id="ko-repdt" value="${o.repDt}" min="0" max="3600" title="Frames between copies"></div>
+            <div class="dtm-field"><label>Curved path</label>
+                <button class="dtm-btn ${o.smooth ? 'active' : ''}" id="ko-smooth" style="flex:1;">${o.smooth ? 'SMOOTH CURVE' : 'STRAIGHT LINES'}</button></div>
+            <div class="dtm-sec-title" style="margin-top:4px;"><span>AT PLAYHEAD</span><span id="kp-state" style="font-size:10px;"></span></div>
+            <div class="dtm-field"><label>X / Y</label><input type="number" id="kp-x" step="1"><input type="number" id="kp-y" step="1"></div>
+            <div class="dtm-field"><label>Rot° / Alpha</label><input type="number" id="kp-rot" step="5"><input type="number" id="kp-a" step="0.1" min="0" max="1"></div>
+            <div class="dtm-field"><label>Scale X / Y</label><input type="number" id="kp-sx" step="0.1"><input type="number" id="kp-sy" step="0.1"></div>
+            <div class="dtm-field"><label>Easing →</label>
+                <select id="kp-e"><option value="linear">Linear</option><option value="in">Ease in (speeds up)</option><option value="out">Ease out (slows down)</option>
+                <option value="inout">Ease in-out</option><option value="step">Hold (jump at next key)</option></select></div>
+            <div class="dtm-field"><label>Duplicate</label>
+                <input type="number" id="ko-dupshift" value="${bm._dupShift ?? 30}" step="5" title="Shift copy later by this many frames">
+                <button class="dtm-btn" id="ko-dup" style="flex:1;">⧉ COPY +F</button>
+                <button class="dtm-btn danger" id="ko-del">DELETE</button></div>
+        `;
+        wireAdd();
+        const rt = () => kfRenderTimeline();
+        col.querySelector('#ko-name').oninput = e => { o.name = e.target.value.slice(0, 24) || 'Object'; rt(); };
+        col.querySelector('#ko-shape').onchange = e => { o.shape = e.target.value; kfRenderInspector(); kfSetTime(bm.t); };
+        col.querySelector('#ko-color').onchange = e => { o.color = e.target.value; rt(); };
+        const r = col.querySelector('#ko-r'); if (r) r.oninput = e => { o.r = kfNum(e.target.value, 1, 300, 6); };
+        const w = col.querySelector('#ko-w'); if (w) w.oninput = e => { o.w = kfNum(e.target.value, 1, 600, 16); };
+        const h = col.querySelector('#ko-h'); if (h) h.oninput = e => { o.h = kfNum(e.target.value, 1, 600, 16); };
+        const spr = col.querySelector('#ko-spr');
+        if (spr) spr.onchange = e => { o.sprite = e.target.value.trim(); kfEnsureSprite(o.sprite); kfRefreshSpriteInfo(); };
+        const fps = col.querySelector('#ko-fps'); if (fps) fps.oninput = e => { o.fps = kfNum(e.target.value, 1, 60, 10); };
+        col.querySelector('#ko-harm').onclick = () => { o.harm = !o.harm; kfRenderInspector(); kfSetTime(bm.t); };
+        col.querySelector('#ko-hs').oninput = e => { o.hs = kfNum(e.target.value, 0.05, 3, 1); };
+        col.querySelector('#ko-rep').oninput = e => { o.rep = kfInt(e.target.value, 1, 60, 1); rt(); };
+        col.querySelector('#ko-repdt').oninput = e => { o.repDt = kfInt(e.target.value, 0, 3600, 0); };
+        col.querySelector('#ko-smooth').onclick = () => { o.smooth = !o.smooth; kfRenderInspector(); kfSetTime(bm.t); };
+
+        const setPose = (prop, val) => {
+            const k = kfEnsureKey(o, Math.round(bm.t));
+            k[prop] = val;
+            rt();
+            kfSetTime(bm.t, true);
+        };
+        const bindPose = (id, prop, lo, hi) => {
+            col.querySelector('#kp-' + id).oninput = e => { if (e.target.value === '') return; setPose(prop, kfNum(e.target.value, lo, hi, 0)); };
+        };
+        bindPose('x', 'x', -2000, 2000); bindPose('y', 'y', -2000, 2000);
+        bindPose('rot', 'rot', -3600, 3600); bindPose('a', 'a', 0, 1);
+        bindPose('sx', 'sx', -50, 50); bindPose('sy', 'sy', -50, 50);
+        col.querySelector('#kp-e').onchange = e => { setPose('e', e.target.value); };
+
+        col.querySelector('#ko-dupshift').oninput = e => { bm._dupShift = kfInt(e.target.value, -3600, 3600, 30); };
+        col.querySelector('#ko-dup').onclick = () => {
+            if (bm.kf.objects.length >= 200) { kfToast('MAX 200 OBJECTS'); return; }
+            const shift = bm._dupShift ?? 30;
+            const c = kfDeepCopy(o);
+            c.id = 'o' + Date.now().toString(36) + bm.kf.objects.length;
+            c.name = (o.name + ' copy').slice(0, 24);
+            c.keys.forEach(k => { k.t = Math.max(0, k.t + shift); });
+            bm.kf.objects.splice(bm.sel + 1, 0, c);
+            bm.sel++;
+            playSfx('menu_select');
+            kfRefreshAll();
+        };
+        col.querySelector('#ko-del').onclick = () => {
+            bm.kf.objects.splice(bm.sel, 1);
+            bm.sel = Math.max(0, Math.min(bm.sel, bm.kf.objects.length - 1));
+            playSfx('menu_back');
+            kfRefreshAll();
+        };
+        kfRefreshSpriteInfo();
+        kfRefreshValues();
+    }
+
+    // Spawner patterns -> keyframe objects (straight ones are compressed with Repeat)
+    function kfFromEmitters(ems, total, w, h) {
+        const out = [];
+        const kind = c => ({ '#ffffff': 'white', '#00f0ff': 'cyan', '#ff8c00': 'orange', '#ff0000': 'warn' })[String(c).toLowerCase()] || 'white';
+        for (let idx = 0; idx < ems.length; idx++) {
+            const em = ems[idx];
+            const spiral = em.pattern === 'spiral', sine = em.pattern === 'sine';
+            const bursts = Math.max(1, Math.ceil(total / em.interval));
+            for (let b = 0; b < (spiral ? bursts : 1); b++) {
+                const t0 = spiral ? b * em.interval : 0;
+                const base = em.pattern === 'aimed' ? Math.atan2(h / 2 - em.y, w / 2 - em.x) : (spiral ? t0 * 0.12 + idx : 0);
+                for (let c = 0; c < em.count; c++) {
+                    let ang = base, sx = em.x, sy = em.y;
+                    if (em.pattern === 'radial' || spiral) ang = base + (Math.PI * 2 * c) / em.count;
+                    else if (em.pattern === 'aimed') ang = base + (em.count > 1 ? ((c / (em.count - 1)) - 0.5) * 0.55 : 0);
+                    else if (em.pattern === 'rain') { sx = ((c + 0.5) / em.count) * w; sy = 4; ang = Math.PI / 2; }
+                    else if (sine) ang = base + ((c / Math.max(1, em.count)) * Math.PI * 2);
+                    const vx = Math.cos(ang) * em.speed, vy = Math.sin(ang) * em.speed;
+                    const pts = [{ t: 0, x: sx, y: sy }];
+                    let x = sx, y = sy, tt = 0, gone = false;
+                    while (tt < total && !gone) {
+                        tt++;
+                        if (sine) { x += vx + Math.cos(tt * 0.15) * 1.4; y += vy + Math.sin(tt * 0.15) * 1.4; }
+                        else { x += vx; y += vy; }
+                        gone = x < -30 || x > w + 30 || y < -30 || y > h + 30;
+                        if (gone || (sine && tt % 3 === 0)) pts.push({ t: tt, x, y });
+                    }
+                    if (pts[pts.length - 1].t !== tt) pts.push({ t: tt, x, y });
+                    out.push({
+                        id: 'm' + out.length + Date.now().toString(36),
+                        name: `Spawner ${idx + 1}${spiral ? ' b' + (b + 1) : ''}.${c + 1}`.slice(0, 24),
+                        shape: em.assetFile ? 'sprite' : 'circle', color: kind(em.color),
+                        r: em.size, w: 16, h: 16, sprite: em.assetFile || '', fps: 10,
+                        harm: true, hs: 1,
+                        rep: spiral ? 1 : bursts, repDt: spiral ? 0 : em.interval, smooth: sine,
+                        keys: pts.map(p => ({ t: p.t + t0, x: kfRound(p.x), y: kfRound(p.y), rot: kfRound(ang * 180 / Math.PI), sx: 1, sy: 1, a: 1, e: 'linear' }))
+                    });
+                    if (out.length > 200) return null;
+                }
+            }
+        }
+        return out;
     }
 
     function renderBulletMakerInPanel() {
         const cfg = ensureConfig();
         const curPhase = cfg.phases[selectedPhaseIdx] || cfg.phases[0];
-        const saveDefault = bm._saveName || (selectedAttackFile ? selectedAttackFile.replace(/\.(gif|png)$/i, '') : 'custom_atk_1');
+        const saveDefault = bm._saveName || (selectedAttackFile ? selectedAttackFile.replace(/\.(gif|png|kf)$/i, '') : 'custom_atk_1');
+        if (bm.mode !== 'keys' && bm.mode !== 'math') bm.mode = 'keys';
+        if (!bm.kf) kfLoadForSelection();
 
         dockDeck.innerHTML = `
             <div class="dtm-sec-title" style="margin-bottom:0;">
-                <span style="color:#00ff21;">★ BULLET MAKER STUDIO — P${curPhase.num} : TURN ${selectedTurn}</span>
+                <span style="color:#00ff21;">★ KEYFRAME STUDIO — P${curPhase.num} : TURN ${selectedTurn}</span>
                 <div style="display:flex; gap:6px;">
-                    <button class="dtm-btn ${bm.mode==='frames'?'active':''}" id="bm-mode-frames">FRAME PAINTER</button>
+                    <button class="dtm-btn ${bm.mode==='keys'?'active':''}" id="bm-mode-keys">KEYFRAMES</button>
                     <button class="dtm-btn ${bm.mode==='math'?'active':''}" id="bm-mode-math">MATH SPAWNER</button>
                     <button class="dtm-btn danger" id="bm-close-panel">◀ BACK TO TIMELINE</button>
                 </div>
@@ -4599,62 +5290,70 @@ Promise.all([
             <div class="dtm-deck-cols" id="bm-panel-cols"></div>
         `;
 
-        dockDeck.querySelector('#bm-mode-frames').onclick = () => { bm.mode = 'frames'; playSfx('menu_move'); renderActiveTabDock(); };
-        dockDeck.querySelector('#bm-mode-math').onclick = () => { bm.mode = 'math'; playSfx('menu_move'); renderActiveTabDock(); };
+        const setMode = m => { bm.mode = m; bm.playing = false; bm.previewPlaying = false; playSfx('menu_move'); positionDockDeck(); renderActiveTabDock(); };
+        dockDeck.querySelector('#bm-mode-keys').onclick = () => setMode('keys');
+        dockDeck.querySelector('#bm-mode-math').onclick = () => setMode('math');
         dockDeck.querySelector('#bm-close-panel').onclick = () => toggleBulletMaker(false);
 
         const cols = dockDeck.querySelector('#bm-panel-cols');
+        bm._insp = null; bm._tl = null;
 
-        // Left Column: Drawing / Emitter Tools
-        const colLeft = document.createElement('div');
-        colLeft.className = 'dtm-col';
-
-        if (bm.mode === 'frames') {
-            colLeft.innerHTML = `
-                <div style="font-size:11px; color:#aaa;">Tap & drag inside the green arena box above to draw!</div>
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-                    <div style="display:flex; gap:6px; align-items:center;">
-                        <span class="dtm-swatch ${bm.brushColor==='#ffffff'?'active':''}" data-c="#ffffff" style="background:#fff;" title="White (Hurt)"></span>
-                        <span class="dtm-swatch ${bm.brushColor==='#00f0ff'?'active':''}" data-c="#00f0ff" style="background:#00f0ff;" title="Cyan (Move Hurt)"></span>
-                        <span class="dtm-swatch ${bm.brushColor==='#ff8c00'?'active':''}" data-c="#ff8c00" style="background:#ff8c00;" title="Orange (Still Hurt)"></span>
-                        <span class="dtm-swatch ${bm.brushColor==='#ff0000'?'active':''}" data-c="#ff0000" style="background:#ff0000;" title="Red Warning"></span>
-                        <span class="dtm-swatch ${bm.brushColor==='erase'?'active':''}" data-c="erase" style="background:#000;border-style:dashed;" title="Eraser"></span>
-                    </div>
-                    <div style="display:flex; gap:4px;">
-                        ${[2, 4, 8].map(sz => `<button class="dtm-chip ${bm.brushSize===sz?'active':''}" data-bsz="${sz}">${sz}px</button>`).join('')}
-                    </div>
+        if (bm.mode === 'keys') {
+            const colInsp = document.createElement('div');
+            colInsp.className = 'dtm-col kf-c-insp';
+            const colTl = document.createElement('div');
+            colTl.className = 'dtm-col kf-c-tl';
+            colTl.style.overflow = 'hidden';
+            colTl.innerHTML = `
+                <div class="kf-bar">
+                    <button class="dtm-btn" id="kf-first" title="Back to frame 0">|◀</button>
+                    <button class="dtm-btn" id="kf-prevk" title="Previous keyframe">◀◆</button>
+                    <button class="dtm-btn play" id="kf-play">▶</button>
+                    <button class="dtm-btn" id="kf-nextk" title="Next keyframe">◆▶</button>
+                    <span class="kf-time" id="kf-time"></span>
+                    <span style="flex:1;"></span>
+                    <button class="dtm-btn" id="kf-addkey" title="Add a keyframe at the playhead">◆ ADD KEY</button>
+                    <button class="dtm-btn danger" id="kf-delkey" title="Delete the keyframe at the playhead">DEL ◆</button>
+                    <button class="dtm-btn" id="kf-zout">−</button><button class="dtm-btn" id="kf-zin">+</button>
                 </div>
-                <div style="display:flex; align-items:center; justify-content:space-between; background:#111; padding:4px 8px; border:2px solid #333;">
-                    <button class="dtm-btn" id="bm-prev">◀ PREV</button>
-                    <span style="font-size:12px; color:#ffff00;">FRAME ${bm.curFrame + 1} / ${bm.frames.length}</span>
-                    <button class="dtm-btn" id="bm-next">NEXT ▶</button>
-                </div>
-                <div style="display:flex; gap:6px;">
-                    <button class="dtm-btn" id="bm-add-f" style="flex:1;">+ FRAME</button>
-                    <button class="dtm-btn" id="bm-dup-f" style="flex:1;">DUPLICATE</button>
-                    <button class="dtm-btn danger" id="bm-del-f">CLEAR/DEL</button>
-                </div>
+                <div class="kf-scroll" id="kf-scroll"></div>
+                <div style="font-size:10px; color:#777;">Click the ruler or a lane to move the playhead · drag ◆ to retime · double-click a lane to add a key · drag objects and ◆ dots on the stage</div>
             `;
-            colLeft.querySelectorAll('.dtm-swatch').forEach(s => { s.onclick = () => { bm.brushColor = s.dataset.c; renderActiveTabDock(); }; });
-            colLeft.querySelectorAll('[data-bsz]').forEach(b => { b.onclick = () => { bm.brushSize = Number(b.dataset.bsz); renderActiveTabDock(); }; });
-            colLeft.querySelector('#bm-prev').onclick = () => { bm.curFrame = (bm.curFrame - 1 + bm.frames.length) % bm.frames.length; renderActiveTabDock(); };
-            colLeft.querySelector('#bm-next').onclick = () => { bm.curFrame = (bm.curFrame + 1) % bm.frames.length; renderActiveTabDock(); };
-            colLeft.querySelector('#bm-add-f').onclick = () => { initBlankFrame(); renderActiveTabDock(); };
-            colLeft.querySelector('#bm-dup-f').onclick = () => {
-                const src = bm.frames[bm.curFrame];
-                const copy = document.createElement('canvas');
-                copy.width = src.width; copy.height = src.height;
-                copy.getContext('2d').drawImage(src, 0, 0);
-                bm.frames.splice(bm.curFrame + 1, 0, copy);
-                bm.curFrame++;
-                renderActiveTabDock();
+            bm._insp = colInsp; bm._tl = colTl;
+            cols.appendChild(colInsp);
+            cols.appendChild(colTl);
+
+            const jump = dir => {
+                const o = kfObj(); if (!o) return;
+                const t = Math.round(bm.t);
+                const ks = o.keys.map(k => k.t);
+                const target = dir > 0 ? ks.find(v => v > t) : [...ks].reverse().find(v => v < t);
+                if (target !== undefined) { if (bm.playing) kfPlay(false); kfSetTime(target); }
             };
-            colLeft.querySelector('#bm-del-f').onclick = () => {
-                if (bm.frames.length <= 1) bm.frames[0].getContext('2d').clearRect(0, 0, bm.frames[0].width, bm.frames[0].height);
-                else { bm.frames.splice(bm.curFrame, 1); bm.curFrame = Math.min(bm.curFrame, bm.frames.length - 1); }
-                renderActiveTabDock();
+            colTl.querySelector('#kf-first').onclick = () => { if (bm.playing) kfPlay(false); kfSetTime(0); };
+            colTl.querySelector('#kf-prevk').onclick = () => jump(-1);
+            colTl.querySelector('#kf-nextk').onclick = () => jump(1);
+            colTl.querySelector('#kf-play').onclick = () => kfPlay(!bm.playing);
+            colTl.querySelector('#kf-addkey').onclick = () => {
+                const o = kfObj(); if (!o) return;
+                kfEnsureKey(o, Math.round(bm.t)); playSfx('menu_select'); kfRefreshAll();
             };
+            colTl.querySelector('#kf-delkey').onclick = () => {
+                const o = kfObj(); if (!o) return;
+                const i = o.keys.findIndex(k => k.t === Math.round(bm.t));
+                if (i === -1) { kfToast('NO KEY AT THIS FRAME'); return; }
+                if (o.keys.length <= 1) { kfToast('AN OBJECT NEEDS 1 KEY. USE DELETE'); return; }
+                o.keys.splice(i, 1); playSfx('menu_back'); kfRefreshAll();
+            };
+            colTl.querySelector('#kf-zin').onclick = () => { bm.zoom = Math.min(8, bm.zoom * 1.5); kfRenderTimeline(); };
+            colTl.querySelector('#kf-zout').onclick = () => { bm.zoom = Math.max(0.5, bm.zoom / 1.5); kfRenderTimeline(); };
+
+            kfRenderInspector();
+            kfRenderTimeline();
+            kfSyncPlayBtn();
         } else {
+            const colLeft = document.createElement('div');
+            colLeft.className = 'dtm-col';
             const em = bm.emitters[bm.selectedEmitter] || bm.emitters[0];
             colLeft.innerHTML = `
                 <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -4683,6 +5382,8 @@ Promise.all([
                     <input type="number" step="0.2" id="em-spd" value="${em.speed}" min="0.2" max="10">
                     <input type="number" id="em-sz" value="${em.size}" min="2" max="24">
                 </div>
+                <div style="font-size:10px; color:#888;">Spawners become keyframe objects when you save, so they are exported and can fly outside the box. Use → KEYFRAMES to tweak them by hand.</div>
+                <button class="dtm-btn play" id="bm-to-keys">→ KEYFRAMES (EDIT BY HAND)</button>
             `;
             colLeft.querySelectorAll('[data-em]').forEach(b => b.onclick = () => { bm.selectedEmitter = Number(b.dataset.em); renderActiveTabDock(); });
             colLeft.querySelector('#bm-add-em').onclick = () => {
@@ -4696,26 +5397,31 @@ Promise.all([
             colLeft.querySelector('#em-spd').oninput = e => em.speed = Number(e.target.value) || 2;
             colLeft.querySelector('#em-sz').oninput = e => em.size = Number(e.target.value) || 5;
             colLeft.querySelector('#bm-sim-btn').onclick = () => { bm.previewPlaying = !bm.previewPlaying; bm.previewTick = 0; renderActiveTabDock(); };
+            colLeft.querySelector('#bm-to-keys').onclick = () => {
+                const objs = kfFromEmitters(bm.emitters, bm.duration, arena.w, arena.h);
+                if (!objs) { kfToast('TOO MANY BULLETS. RAISE THE RATE'); return; }
+                bm.kf.objects.push(...objs.slice(0, Math.max(0, 200 - bm.kf.objects.length)));
+                bm.sel = Math.max(0, bm.kf.objects.length - objs.length);
+                bm.t = 0; bm.mode = 'keys';
+                playSfx('menu_select'); positionDockDeck(); renderActiveTabDock();
+            };
+            cols.appendChild(colLeft);
         }
 
-        // Right Column: Timing, Damage & Save into Current Phase/Turn
+        // Right column: attack settings + save
         const colRight = document.createElement('div');
-        colRight.className = 'dtm-col';
+        colRight.className = 'dtm-col kf-c-atk';
         colRight.innerHTML = `
-            <div class="dtm-field">
-                <label>Attack Name</label>
-                <input type="text" id="bm-save-name" value="${saveDefault}">
-            </div>
-            <div class="dtm-field">
-                <label>Dmg / Ticks</label>
+            <div class="dtm-field"><label>Attack Name</label><input type="text" id="bm-save-name" value="${kfEsc(saveDefault)}"></div>
+            <div class="dtm-field"><label>Dmg / Ticks</label>
                 <input type="number" id="bm-dmg" value="${bm.damage}" min="1" title="Damage per hit">
-                <input type="number" id="bm-dur" value="${bm.duration}" min="60" step="30" title="Duration in frames (60 = 1s)">
-            </div>
-            <div class="dtm-field">
-                <label>FPS / Onion</label>
-                <input type="number" id="bm-fps" value="${bm.fps}" min="1" max="60">
-                <button class="dtm-btn ${bm.onionSkin?'active':''}" id="bm-onion">ONION: ${bm.onionSkin?'ON':'OFF'}</button>
-            </div>
+                <input type="number" id="bm-dur" value="${bm.duration}" min="60" max="3600" step="30" title="Attack length in frames (60 = 1s)"></div>
+            <div class="dtm-field"><label>Box W × H</label>
+                <input type="number" id="bm-bw" value="${Math.round(arena.w)}" min="48" max="580" step="5">
+                <input type="number" id="bm-bh" value="${Math.round(arena.h)}" min="48" max="245" step="5"></div>
+            ${bm.mode === 'keys' ? `<div class="dtm-field"><label>Outside box</label>
+                <button class="dtm-btn ${bm.kf.clip ? '' : 'active'}" id="bm-clip" style="flex:1;">${bm.kf.clip ? 'HIDDEN (CLIPPED)' : 'VISIBLE'}</button></div>` : ''}
+            <div id="kf-status" style="font-size:11px; color:#ff8c00; min-height:14px;"></div>
             <div style="display:flex; gap:6px; margin-top:auto;">
                 <button class="dtm-btn" id="bm-save-only" style="flex:1;">SAVE TO T${selectedTurn}</button>
                 <button class="dtm-btn play" id="bm-bake-test" style="flex:1;">▶ SAVE & PLAYTEST</button>
@@ -4724,40 +5430,57 @@ Promise.all([
 
         colRight.querySelector('#bm-save-name').oninput = e => { bm._saveName = e.target.value; };
         colRight.querySelector('#bm-dmg').oninput = e => { bm.damage = Math.max(1, Number(e.target.value) || 18); };
-        colRight.querySelector('#bm-dur').oninput = e => { bm.duration = Math.max(60, Number(e.target.value) || 360); };
-        colRight.querySelector('#bm-fps').oninput = e => { bm.fps = Math.max(1, Number(e.target.value) || 10); };
-        colRight.querySelector('#bm-onion').onclick = () => { bm.onionSkin = !bm.onionSkin; renderActiveTabDock(); };
+        colRight.querySelector('#bm-dur').onchange = e => {
+            bm.duration = kfInt(e.target.value, 60, 3600, 360);
+            e.target.value = bm.duration;
+            if (bm.t > bm.duration) bm.t = bm.duration;
+            kfRenderTimeline();
+        };
+        colRight.querySelector('#bm-bw').oninput = e => { cfg.arena.w = kfInt(e.target.value, 48, 580, 180); syncRuntimeToConfig(); };
+        colRight.querySelector('#bm-bh').oninput = e => { cfg.arena.h = kfInt(e.target.value, 48, 245, 150); syncRuntimeToConfig(); };
+        const clipBtn = colRight.querySelector('#bm-clip');
+        if (clipBtn) clipBtn.onclick = () => {
+            bm.kf.clip = !bm.kf.clip;
+            clipBtn.textContent = bm.kf.clip ? 'HIDDEN (CLIPPED)' : 'VISIBLE';
+            clipBtn.classList.toggle('active', !bm.kf.clip);
+        };
 
         const bakeAttack = async (andPlaytest) => {
             const rawName = colRight.querySelector('#bm-save-name').value.trim() || 'custom_atk';
-            const fileName = rawName.endsWith('.gif') || rawName.endsWith('.png') ? rawName : `${rawName}.gif`;
-            let finalFrames = [], fpsOverride = null;
+            const base = rawName.replace(/\.(gif|png|kf)$/i, '') || 'custom_atk';
+            const fileName = `${base}.kf`;
 
-            if (bm.mode === 'frames') {
-                finalFrames = bm.frames.map(c => {
-                    const copy = document.createElement('canvas');
-                    copy.width = arena.w; copy.height = arena.h;
-                    copy.getContext('2d').drawImage(c, 0, 0);
-                    return { canvas: copy, delayMs: Math.round(1000 / bm.fps) };
-                });
-                fpsOverride = bm.fps;
+            let data;
+            if (bm.mode === 'keys') {
+                data = kfPlain(bm.kf);
             } else {
-                finalFrames = await simulateMathFrames(180);
-                fpsOverride = 30;
+                const objs = kfFromEmitters(bm.emitters, bm.duration, arena.w, arena.h);
+                if (!objs) { kfToast('TOO MANY BULLETS. RAISE THE RATE'); return; }
+                data = { v: 1, clip: false, objects: objs };
             }
+            data = kfNormalize(data);
+            if (!data.objects.length) { kfToast('ADD AN OBJECT FIRST'); return; }
 
-            assetCache.set(`attack|${normalizeModPath(fileName)}|0`, Promise.resolve({ frames: finalFrames, w: arena.w, h: arena.h }));
-            cfg.attackMeta[fileName.toLowerCase()] = {
-                file: fileName, damage: bm.damage, duration: bm.duration,
-                fps: fpsOverride, boxW: arena.w, boxH: arena.h
+            const key = fileName.toLowerCase();
+            const prev = cfg.attackMeta[key] || {};
+            const meta = {
+                ...prev, file: fileName, mode: 'keyframe', kfData: data,
+                damage: bm.damage, duration: bm.duration, boxW: Math.round(arena.w), boxH: Math.round(arena.h)
             };
+            delete meta.kf; delete meta.fps;
+            cfg.attackMeta[key] = meta;
+
             const phaseAttacks = curPhase.attacks;
-            phaseAttacks.turns[selectedTurn] = phaseAttacks.turns[selectedTurn] || [];
-            if (!phaseAttacks.turns[selectedTurn].includes(fileName)) {
-                phaseAttacks.turns[selectedTurn].push(fileName);
+            const list = (phaseAttacks.turns[selectedTurn] = phaseAttacks.turns[selectedTurn] || []);
+            const selIdx = selectedAttackFile ? list.indexOf(selectedAttackFile) : -1;
+            if (selIdx !== -1 && selectedAttackFile !== fileName && selectedAttackFile.replace(/\.(gif|png|kf)$/i, '').toLowerCase() === base.toLowerCase()) {
+                list[selIdx] = fileName;   // same name, so it replaces the old GIF in place
+            } else if (!list.includes(fileName)) {
+                list.push(fileName);
             }
             phaseAttacks.maxTurn = Math.max(phaseAttacks.maxTurn, selectedTurn);
             selectedAttackFile = fileName;
+            bm._loadedFor = fileName;
             phaseExpanded = true;
 
             if (andPlaytest) {
@@ -4771,8 +5494,100 @@ Promise.all([
         colRight.querySelector('#bm-save-only').onclick = () => bakeAttack(false);
         colRight.querySelector('#bm-bake-test').onclick = () => bakeAttack(true);
 
-        cols.appendChild(colLeft);
         cols.appendChild(colRight);
+        if (bm.mode === 'keys') kfSetTime(bm.t);
+    }
+
+    // Stage: pick up and drag objects / path dots directly on the battlefield
+    function kfStageDown(pt) {
+        if (!bm.kf) return false;
+        const o = kfObj();
+        if (o) {
+            for (let i = o.keys.length - 1; i >= 0; i--) {
+                const k = o.keys[i];
+                if (Math.hypot(pt.x - (arena.x + k.x), pt.y - (arena.y + k.y)) <= 9) {
+                    if (bm.playing) kfPlay(false);
+                    dragTarget = { type: 'kf-key', key: k };
+                    kfSetTime(k.t);
+                    return true;
+                }
+            }
+        }
+        const t = Math.round(bm.t);
+        for (let i = bm.kf.objects.length - 1; i >= 0; i--) {
+            const ob = bm.kf.objects[i], st = kfSample(ob, bm.t);
+            if (!st) continue;
+            const cx = arena.x + st.x, cy = arena.y + st.y;
+            if (Math.hypot(pt.x - cx, pt.y - cy) <= kfRadius(ob, st) + 3) {
+                if (bm.playing) kfPlay(false);
+                bm.t = t;
+                kfSelect(i);
+                dragTarget = { type: 'kf-obj', obj: ob, key: null, dx: cx - pt.x, dy: cy - pt.y };
+                return true;
+            }
+        }
+        return false;
+    }
+    function kfStageMove(pt) {
+        const d = dragTarget;
+        if (d.type === 'kf-obj' && !d.key) {      // the key is only made once the object actually moves
+            d.key = kfEnsureKey(d.obj, Math.round(bm.t));
+            kfRenderTimeline();
+        }
+        d.key.x = Math.round(snapVal(pt.x + (d.dx || 0) - arena.x));
+        d.key.y = Math.round(snapVal(pt.y + (d.dy || 0) - arena.y));
+        kfRefreshValues();
+    }
+
+    function drawKfStage() {
+        if (!bm.kf) return;
+        kfPlaybackStep();
+        const t = bm.t, o = kfObj();
+        ctx.save();
+        if (bm.kf.clip) { ctx.beginPath(); ctx.rect(arena.x, arena.y, arena.w, arena.h); ctx.clip(); }
+        ctx.translate(arena.x, arena.y);
+        kfDrawScene(ctx, bm.kf, t, { editor: true, sprites: bm.sprites });
+        ctx.restore();
+
+        if (!o) return;
+        ctx.save();
+        ctx.translate(arena.x, arena.y);
+        // trajectory
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(0, 240, 255, 0.75)';
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        const t0 = o.keys[0].t, t1 = o.keys[o.keys.length - 1].t;
+        for (let tt = t0; tt <= t1; tt += 2) {
+            const s = kfSample(o, tt);
+            if (s) { if (tt === t0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y); }
+        }
+        const sl = kfSample(o, t1);
+        if (sl) ctx.lineTo(sl.x, sl.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // keyframe dots
+        const now = Math.round(t);
+        o.keys.forEach(k => {
+            const here = k.t === now;
+            ctx.fillStyle = here ? '#ffff00' : '#00f0ff';
+            ctx.strokeStyle = '#000';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(k.x, k.y - 6); ctx.lineTo(k.x + 6, k.y); ctx.lineTo(k.x, k.y + 6); ctx.lineTo(k.x - 6, k.y); ctx.closePath();
+            ctx.fill(); ctx.stroke();
+        });
+        // selection ring (or a ghost where the object will appear when it does not exist right now)
+        const st = kfSample(o, t);
+        const p = st || kfPoseAt(o, t);
+        ctx.strokeStyle = '#ffff00';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 3]);
+        ctx.globalAlpha = st ? 1 : 0.5;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, kfRadius(o, p) + 4, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
     }
 
     // ========================================================================
@@ -5306,69 +6121,7 @@ Promise.all([
     const snapVal = v => snapToGrid ? Math.round(v / 5) * 5 : Math.round(v);
     const pointInRect = (px, py, rx, ry, rw, rh) => px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
 
-    async function simulateMathFrames(totalTicks = 180) {
-        const w = arena.w, h = arena.h;
-        const simBullets = [], bakedFrames = [], loadedSprites = new Map();
-        for (const em of bm.emitters) {
-            if (em.assetFile && !loadedSprites.has(em.assetFile)) {
-                const asset = await loadAnimatedAsset(em.assetFile);
-                if (asset && asset.frames[0]) loadedSprites.set(em.assetFile, asset.frames[0].canvas);
-            }
-        }
-        for (let t = 0; t < totalTicks; t++) {
-            bm.emitters.forEach((em, idx) => {
-                if (t % em.interval !== 0) return;
-                const baseAngle = em.pattern === 'aimed' ? Math.atan2(h / 2 - em.y, w / 2 - em.x) : (em.pattern === 'spiral' ? (t * 0.12 + idx) : 0);
-                for (let c = 0; c < em.count; c++) {
-                    let ang = baseAngle, sx = em.x, sy = em.y;
-                    if (em.pattern === 'radial' || em.pattern === 'spiral') ang = baseAngle + (Math.PI * 2 * c) / em.count;
-                    else if (em.pattern === 'aimed') ang = baseAngle + (em.count > 1 ? ((c / (em.count - 1)) - 0.5) * 0.55 : 0);
-                    else if (em.pattern === 'rain') { sx = ((c + 0.5) / em.count) * w; sy = 4; ang = Math.PI / 2; }
-                    else if (em.pattern === 'sine') ang = baseAngle + ((c / Math.max(1, em.count)) * Math.PI * 2);
-                    simBullets.push({ x: sx, y: sy, vx: Math.cos(ang) * em.speed, vy: Math.sin(ang) * em.speed, age: 0, pattern: em.pattern, color: em.color, size: em.size, sprite: loadedSprites.get(em.assetFile) || null });
-                }
-            });
-            for (let i = simBullets.length - 1; i >= 0; i--) {
-                const b = simBullets[i]; b.age++;
-                if (b.pattern === 'sine') { b.x += b.vx + Math.cos(b.age * 0.15) * 1.4; b.y += b.vy + Math.sin(b.age * 0.15) * 1.4; }
-                else { b.x += b.vx; b.y += b.vy; }
-                if (b.x < -20 || b.x > w + 20 || b.y < -20 || b.y > h + 20) simBullets.splice(i, 1);
-            }
-            if (t % 2 === 0) {
-                const fc = document.createElement('canvas');
-                fc.width = w; fc.height = h;
-                const fctx = fc.getContext('2d');
-                fctx.imageSmoothingEnabled = false;
-                for (const b of simBullets) {
-                    if (b.sprite) {
-                        fctx.save(); fctx.translate(Math.round(b.x), Math.round(b.y)); fctx.rotate(Math.atan2(b.vy, b.vx));
-                        fctx.drawImage(b.sprite, -b.sprite.width / 2, -b.sprite.height / 2); fctx.restore();
-                    } else {
-                        fctx.fillStyle = b.color; fctx.beginPath(); fctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); fctx.fill();
-                    }
-                }
-                bakedFrames.push({ canvas: fc, delayMs: 33 });
-            }
-        }
-        return bakedFrames;
-    }
-
     // --- Canvas Pointer Interactions (Switch Party Panel Tabs / Paint / Drag Enemies) ---
-    function paintInArena(pt) {
-        const fc = bm.frames[bm.curFrame];
-        if (!fc) return;
-        if (fc.width !== arena.w || fc.height !== arena.h) {
-            const resized = document.createElement('canvas');
-            resized.width = arena.w; resized.height = arena.h;
-            resized.getContext('2d').drawImage(fc, 0, 0);
-            bm.frames[bm.curFrame] = resized;
-        }
-        const fctx = bm.frames[bm.curFrame].getContext('2d');
-        const lx = Math.floor(pt.x - arena.x), ly = Math.floor(pt.y - arena.y);
-        if (bm.brushColor === 'erase') fctx.clearRect(lx - bm.brushSize, ly - bm.brushSize, bm.brushSize * 2, bm.brushSize * 2);
-        else { fctx.fillStyle = bm.brushColor; fctx.beginPath(); fctx.arc(lx, ly, bm.brushSize / 2, 0, Math.PI * 2); fctx.fill(); }
-    }
-
     canvas.addEventListener('pointerdown', (e) => {
         if (!window.__makerMode || e.button !== 0) return;
         const pt = screenToVirtual(e.clientX, e.clientY);
@@ -5381,10 +6134,12 @@ Promise.all([
             return;
         }
 
-        // 2. Inside the bullet maker arena
+        // 2. Keyframe stage: grab objects and path dots anywhere on screen, not only inside the box
+        if (bm.open && bm.mode === 'keys' && kfStageDown(pt)) return;
+
+        // 2b. Inside the bullet maker arena
         if (bm.open && pointInRect(pt.x, pt.y, arena.x, arena.y, arena.w, arena.h)) {
-            if (bm.mode === 'frames') { bm.painting = true; paintInArena(pt); return; }
-            else if (bm.mode === 'math') {
+            if (bm.mode === 'math') {
                 for (let i = bm.emitters.length - 1; i >= 0; i--) {
                     const em = bm.emitters[i];
                     if (Math.hypot(pt.x - (arena.x + em.x), pt.y - (arena.y + em.y)) <= 18) {
@@ -5447,8 +6202,8 @@ Promise.all([
         if (!window.__makerMode) return;
         const pt = screenToVirtual(e.clientX, e.clientY);
         const cfg = ensureConfig();
-        if (bm.painting) { paintInArena(pt); return; }
         if (!dragTarget) return;
+        if (dragTarget.type === 'kf-obj' || dragTarget.type === 'kf-key') { kfStageMove(pt); return; }
 
         if (dragTarget.type === 'emitter') {
             const em = bm.emitters[dragTarget.idx];
@@ -5472,7 +6227,20 @@ Promise.all([
         }
     });
 
-    window.addEventListener('pointerup', () => { bm.painting = false; dragTarget = null; });
+    window.addEventListener('pointerup', () => {
+        const wasKf = dragTarget && String(dragTarget.type).startsWith('kf-');
+        dragTarget = null;
+        if (wasKf) { kfRenderTimeline(); kfRenderInspector(); }
+    });
+    window.addEventListener('keydown', (e) => {
+        if (!window.__makerMode || !bm.open || bm.mode !== 'keys') return;
+        const tag = (e.target && e.target.tagName) || '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+            const btn = dockDeck.querySelector('#kf-delkey');
+            if (btn) { e.preventDefault(); btn.click(); }
+        }
+    });
 
     // --- Render Live In-Arena Canvas Overlays ---
     const origRender = render;
@@ -5502,15 +6270,7 @@ Promise.all([
             ctx.rect(arena.x, arena.y, arena.w, arena.h);
             ctx.clip();
 
-            if (bm.mode === 'frames' && bm.frames.length > 0) {
-                if (bm.onionSkin && bm.frames.length > 1) {
-                    const prevIdx = (bm.curFrame - 1 + bm.frames.length) % bm.frames.length;
-                    ctx.globalAlpha = 0.25;
-                    ctx.drawImage(bm.frames[prevIdx], arena.x, arena.y);
-                    ctx.globalAlpha = 1;
-                }
-                ctx.drawImage(bm.frames[bm.curFrame], arena.x, arena.y);
-            } else if (bm.mode === 'math') {
+            if (bm.mode === 'math') {
                 if (bm.previewPlaying) {
                     bm.previewTick++;
                     bm.emitters.forEach((em, idx) => {
@@ -5538,6 +6298,8 @@ Promise.all([
             }
             ctx.restore();
         }
+
+        if (bm.open && bm.mode === 'keys') drawKfStage();
 
         // Larger corner resize handle on the bullet box
         const hx = arena.x + arena.w, hy = arena.y + arena.h;
@@ -5577,12 +6339,18 @@ Promise.all([
         }
 
         const meta = cfg.attackMeta[atkName.toLowerCase()] || { file: atkName };
-        const asset = await loadAnimatedAsset(meta.file || atkName);
+        let asset = null, kfAttack = null, kfErr = '';
+        if (isKfMeta(meta)) {
+            const r = await kfLoadFromMeta(meta);
+            kfAttack = r.kf; kfErr = r.error;
+        } else {
+            asset = await loadAnimatedAsset(meta.file || atkName);
+        }
         const autoW = asset ? asset.w : (cfg.arena.w || 180);
         const autoH = asset ? asset.h : (cfg.arena.h || 150);
 
         activeAttack = {
-            name: atkName, asset,
+            name: atkName, asset, kf: kfAttack, kfTick: 0, error: kfErr,
             damage: meta.damage ?? 18,
             duration: meta.duration ?? 480,
             fps: meta.fps || null,
@@ -5667,6 +6435,17 @@ Promise.all([
             if (m.boxW) out.push(`boxW = ${m.boxW}`);
             if (m.boxH) out.push(`boxH = ${m.boxH}`);
             if (m.dialogue) out.push(`dialogue = ${m.dialogue}`);
+            if (m.mode) out.push(`mode = ${m.mode}`);
+            if (m.soul) out.push(`soul = ${m.soul}`);
+            if (m.warn !== undefined) out.push(`warn = ${m.warn}`);
+            if (m.sound) out.push(`sound = ${m.sound}`);
+            if (m.boss_anim) out.push(`boss_anim = ${m.boss_anim}`);
+            if (m.swoon !== undefined) out.push(`swoon = ${m.swoon}`);
+            if (isKfMeta(m)) {
+                let data = '';
+                try { data = m.kfData ? JSON.stringify(kfPlain(m.kfData)) : String(m.kf || ''); } catch (_) { /* skip broken data */ }
+                if (data) out.push(`kf = ${data}`);
+            }
         });
         return out.join('\n');
     }
@@ -6415,19 +7194,25 @@ const DFM = (function () {
         const out = [];
         for (const file of attackFilesOf(cfg)) {
             const meta = findMeta(cfg, file);
-            let asset = null;
-            try { asset = await loadAnimatedAsset(meta.file || file); } catch (_) { /* skip unreadable art */ }
-            if (!asset || !asset.frames.length) continue;
+            let asset = null, kfc = null;
+            if (isKfMeta(meta)) {
+                kfc = (await kfLoadFromMeta(meta)).kf;
+                if (!kfc || !kfc.objects.length) continue;
+            } else {
+                try { asset = await loadAnimatedAsset(meta.file || file); } catch (_) { /* skip unreadable art */ }
+                if (!asset || !asset.frames.length) continue;
+            }
             const bw = Math.max(40, Math.min(400, meta.boxW || arenaW));
             const bh = Math.max(40, Math.min(400, meta.boxH || arenaH));
             cv.width = bw; cv.height = bh;
-            const n = asset.frames.length, samples = Math.min(n, 24);
+            const n = kfc ? Math.max(1, Number(meta.duration ?? 480)) : asset.frames.length, samples = Math.min(n, 24);
             let sum = 0, peak = 0, delta = 0, dn = 0, prev = null;
             try {
                 for (let i = 0; i < samples; i++) {
                     cx.imageSmoothingEnabled = false;
                     cx.clearRect(0, 0, bw, bh);
-                    cx.drawImage(asset.frames[Math.floor(i * n / samples)].canvas, 0, 0, bw, bh);
+                    if (kfc) kfDrawScene(cx, kfc, Math.floor(i * n / samples), { hit: true });
+                    else cx.drawImage(asset.frames[Math.floor(i * n / samples)].canvas, 0, 0, bw, bh);
                     const d = cx.getImageData(0, 0, bw, bh).data;
                     const mask = new Uint8Array(bw * bh);
                     let c = 0;
@@ -6520,7 +7305,11 @@ const DFM = (function () {
         if (cfg.background) r.push({ path: cfg.background, kind: 'bg' });
         if (cfg.audio && cfg.audio.music) r.push({ path: cfg.audio.music, kind: 'audio' });
         (cfg.phases || []).forEach(p => { if (p.music) r.push({ path: p.music, kind: 'audio' }); });
-        attackFilesOf(cfg).forEach(f => r.push({ path: findMeta(cfg, f).file || f, kind: 'attack' }));
+        attackFilesOf(cfg).forEach(f => {
+            const m = findMeta(cfg, f);
+            if (isKfMeta(m)) kfSpritesOf(m).forEach(sp => r.push({ path: sp, kind: 'attack' }));
+            else r.push({ path: m.file || f, kind: 'attack' });
+        });
         return r;
     }
 
@@ -6778,7 +7567,15 @@ const DFM = (function () {
     function dangerAt(px, py, look) {
         let d = 0;
         const ax = soul.x, ay = soul.y;
-        if (activeAttack && activeAttack.asset && activeAttack.asset.frames.length) {
+        if (activeAttack && activeAttack.kf) {
+            hitCtx.setTransform(1, 0, 0, 1, 0, 0);
+            hitCtx.clearRect(0, 0, hitCanvas.width, hitCanvas.height);
+            kfDrawScene(hitCtx, activeAttack.kf, activeAttack.kfTick + look, { hit: true });
+            soul.x = px; soul.y = py;
+            const res = scanHitCanvas();
+            soul.x = ax; soul.y = ay;
+            if (res.hit) d -= 100; else if (res.graze) d += 0.4;
+        } else if (activeAttack && activeAttack.asset && activeAttack.asset.frames.length) {
             const frames = activeAttack.asset.frames;
             const f = frames[(activeAttack.frameIdx + (look > 4 ? 1 : 0)) % frames.length];
             soul.x = px; soul.y = py;
