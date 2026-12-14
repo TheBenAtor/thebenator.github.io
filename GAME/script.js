@@ -4559,10 +4559,10 @@ Promise.all([
     ${P}{inset:0;width:100%!important;height:100%!important;border:0;box-shadow:none;transition:none;gap:2px;
       padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
     #dtm-ui.in-studio #dtm-top-pill{display:none}
-    .st-bar{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:4px 6px;background:#111118;flex:none;pointer-events:auto}
+    .st-bar{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:0;background:transparent;flex:1;min-width:0;pointer-events:auto}
     .st-bar .dtm-btn{white-space:nowrap;flex:none}
-    ${P}.menu>.dtm-sec-title{padding:4px 8px}
-    ${P}.menu #t1-back-phases{display:none}
+    ${P}.ed>.st-top{grid-area:top;padding:4px 8px;display:flex;flex-direction:row;align-items:center;gap:8px;overflow-x:auto}
+    ${P}.ed>.st-top>.dtm-sec-title{flex:none;white-space:nowrap;gap:6px}
     ${P}.menu .dtm-col{padding:8px}
     ${P}.ed{display:grid;background:none;pointer-events:none;
       grid-template:"top top" auto "insp stage" minmax(0,1fr) "atk tl" minmax(210px,40%) / 310px minmax(0,1fr)}
