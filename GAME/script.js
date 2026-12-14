@@ -1930,9 +1930,11 @@ function resizeCanvas() {
     canvas.style.height = `${cssH}px`;
 
     // 3. Recompute virtual-to-physical scale and centering offsets
-    scale = Math.min(canvas.width / V_WIDTH, canvas.height / V_HEIGHT);
-    offsetX = (canvas.width - V_WIDTH * scale) / 2;
-    offsetY = (canvas.height - V_HEIGHT * scale) / 2;
+    // the editor can reserve a "monitor" rectangle (CSS px) for the battlefield
+    const r = window.__stageRect || { x: 0, y: 0, w: cssW, h: cssH };
+    scale = Math.min(r.w / V_WIDTH, r.h / V_HEIGHT) * dpr;
+    offsetX = r.x * dpr + (r.w * dpr - V_WIDTH * scale) / 2;
+    offsetY = r.y * dpr + (r.h * dpr - V_HEIGHT * scale) / 2;
 }
 window.addEventListener('resize', resizeCanvas);
 resizeCanvas();
@@ -4267,6 +4269,8 @@ Promise.all([
     let selectedPartyId = 'kris';
     let snapToGrid = true;
     let dragTarget = null;
+    let studioOn = false, sheet = 'tl', hintSeen = false;
+    const studio = () => !!window.__makerMode && activePanelTab === 0 && studioOn;
     let deckFull = false;                    // true while the docked editor is raised to fullscreen
     let lastTabTap = { i: -1, t: 0 };        // double-click / double-tap detection on the party-panel tabs
 
@@ -4549,6 +4553,153 @@ Promise.all([
 
     const dockDeck = ui.querySelector('#dtm-dock-deck');
 
+    // ===== STUDIO: fullscreen phase menu + keyframe editor =====
+    const P = '#dtm-dock-deck.studio';
+    style.textContent += `
+    ${P}{inset:0;width:100%!important;height:100%!important;border:0;box-shadow:none;transition:none;gap:2px;
+      padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+    #dtm-ui.in-studio #dtm-top-pill{display:none}
+    .st-bar{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:4px 6px;background:#111118;flex:none;pointer-events:auto}
+    .st-bar .dtm-btn{white-space:nowrap;flex:none}
+    ${P}.menu>.dtm-sec-title{padding:4px 8px}
+    ${P}.menu #t1-back-phases{display:none}
+    ${P}.menu .dtm-col{padding:8px}
+    ${P}.ed{display:grid;background:none;pointer-events:none;
+      grid-template:"top top" auto "insp stage" minmax(0,1fr) "atk tl" minmax(210px,40%) / 310px minmax(0,1fr)}
+    ${P}.ed #bm-panel-cols{display:contents}
+    ${P}.ed .dtm-col,${P}.ed>.st-top{pointer-events:auto;background:#0b0b11;border:1px solid #333;min-height:0;min-width:0;padding:8px}
+    ${P}.ed>.st-top{grid-area:top;padding:4px 8px;display:flex;flex-direction:column;gap:4px}
+    ${P}.ed .dtm-col{grid-area:insp}
+    ${P}.ed .dtm-col.kf-c-atk{grid-area:atk}
+    ${P}.ed .dtm-col.kf-c-tl{grid-area:tl}
+    .st-stage{grid-area:stage;min-width:0;min-height:0;pointer-events:none;border:1px solid #333}
+    .st-nav,.st-hint{display:none}
+    ${P}.ed #kf-status{position:absolute;top:52px;right:8px;background:#000;padding:0 6px}
+    @media (orientation:portrait) and (max-width:900px), (orientation:landscape) and (max-height:600px) and (pointer:coarse){
+      ${P}.ed{grid-template:"top" auto "stage" min(75vw,46%) "tl" minmax(0,1fr) "nav" auto / minmax(0,1fr)}
+      ${P}.ed .dtm-col{grid-area:tl;display:none}
+      ${P}.ed[data-sheet=tl] .kf-c-tl,${P}.ed[data-sheet=atk] .kf-c-atk,
+      ${P}.ed[data-sheet=obj] .dtm-col:not(.kf-c-tl):not(.kf-c-atk){display:flex;grid-area:tl}
+      .st-nav{grid-area:nav;display:flex;pointer-events:auto;background:#111118}
+      .st-nav button{flex:1;min-height:56px;border-width:0}
+      .kf-c-tl .kf-bar{flex-wrap:nowrap;overflow-x:auto;flex:none}
+      .kf-c-tl>div:last-child{display:none}
+      #bm-save-only,#bm-bake-test{min-height:44px}
+      ${P}.menu #t1-exp-cols{flex-direction:column;overflow-y:auto}
+      ${P}.menu #t1-exp-cols>.dtm-col{flex:none!important;overflow:visible;border:0}
+      ${P}.menu #t1-exp-cols>.dtm-col:last-child{order:-1}
+    }
+    @media (orientation:landscape) and (max-height:600px) and (pointer:coarse){
+      ${P}.ed{grid-template:"top top" auto "stage tl" minmax(0,1fr) "stage nav" auto / 58% minmax(0,1fr)}
+    }
+    @media (orientation:portrait) and (pointer:coarse){
+      .st-hint{display:block;position:absolute;left:8px;right:8px;bottom:68px;pointer-events:auto;z-index:9}
+    }`;
+    canvas.style.touchAction = 'none';
+
+    function fitStage() {
+        const el = studio() && dockDeck.querySelector('.st-stage');
+        const b = el && el.getBoundingClientRect();
+        window.__stageRect = b && b.width > 0 ? { x: b.left, y: b.top, w: b.width, h: b.height } : null;
+        resizeCanvas();
+    }
+    const stageWatch = new ResizeObserver(fitStage);
+
+    function makeBar(cls, buttons) {
+        const bar = document.createElement('div');
+        bar.className = cls;
+        buttons.forEach(([label, fn, on]) => {
+            const b = document.createElement('button');
+            b.className = 'dtm-btn' + (on ? ' active' : '');
+            b.textContent = label;
+            b.onclick = fn;
+            bar.appendChild(b);
+        });
+        return bar;
+    }
+
+    function openPanel(i) {
+        studioOn = i === 0;
+        activePanelTab = i;
+        bm.open = bm.playing = bm.previewPlaying = false;
+        renderActiveTabDock();
+        if (i && isMobileMaker()) setDeckFull(true);
+    }
+
+    function decorateStudio() {
+        stageWatch.disconnect();
+        const on = studio();
+        ui.classList.toggle('in-studio', on);
+        dockDeck.classList.toggle('ed', on && bm.open);
+        dockDeck.classList.toggle('menu', on && !bm.open);
+        if (!on) { fitStage(); return; }
+        const cfg = ensureConfig();
+        const click = id => () => { const el = dockDeck.querySelector(id); if (el) el.click(); };
+
+        if (!bm.open) {
+            const go = i => { selectedPhaseIdx = i; selectedTurn = 1; selectedAttackFile = ''; renderActiveTabDock(); };
+            dockDeck.prepend(makeBar('st-bar', [
+                ['✕ Close', () => { studioOn = false; renderActiveTabDock(); }],
+                ...cfg.phases.map((p, i) => [`Phase ${p.num}`, () => go(i), i === selectedPhaseIdx]),
+                ['+ Phase', () => {
+                    cfg.phases.push({ num: cfg.phases.length + 1, trigger: 'hp_below:50%', dialogue: '', music: '',
+                        boss_anim: '', flavor: [], attacks: { turns: { 1: [] }, loop: 'last', maxTurn: 1 } });
+                    go(cfg.phases.length - 1);
+                }],
+                ['Party & enemies', () => openPanel(1)],
+                ['Files', () => openPanel(2)]
+            ]));
+            const edit = dockDeck.querySelector('#atk-open-bm') || dockDeck.querySelector('#empty-open-bm');
+            if (edit) edit.textContent = 'Edit keyframes ▶';
+            fitStage();
+            return;
+        }
+
+        // editor: one slim top bar, a clear monitor for the battlefield, then the existing panels
+        const title = dockDeck.querySelector(':scope > .dtm-sec-title');
+        const top = makeBar('st-bar', [
+            ['Save', click('#bm-save-only')],
+            ['▶ Test', click('#bm-bake-test')],
+            [`Grid ${snapToGrid ? 'on' : 'off'}`, e => { snapToGrid = !snapToGrid; e.target.textContent = `Grid ${snapToGrid ? 'on' : 'off'}`; }]
+        ]);
+        top.prepend(...title.querySelectorAll('button'));
+        top.querySelector('#bm-close-panel').textContent = '◀ Attacks';
+        top.prepend(top.querySelector('#bm-close-panel'));
+        title.remove();
+        top.classList.add('st-top');
+
+        const stage = document.createElement('div');
+        stage.className = 'st-stage';
+        const show = name => {
+            if (name === 'tl' && bm.mode === 'math') name = 'obj';
+            sheet = dockDeck.dataset.sheet = name;
+            nav.querySelectorAll('button').forEach((b, i) => b.classList.toggle('active', ['tl', 'obj', 'atk'][i] === name));
+            if (name === 'tl') kfRenderTimeline();
+        };
+        const nav = makeBar('st-nav', [
+            ['Timeline', () => show('tl')],
+            ['Object', () => show('obj')],
+            ['Attack', () => show('atk')],
+            ['◆ Add key', click('#kf-addkey')]
+        ]);
+        const status = dockDeck.querySelector('#kf-status');
+        dockDeck.append(top, stage, nav);
+        if (status) dockDeck.append(status);
+        if (!hintSeen) {
+            const hint = makeBar('st-hint', [['Rotate your phone for a bigger battlefield  ✕', e => { hintSeen = true; e.target.parentNode.remove(); }]]);
+            dockDeck.append(hint);
+        }
+        show(sheet);
+        stageWatch.observe(stage);
+        fitStage();
+    }
+
+    function renderActiveTabDock() {
+        if (studio()) phaseExpanded = true;
+        renderTabDockBase();
+        decorateStudio();
+    }
+
     // Fullscreen header bar (slides down from the top while the deck is raised)
     const FULL_BAR_H = 44;
     const fullBar = document.createElement('div');
@@ -4599,6 +4750,15 @@ Promise.all([
 
     function positionDockDeck() {
         updateFullBar();
+        dockDeck.classList.toggle('studio', studio());
+        if (studio()) {
+            clearTimeout(positionDockDeck._hideT);
+            Object.assign(dockDeck.style, { left: '0px', top: '0px', visibility: '', pointerEvents: '' });
+            return;
+        }
+        dockDeck.classList.remove('ed', 'menu');
+        ui.classList.remove('in-studio');
+        if (window.__stageRect) fitStage();
         const hideDock = isMobileMaker() && !deckFull && !bm.open;
         clearTimeout(positionDockDeck._hideT);
         if (hideDock) {
@@ -4659,7 +4819,7 @@ Promise.all([
     // Desktop: called from drawPartyUI. Mobile: the bottom strip is later covered by the dialogue box, so the
     // tabs are skipped there and drawn once more on top of everything (post = true) from the render hook.
     window.__drawMakerPartyTabs = function (post) {
-        if (isMobileMaker() && post !== true) return;
+        if (studio() || (isMobileMaker() && post !== true)) return;
         stepMakerTabs();
 
         ctx.fillStyle = '#000000';
@@ -4724,6 +4884,7 @@ Promise.all([
     // --- Toggle Mode ---
     function setMakerMode(enabled) {
         window.__makerMode = enabled;
+        if (!enabled) positionDockDeck();
         ui.style.display = enabled ? 'block' : 'none';
         playBadge.style.display = enabled ? 'none' : 'inline-flex';
         playSfx(enabled ? 'menu_select' : 'attack_start');
@@ -4752,6 +4913,7 @@ Promise.all([
             bm.previewPlaying = false;
             ui.querySelector('#dtm-btn-bm').classList.remove('active');
         }
+        studioOn = activePanelTab === 0;
         playSfx('menu_move');
         renderActiveTabDock();
     };
@@ -4814,6 +4976,8 @@ Promise.all([
         bm.open = typeof force === 'boolean' ? force : !bm.open;
         if (bm.open) {
             activePanelTab = 0;
+            studioOn = true;
+            if (deckFull) setDeckFull(false);
             if (bm.emitters.length === 0) {
                 bm.emitters.push({
                     x: Math.round(arena.w / 2), y: 20, pattern: 'radial',
@@ -5502,10 +5666,11 @@ Promise.all([
     function kfStageDown(pt) {
         if (!bm.kf) return false;
         const o = kfObj();
+        const grab = isMobileMaker() ? Math.max(9, 18 * (window.devicePixelRatio || 1) / scale) : 9;
         if (o) {
             for (let i = o.keys.length - 1; i >= 0; i--) {
                 const k = o.keys[i];
-                if (Math.hypot(pt.x - (arena.x + k.x), pt.y - (arena.y + k.y)) <= 9) {
+                if (Math.hypot(pt.x - (arena.x + k.x), pt.y - (arena.y + k.y)) <= grab) {
                     if (bm.playing) kfPlay(false);
                     dragTarget = { type: 'kf-key', key: k };
                     kfSetTime(k.t);
@@ -5518,7 +5683,7 @@ Promise.all([
             const ob = bm.kf.objects[i], st = kfSample(ob, bm.t);
             if (!st) continue;
             const cx = arena.x + st.x, cy = arena.y + st.y;
-            if (Math.hypot(pt.x - cx, pt.y - cy) <= kfRadius(ob, st) + 3) {
+            if (Math.hypot(pt.x - cx, pt.y - cy) <= Math.max(grab, kfRadius(ob, st) + 3)) {
                 if (bm.playing) kfPlay(false);
                 bm.t = t;
                 kfSelect(i);
@@ -5593,7 +5758,7 @@ Promise.all([
     // ========================================================================
     // RENDER DOCKED EDITOR CONTENT FOR THE ACTIVE PARTY PANEL TAB
     // ========================================================================
-    function renderActiveTabDock() {
+    function renderTabDockBase() {
         const cfg = ensureConfig();
         positionDockDeck();
 
@@ -6150,11 +6315,17 @@ Promise.all([
         }
 
         // 3. The 3 party panel tabs
-        for (let i = 0; i < PANEL_TABS.length; i++) {
+        for (let i = 0; !studio() && i < PANEL_TABS.length; i++) {
             const r = makerTabRect(i);
             // on touch screens the whole raised tab height is the hit area, even while it is collapsed
             const hit = isMobileMaker() ? { x: r.x, y: tabsBottom() - PANEL_FULL_H, w: r.w, h: PANEL_FULL_H } : r;
             if (pointInRect(pt.x, pt.y, hit.x, hit.y, hit.w, hit.h)) {
+                if (i === 0) {          // Phases & Turns opens the studio
+                    if (deckFull) setDeckFull(false);
+                    playSfx('menu_select');
+                    openPanel(0);
+                    return;
+                }
                 if (i !== activePanelTab) {
                     activePanelTab = i;
                     if (i !== 0 && bm.open) {
