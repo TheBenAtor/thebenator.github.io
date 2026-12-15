@@ -8218,7 +8218,7 @@ const DFM = (function () {
 window.DFM = DFM;
 
 // ============================================================================
-// PAUSE MENU — one pause button (top-left) that slides in the Dark Fountain sidebar.
+// PAUSE MENU — one pause button (top-right) that slides in the Dark Fountain sidebar (from the right, transparent background).
 //
 // ADDING FEATURES (from anywhere, any time):
 //   __pauseMenu.addItem({ id: 'sound', label: () => 'SOUND: ' + (muted ? 'OFF' : 'ON'),
@@ -8237,18 +8237,18 @@ window.DFM = DFM;
 
     const css = document.createElement('style');
     css.textContent = `
-    #pm-btn{position:fixed;top:8px;left:8px;z-index:2600;width:56px;height:46px;padding:0;border:0;
+    #pm-btn{position:fixed;top:8px;right:8px;z-index:2600;width:56px;height:46px;padding:0;border:0;
         background:#000 url(${ICON}) center/48px 39px no-repeat;image-rendering:pixelated;cursor:pointer;
         touch-action:manipulation;display:none;outline:2px solid transparent;outline-offset:0}
     #pm-btn:hover,#pm-btn:focus-visible{outline-color:#ffff00}
     #pm-wrap{position:fixed;z-index:2700;overflow:hidden;pointer-events:none;visibility:hidden;
         transition:visibility 0s linear .32s}
     #pm-wrap.open{pointer-events:auto;visibility:visible;transition:visibility 0s}
-    #pm-dim{position:absolute;inset:0;background:rgba(0,0,0,.55);opacity:0;transition:opacity .3s ease}
+    #pm-dim{position:absolute;inset:0;background:rgba(0,0,0,.25);opacity:0;transition:opacity .3s ease}
     #pm-wrap.open #pm-dim{opacity:1}
-    #pm-side{position:absolute;left:0;top:0;bottom:0;box-sizing:border-box;display:flex;flex-direction:column;
-        background:#04141c url(${FOUNTAIN}) 0 0/100% 100% no-repeat;image-rendering:pixelated;
-        border-right:2px solid #000;transform:translateX(-100%);
+    #pm-side{position:absolute;right:0;top:0;bottom:0;box-sizing:border-box;display:flex;flex-direction:column;
+        background:transparent;
+        border-left:2px solid #000;transform:translateX(100%);
         transition:transform .32s cubic-bezier(.2,.8,.2,1);font-family:${FONT_FAMILY};color:#fff;user-select:none}
     #pm-wrap.open #pm-side{transform:none}
     #pm-title{text-align:center;background:#000;border:2px solid #fff;letter-spacing:.2em}
@@ -8259,6 +8259,7 @@ window.DFM = DFM;
     .pm-item.sel::before{content:'\\2665 ';color:#ff3030}
     #pm-body:empty{display:none}
     #pm-body{background:#000;border:2px solid #fff}
+    #pm-title{text-shadow:0 0 3px #000}
     #pm-hint{color:#9fe;text-align:center;text-shadow:0 0 3px #000,0 0 3px #000}
     `;
     document.head.appendChild(css);
