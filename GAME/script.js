@@ -3922,7 +3922,7 @@ const README_URL = 'https://github.com/TheBenAtor/thebenator.github.io';
 // Relative on purpose: resolves to https://thebenator.github.io/editor/ when hosted, and works on local servers too.
 const EDITOR_URL = 'editor/';
 
-// Top-right toolbar: README + EDITOR + LOAD MOD. Only created when no encounter was auto-loaded.
+// Mod loader file inputs + actions (shown in the pause menu). Only created when no encounter was auto-loaded.
 function createToolbarButtons(applyFiles, applyZip) {
     const input = document.createElement('input');
     input.type = 'file';
@@ -3939,32 +3939,8 @@ function createToolbarButtons(applyFiles, applyZip) {
     document.body.appendChild(zipInput);
     zipInput.onchange = e => { if (e.target.files[0]) applyZip(e.target.files[0]); e.target.value = ''; };
 
-    const bar = document.createElement('div');
-    Object.assign(bar.style, {
-        position: 'fixed', top: '8px', right: '8px', zIndex: '999',
-        display: 'flex', gap: '6px'
-    });
-
-    const makeBtn = (label, onclick) => {
-        const btn = document.createElement('button');
-        btn.textContent = label;
-        Object.assign(btn.style, {
-            background: '#111', color: '#888', border: '1px solid #333',
-            fontFamily: FONT_FAMILY, fontSize: '14px', padding: '9px 13px', cursor: 'pointer', touchAction: 'manipulation'
-        });
-        btn.onmouseenter = () => { btn.style.color = '#ffff00'; btn.style.borderColor = '#ffff00'; };
-        btn.onmouseleave = () => { btn.style.color = '#888'; btn.style.borderColor = '#333'; };
-        btn.onclick = onclick;
-        bar.appendChild(btn);
-        return btn;
-    };
-
-    makeBtn('README', () => window.open(README_URL, '_blank', 'noopener'));
-    makeBtn('EDITOR', () => window.open(EDITOR_URL, '_blank', 'noopener'));
-    makeBtn('LOAD ZIP', () => zipInput.click());
-    makeBtn('LOAD MOD', () => input.click());
-    bar.id = 'dfm-toolbar';
-    document.body.appendChild(bar);
+    // The corner buttons are gone: these actions are listed in the pause menu sidebar instead.
+    window.__modLoaderActions = { loadZip: () => zipInput.click(), loadMod: () => input.click() };
 }
 
 function setupModLoaderUI(showButtons = true) {
@@ -4535,7 +4511,7 @@ Promise.all([
     playBadge.className = 'dtm-btn play';
     Object.assign(playBadge.style, { position: 'fixed', top: '8px', left: '8px', zIndex: '2600' });
     playBadge.innerHTML = '♥ EDIT [TAB]';
-    document.body.appendChild(playBadge);
+    // (corner badge removed: EDIT MODE now lives in the pause menu; Tab / F2 still work)
 
     // Main UI Container
     const ui = document.createElement('div');
@@ -4938,7 +4914,6 @@ Promise.all([
         window.__makerMode = enabled;
         if (!enabled) positionDockDeck();
         ui.style.display = enabled ? 'block' : 'none';
-        playBadge.style.display = enabled ? 'none' : 'inline-flex';
         playSfx(enabled ? 'menu_select' : 'attack_start');
 
         if (enabled) {
@@ -8125,7 +8100,7 @@ const DFM = (function () {
         const tag = document.activeElement && document.activeElement.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         if (!ui.active) {
-            if (e.key === 'Escape' && window.__appMode === 'play' && !e.repeat) openLevels('play');
+            if (e.key === 'Escape' && window.__appMode === 'play' && !e.repeat) { if (window.__pauseMenu) window.__pauseMenu.open(); else openLevels('play'); }
             return;
         }
         const a = KEYMAP[e.key.toLowerCase()];
@@ -8183,21 +8158,11 @@ const DFM = (function () {
     playMusic = function () { return isDemo() ? Promise.resolve() : _playMusic.apply(this, arguments); };
     isAbsoluteUrl = function (p) { return untrusted ? false : _isAbsoluteUrl(p); };
 
-    const menuBtn = document.createElement('button');
-    menuBtn.textContent = '⌂ MENU [ESC]';
-    Object.assign(menuBtn.style, {
-        position: 'fixed', top: '8px', left: '150px', zIndex: '2600', display: 'none',
-        background: '#111', color: '#888', border: '1px solid #333', fontFamily: FONT_FAMILY,
-        fontSize: '14px', padding: '9px 13px', cursor: 'pointer', touchAction: 'manipulation'
-    });
-    menuBtn.onclick = () => openLevels('play');
-    document.body.appendChild(menuBtn);
     const css = document.createElement('style');
-    css.textContent = 'body.dfm-overlay .dtm-btn.play, body.dfm-overlay #dfm-toolbar { display: none !important; }';
+    css.textContent = 'body.dfm-overlay .dtm-btn.play, body.dfm-overlay #pm-btn, body.dfm-overlay #pm-wrap { display: none !important; }';
     document.head.appendChild(css);
     function syncBody() {
         document.body.classList.toggle('dfm-overlay', ui.active);
-        menuBtn.style.display = (!ui.active && window.__appMode === 'play') ? 'block' : 'none';
     }
 
     // Tab / F2 / the controller's View button flip the maker directly: follow along.
@@ -8251,3 +8216,180 @@ const DFM = (function () {
     };
 })();
 window.DFM = DFM;
+
+// ============================================================================
+// PAUSE MENU — one pause button (top-left) that slides in the Dark Fountain sidebar.
+//
+// ADDING FEATURES (from anywhere, any time):
+//   __pauseMenu.addItem({ id: 'sound', label: () => 'SOUND: ' + (muted ? 'OFF' : 'ON'),
+//                         onClick: () => toggleMute(), keepOpen: true });
+//   __pauseMenu.addItem({ id: 'cheats', label: 'CHEATS', when: () => debugOn, onClick: () => {...} });
+//   __pauseMenu.removeItem('readme');
+//   __pauseMenu.body   // a <div> under the buttons: append any custom DOM (sliders, stats, ...)
+// Item fields: id, label (string or function), onClick, when (optional visibility test),
+//              keepOpen (optional, stay paused after click), order (optional, lower = higher up).
+// Also: __pauseMenu.open() / .close() / .toggle() / .isOpen()
+// ============================================================================
+(function () {
+    const ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAANCAYAAACgu+4kAAAAUUlEQVR4AeySQQoAIAgErf//uZxgQUIIjG4JixrtIGU3j1EMt1rH24qBd00AqaoUABkJSo3Ux5wC4oVT/QFmb95Ae6Uf2Hudk+8ngM6SVIR3AgAA///t/BYfAAAABklEQVQDAMPRh+MTEMjPAAAAAElFTkSuQmCC';
+    const FOUNTAIN = 'data:image/gif;base64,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AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    const SIDE_W = 200;                 // virtual px: the 100x240 fountain gif drawn at 2x, full battle height
+
+    const css = document.createElement('style');
+    css.textContent = `
+    #pm-btn{position:fixed;top:8px;left:8px;z-index:2600;width:56px;height:46px;padding:0;border:0;
+        background:#000 url(${ICON}) center/48px 39px no-repeat;image-rendering:pixelated;cursor:pointer;
+        touch-action:manipulation;display:none;outline:2px solid transparent;outline-offset:0}
+    #pm-btn:hover,#pm-btn:focus-visible{outline-color:#ffff00}
+    #pm-wrap{position:fixed;z-index:2700;overflow:hidden;pointer-events:none;visibility:hidden;
+        transition:visibility 0s linear .32s}
+    #pm-wrap.open{pointer-events:auto;visibility:visible;transition:visibility 0s}
+    #pm-dim{position:absolute;inset:0;background:rgba(0,0,0,.55);opacity:0;transition:opacity .3s ease}
+    #pm-wrap.open #pm-dim{opacity:1}
+    #pm-side{position:absolute;left:0;top:0;bottom:0;box-sizing:border-box;display:flex;flex-direction:column;
+        background:#04141c url(${FOUNTAIN}) 0 0/100% 100% no-repeat;image-rendering:pixelated;
+        border-right:2px solid #000;transform:translateX(-100%);
+        transition:transform .32s cubic-bezier(.2,.8,.2,1);font-family:${FONT_FAMILY};color:#fff;user-select:none}
+    #pm-wrap.open #pm-side{transform:none}
+    #pm-title{text-align:center;background:#000;border:2px solid #fff;letter-spacing:.2em}
+    #pm-list{display:flex;flex-direction:column;overflow-y:auto;flex:1 1 auto;min-height:0}
+    .pm-item{display:block;width:100%;text-align:left;font-family:inherit;color:#fff;background:#000;
+        border:2px solid #fff;cursor:pointer;touch-action:manipulation;box-sizing:border-box}
+    .pm-item.sel{color:#ffff00;border-color:#ffff00}
+    .pm-item.sel::before{content:'\\2665 ';color:#ff3030}
+    #pm-body:empty{display:none}
+    #pm-body{background:#000;border:2px solid #fff}
+    #pm-hint{color:#9fe;text-align:center;text-shadow:0 0 3px #000,0 0 3px #000}
+    `;
+    document.head.appendChild(css);
+
+    const btn = document.createElement('button');
+    btn.id = 'pm-btn'; btn.type = 'button'; btn.title = 'Pause [ESC]'; btn.setAttribute('aria-label', 'Pause');
+    const wrap = document.createElement('div'); wrap.id = 'pm-wrap';
+    wrap.innerHTML = '<div id="pm-dim"></div><div id="pm-side"><div id="pm-title">PAUSE</div>' +
+        '<div id="pm-list"></div><div id="pm-body"></div><div id="pm-hint">&#8593;&#8595; MOVE &nbsp; Z SELECT &nbsp; X BACK</div></div>';
+    document.body.append(btn, wrap);
+    const side = wrap.querySelector('#pm-side'), list = wrap.querySelector('#pm-list'),
+        title = wrap.querySelector('#pm-title'), hint = wrap.querySelector('#pm-hint');
+
+    let paused = false, sel = 0, shown = [], audioT = 0;
+    const items = [];
+    const txt = v => (typeof v === 'function' ? v() : v);
+
+    function layout() {
+        const dpr = window.devicePixelRatio || 1, u = scale / dpr;
+        Object.assign(wrap.style, { left: `${offsetX / dpr}px`, top: `${offsetY / dpr}px`,
+            width: `${V_WIDTH * u}px`, height: `${V_HEIGHT * u}px` });
+        const px = n => `${Math.max(1, Math.round(n * u))}px`, fs = n => `${Math.max(11, Math.round(n * u))}px`;
+        side.style.width = `${SIDE_W * u}px`;
+        side.style.padding = px(14);
+        side.style.gap = px(8);
+        title.style.fontSize = fs(16); title.style.padding = `${px(6)} 0`;
+        hint.style.fontSize = fs(9);
+        list.style.gap = px(6);
+        list.querySelectorAll('.pm-item').forEach(b => { b.style.fontSize = fs(14); b.style.padding = `${px(7)} ${px(9)}`; });
+    }
+
+    function render() {
+        shown = items.filter(i => !i.when || i.when()).sort((a, b) => (a.order || 0) - (b.order || 0));
+        sel = Math.min(sel, Math.max(0, shown.length - 1));
+        list.textContent = '';
+        shown.forEach((it, idx) => {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'pm-item' + (idx === sel ? ' sel' : '');
+            b.textContent = txt(it.label);
+            b.onmouseenter = () => { sel = idx; mark(); };
+            b.onclick = () => activate(idx);
+            list.appendChild(b);
+        });
+        layout();
+    }
+    function mark() { list.querySelectorAll('.pm-item').forEach((b, i) => b.classList.toggle('sel', i === sel)); }
+
+    function activate(idx) {
+        const it = shown[idx];
+        if (!it) return;
+        if (!it.keepOpen) close();
+        try { it.onClick && it.onClick(); } catch (err) { console.error('[pause menu]', err); }
+        if (it.keepOpen && paused) render();
+    }
+
+    function sfxSafe(n) { try { playSfx(n); } catch (_) { /* audio not ready */ } }
+
+    function open() {
+        if (paused || window.__makerMode || window.__appMode !== 'play') return;
+        paused = true; sel = 0;
+        for (const k in keys) keys[k] = false;
+        render();
+        wrap.classList.add('open');
+        sfxSafe('menu_select');
+        clearTimeout(audioT);
+        audioT = setTimeout(() => { try { if (paused && audioCtx) audioCtx.suspend(); } catch (_) {} }, 150);
+    }
+    function close() {
+        if (!paused) return;
+        paused = false;
+        clearTimeout(audioT);
+        try { if (audioCtx) audioCtx.resume(); } catch (_) {}
+        wrap.classList.remove('open');
+        sfxSafe('menu_back');
+    }
+    const api = {
+        open, close, toggle: () => (paused ? close() : open()), isOpen: () => paused,
+        body: wrap.querySelector('#pm-body'),
+        addItem(o) {
+            const i = items.findIndex(x => x.id === o.id);
+            if (i >= 0) items[i] = o; else items.push(o);
+            if (paused) render();
+            return api;
+        },
+        removeItem(id) {
+            const i = items.findIndex(x => x.id === id);
+            if (i >= 0) items.splice(i, 1);
+            if (paused) render();
+            return api;
+        },
+        refresh: () => paused && render()
+    };
+    window.__pauseMenu = api;
+
+    // ---- built-in entries (these replace the old corner buttons) ----
+    api.addItem({ id: 'resume', label: 'RESUME', order: 0, onClick() {} })
+       .addItem({ id: 'edit', label: 'EDIT MODE [TAB]', order: 10, onClick() { window.__dfmMaker && window.__dfmMaker.setMakerMode(true); } })
+       .addItem({ id: 'levels', label: 'LEVEL MENU', order: 20, when: () => !!window.DFM, onClick() { window.DFM.openMenu(); } })
+       .addItem({ id: 'loadzip', label: 'LOAD ZIP', order: 30, when: () => !!window.__modLoaderActions, onClick() { window.__modLoaderActions.loadZip(); } })
+       .addItem({ id: 'loadmod', label: 'LOAD MOD', order: 31, when: () => !!window.__modLoaderActions, onClick() { window.__modLoaderActions.loadMod(); } })
+       .addItem({ id: 'readme', label: 'README', order: 40, onClick() { window.open(README_URL, '_blank', 'noopener'); } })
+       .addItem({ id: 'editor', label: 'EDITOR', order: 41, onClick() { window.open(EDITOR_URL, '_blank', 'noopener'); } });
+
+    // ---- freeze the battle while paused ----
+    const _update = update;
+    update = function () { if (paused) return; return _update.apply(this, arguments); };
+
+    // ---- input ----
+    btn.onclick = () => api.open();
+    wrap.querySelector('#pm-dim').onclick = close;
+    [btn, wrap].forEach(el => el.addEventListener('pointerdown', e => e.stopPropagation()));
+    window.addEventListener('keydown', e => {
+        if (!paused) return;
+        const k = e.key.toLowerCase();
+        const tag = document.activeElement && document.activeElement.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (k === 'tab') return;                           // lets the maker hotkey through (it closes the pause)
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (e.repeat && !['arrowup', 'arrowdown'].includes(k)) return;
+        if (k === 'arrowup') { sel = (sel - 1 + shown.length) % shown.length; mark(); sfxSafe('menu_move'); }
+        else if (k === 'arrowdown') { sel = (sel + 1) % shown.length; mark(); sfxSafe('menu_move'); }
+        else if (k === 'z' || k === 'enter' || k === ' ') activate(sel);
+        else if (k === 'x' || k === 'escape' || k === 'backspace') close();
+    }, true);
+    window.addEventListener('resize', () => paused && layout());
+
+    // the button only shows while playing a battle (not in the editor or the level menu)
+    setInterval(() => {
+        const play = window.__appMode === 'play' && !window.__makerMode;
+        btn.style.display = play ? 'block' : 'none';
+        if (!play && paused) close();
+        if (paused) layout();
+    }, 100);
+})();
