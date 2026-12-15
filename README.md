@@ -1,5 +1,7 @@
 # Battle Engine — Mod & Fight Creation Guide
 
+frick, this is old. i need to make an e-manual...
+
 A canvas-based, turn-based battle engine in the style of Deltarune. A fight is built from **one text file** (`encounter.ini`) plus **image/GIF assets** and optional **audio files**. You don't need to touch `GAME/script.js` to make a fight.
 
 The player controls **Kris, Susie and Ralsei**. Enemies attack by playing a **GIF (or image) inside the battle box**. Any pixel of the right color in the current frame hurts the player's soul, so you can draw bullet patterns in any animation program. **The battle box automatically resizes to match each attack's GIF**, so the size you draw is the size you fight in. For bigger ideas, [advanced attacks](#advanced-attacks-full-screen) can cover the whole screen.
