@@ -4568,7 +4568,11 @@ Promise.all([
       grid-template:"top top" auto "insp stage" minmax(0,1fr) "atk tl" minmax(210px,40%) / 310px minmax(0,1fr)}
     ${P}.ed #bm-panel-cols{display:contents}
     ${P}.ed .dtm-col,${P}.ed>.st-top{pointer-events:auto;background:#0b0b11;border:1px solid #333;min-height:0;min-width:0;padding:8px}
-    ${P}.ed>.st-top{grid-area:top;padding:4px 8px;display:flex;flex-direction:column;gap:4px}
+    ${P}.ed>.st-top{grid-area:top;padding:4px 8px;display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:6px;overflow-x:auto;overflow-y:hidden}
+    ${P}.ed>.st-top>*{flex:none;white-space:nowrap}
+    ${P}.ed>.st-top .st-ttl{color:#00ff21;font-size:12px;margin:0 8px 0 4px}
+    /* tab / layout transitions: the stage monitor and docked panels fade in while the deck animates */
+    #dtm-dock-deck{will-change:transform,opacity,clip-path}
     ${P}.ed .dtm-col{grid-area:insp}
     ${P}.ed .dtm-col.kf-c-atk{grid-area:atk}
     ${P}.ed .dtm-col.kf-c-tl{grid-area:tl}
@@ -4665,6 +4669,8 @@ Promise.all([
         top.prepend(...title.querySelectorAll('button'));
         top.querySelector('#bm-close-panel').textContent = '◀ Attacks';
         top.prepend(top.querySelector('#bm-close-panel'));
+        const stTitle = title.querySelector(':scope > span');
+        if (stTitle) { stTitle.className = 'st-ttl'; top.querySelector('#bm-close-panel').after(stTitle); }
         title.remove();
         top.classList.add('st-top');
 
@@ -4694,10 +4700,56 @@ Promise.all([
         fitStage();
     }
 
+    // ---- View transitions: tab -> tab, docked <-> fullscreen studio, studio menu <-> keyframe editor ----
+    let viewKey = '', viewStudio = false, viewTab = 0, viewAnim = null;
+    function animateView(before) {
+        const st = Boolean(studio());
+        const key = `${activePanelTab}|${st ? 1 : 0}|${bm.open ? 1 : 0}`;
+        if (key === viewKey) return;
+        const prevKey = viewKey, prevStudio = viewStudio, prevTab = viewTab;
+        viewKey = key; viewStudio = st; viewTab = activePanelTab;
+        if (viewAnim) { viewAnim.cancel(); viewAnim = null; }
+        if (!prevKey || !window.__makerMode || !dockDeck.animate) return;
+        if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        // the deck was parked off-screen (mobile): positionDockDeck's own slide handles that case
+        if (before.height <= 0 || before.top >= window.innerHeight - 2) return;
+
+        const opts = { duration: 340, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'none' };
+        let frames;
+        if (st !== prevStudio) {
+            // kill the stylesheet's top/height tween so it can't fight the animation below
+            dockDeck.style.transition = 'none'; void dockDeck.offsetWidth; dockDeck.style.transition = '';
+        }
+        if (st && !prevStudio) {
+            // docked panel -> fullscreen studio: the studio grows out of the panel's old rectangle
+            const a = dockDeck.getBoundingClientRect();
+            const px = v => `${Math.max(0, Math.round(v))}px`;
+            frames = [
+                { clipPath: `inset(${px(before.top - a.top)} ${px(a.right - before.right)} ${px(a.bottom - before.bottom)} ${px(before.left - a.left)})`, opacity: 0.55 },
+                { clipPath: 'inset(0px 0px 0px 0px)', opacity: 1 }
+            ];
+        } else if (!st && prevStudio) {
+            // fullscreen studio -> docked panel: the panel settles back down into place
+            frames = [{ transform: 'translateY(36px) scale(.985)', opacity: 0 }, { transform: 'none', opacity: 1 }];
+        } else if (st && prevStudio) {
+            // phase menu <-> keyframe editor: slide forward into the editor, back out to the left
+            const dir = bm.open ? 1 : -1;
+            frames = [{ transform: `translateX(${dir * 48}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }];
+        } else {
+            // tab -> tab: slide in from the side the new tab sits on
+            const dir = activePanelTab >= prevTab ? 1 : -1;
+            frames = [{ transform: `translateX(${dir * 40}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }];
+        }
+        viewAnim = dockDeck.animate(frames, opts);
+        viewAnim.onfinish = viewAnim.oncancel = () => { viewAnim = null; };
+    }
+
     function renderActiveTabDock() {
+        const before = dockDeck.getBoundingClientRect();
         if (studio()) phaseExpanded = true;
         renderTabDockBase();
         decorateStudio();
+        animateView(before);
     }
 
     // Fullscreen header bar (slides down from the top while the deck is raised)
