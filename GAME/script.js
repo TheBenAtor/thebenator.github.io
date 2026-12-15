@@ -8247,7 +8247,7 @@ window.DFM = DFM;
     #pm-dim{position:absolute;inset:0;background:rgba(0,0,0,.25);opacity:0;transition:opacity .3s ease}
     #pm-wrap.open #pm-dim{opacity:1}
     #pm-side{position:absolute;right:0;top:0;bottom:0;box-sizing:border-box;display:flex;flex-direction:column;
-        background:transparent;
+        background:transparent url(${FOUNTAIN}) 0 0/100% 100% no-repeat;image-rendering:pixelated;
         border-left:2px solid #000;transform:translateX(100%);
         transition:transform .32s cubic-bezier(.2,.8,.2,1);font-family:${FONT_FAMILY};color:#fff;user-select:none}
     #pm-wrap.open #pm-side{transform:none}
