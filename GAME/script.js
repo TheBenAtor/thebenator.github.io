@@ -1756,6 +1756,53 @@ let targetArena = { w: 180, h: 150 };
 const TARGET_LINE_X = 110;
 const arena = { x: 230, y: 115, w: 180, h: 150 };
 const soul = { x: 320, y: 190, radius: 6, speed: 1.5 };
+
+// ============================================================================
+// SOUL MODES  (set per attack with  soulMode = red | blue | green | yellow | orange)
+//   red     free movement (default)
+//   blue    gravity: left/right to walk, hold the opposite of gravity to jump (gravity = down|up|left|right)
+//   green   stays in the centre, arrows turn the shield; the shield blocks anything in front of it
+//   yellow  free movement, always faces up; hold Z to shoot. Shots destroy the bullets they touch
+//   orange  keeps running the way it faces; arrows steer (cyan/orange bullet colours make little
+//           sense here because the soul is always moving)
+// Sprites: GAME/ASSETS/soul/<mode>.png (16x16). Missing sprites fall back to a drawn heart.
+// ============================================================================
+const SOUL_MODES = ['red', 'blue', 'green', 'yellow', 'orange'];
+const SOUL_COLORS = { red: '#ff0000', blue: '#0060ff', green: '#00c800', yellow: '#ffff00', orange: '#ff9900' };
+const SOUL_SPRITE_BASE = ASSET_BASE + 'soul/';
+const SOUL_SPRITE_SIZE = 16;
+const SOUL_GRAVITY = 0.13, SOUL_JUMP = 3.3, SOUL_FALL_MAX = 4.2;
+const SOUL_SHIELD_DIST = 13, SOUL_SHIELD_HALF = 15, SOUL_SHIELD_REACH = 20;
+const SOUL_SHOT_SPEED = 5, SOUL_SHOT_COOLDOWN = 10, SOUL_ERASE_R = 11, SOUL_ERASE_LIFE = 24;
+const GRAVITY_DIRS = { down: [0, 1], up: [0, -1], left: [-1, 0], right: [1, 0] };
+const SHIELD_DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+
+const soulSprites = {};
+SOUL_MODES.forEach(mode => {
+    const rec = { img: new Image(), ok: false };
+    rec.img.onload = () => { rec.ok = true; };
+    rec.img.onerror = () => console.warn('Could not load soul sprite:', SOUL_SPRITE_BASE + mode + '.png');
+    rec.img.src = SOUL_SPRITE_BASE + mode + '.png';
+    soulSprites[mode] = rec;
+});
+
+// Per-attack soul state; reset in resetSoulMode() at the start of every enemy turn
+const sm = { mode: 'red', gravity: 'down', fv: 0, ground: false, face: [1, 0], shield: 'up', flash: 0, shots: [], cd: 0, erasures: [] };
+
+function soulModeOf(meta) {
+    const pick = String((meta && (meta.soulMode ?? (SOUL_MODES.includes(String(meta.soul || '').toLowerCase()) ? meta.soul : ''))) || '').toLowerCase();
+    return SOUL_MODES.includes(pick) ? pick : 'red';
+}
+function gravityOf(meta) {
+    const g = String((meta && meta.gravity) || 'down').toLowerCase();
+    return GRAVITY_DIRS[g] ? g : 'down';
+}
+function resetSoulMode() {
+    sm.mode = activeAttack ? activeAttack.soulMode || 'red' : 'red';
+    sm.gravity = activeAttack ? activeAttack.gravity || 'down' : 'down';
+    sm.fv = 0; sm.ground = false; sm.face = [1, 0]; sm.shield = 'up'; sm.flash = 0;
+    sm.shots = []; sm.cd = 0; sm.erasures = [];
+}
 const keys = {};
 
 // Offscreen collision canvas sized strictly to the battle arena
@@ -2571,7 +2618,9 @@ async function prepareEnemyTurnImpl() {
         sound: meta.sound || '',
         bossAnim: meta.boss_anim || '',
         dialogue: meta.dialogue || '',
-        swoon: meta.swoon === true
+        swoon: meta.swoon === true,
+        soulMode: soulModeOf(meta),
+        gravity: gravityOf(meta)
     } : null;
 
     // Set target arena size (smoothly resizes during dialogue, or snaps immediately if no dialogue)
@@ -2658,6 +2707,7 @@ function beginEnemyTurnBullets() {
 
     soul.x = arena.x + arena.w / 2;
     soul.y = arena.y + arena.h / 2;
+    resetSoulMode();
     bullets = [];
     enemyTurnTimer = activeAttack ? activeAttack.duration : 480;
     soulInvuln = 0;
@@ -2865,6 +2915,10 @@ function scanHitCanvas() {
     const relY = Math.round(soul.y - area.y);
     const grazeRadius = 22;
 
+    // Yellow soul: bullets the shots already destroyed stay gone for a moment, and new shots hit now
+    applySoulErasures();
+    shotsVsHitCanvas(area);
+
     const x0 = Math.max(0, relX - grazeRadius);
     const y0 = Math.max(0, relY - grazeRadius);
     const w = Math.min(hitCanvas.width - x0, grazeRadius * 2);
@@ -2872,10 +2926,12 @@ function scanHitCanvas() {
     if (w <= 0 || h <= 0) return { hit: false, graze: false };
 
     const data = hitCtx.getImageData(x0, y0, w, h).data;
-    const isMoving = Boolean(
+    // Green never moves (arrows only turn the shield); orange never stops
+    const isMoving = sm.mode === 'green' ? false : sm.mode === 'orange' ? true : Boolean(
         keys['arrowleft'] || keys['arrowright'] || keys['arrowup'] || keys['arrowdown'] ||
         keys['a'] || keys['d'] || keys['w'] || keys['s']
     );
+    const shield = sm.mode === 'green' ? SHIELD_DIRS[sm.shield] : null;
 
     let hit = false;
     let graze = false;
@@ -2892,7 +2948,18 @@ function scanHitCanvas() {
             const isOrange = r > 220 && g > 100 && g < 190 && b < 80;
             if (!isWhite && !isCyan && !isOrange) continue;
 
-            const dist = Math.hypot((x0 + px) - relX, (y0 + py) - relY);
+            const rx = (x0 + px) - relX, ry = (y0 + py) - relY;
+            const dist = Math.hypot(rx, ry);
+            if (shield) {
+                // anything inside the shield's rectangle is blocked (and counts as a graze)
+                const along = rx * shield[0] + ry * shield[1];
+                const lat = Math.abs(-rx * shield[1] + ry * shield[0]);
+                if (along >= -1 && along <= SOUL_SHIELD_REACH && lat <= SOUL_SHIELD_HALF) {
+                    sm.flash = 6;
+                    graze = true;
+                    continue;
+                }
+            }
             if (dist <= soul.radius) {
                 if (isWhite || (isCyan && isMoving) || (isOrange && !isMoving)) {
                     hit = true;
@@ -2905,17 +2972,148 @@ function scanHitCanvas() {
     return { hit, graze };
 }
 
+function soulBounds() {
+    const b = activeAttack && activeAttack.freeSoul ? attackArea() : arena;
+    return {
+        minX: b.x + soul.radius + 4, maxX: b.x + b.w - soul.radius - 4,
+        minY: b.y + soul.radius + 4, maxY: b.y + b.h - soul.radius - 4
+    };
+}
+
+function moveSoul() {
+    const { minX, maxX, minY, maxY } = soulBounds();
+    const L = keys['arrowleft'] || keys['a'], R = keys['arrowright'] || keys['d'];
+    const U = keys['arrowup'] || keys['w'],   D = keys['arrowdown'] || keys['s'];
+    const ix = (R ? 1 : 0) - (L ? 1 : 0), iy = (D ? 1 : 0) - (U ? 1 : 0);
+    const spd = (keys['x'] || keys['shift']) ? soul.speed / 2 : soul.speed;
+    const clampX = () => { soul.x = Math.max(minX, Math.min(maxX, soul.x)); };
+    const clampY = () => { soul.y = Math.max(minY, Math.min(maxY, soul.y)); };
+
+    switch (sm.mode) {
+        case 'green': {
+            // the soul stays put; the newest arrow turns the shield
+            const held = [];
+            if (U) held.push('up');
+            if (D) held.push('down');
+            if (L) held.push('left');
+            if (R) held.push('right');
+            if (held.length && !held.includes(sm.shield)) sm.shield = held[0];
+            return;
+        }
+        case 'blue': {
+            const g = GRAVITY_DIRS[sm.gravity];
+            const vertical = g[0] === 0;
+            // walk along the floor, jump by pushing against gravity
+            if (vertical) { soul.x += ix * spd; clampX(); } else { soul.y += iy * spd; clampY(); }
+            const against = ix * g[0] + iy * g[1] < 0;
+            if (sm.ground && against) { sm.fv = -SOUL_JUMP; sm.ground = false; }
+            else if (!against && sm.fv < -1) sm.fv = -1;          // let go early = short hop
+            sm.fv = Math.min(SOUL_FALL_MAX, sm.fv + SOUL_GRAVITY);
+            soul.x += g[0] * sm.fv; soul.y += g[1] * sm.fv;
+            const beforeX = soul.x, beforeY = soul.y;
+            clampX(); clampY();
+            const hitFloor = (g[1] === 1 && soul.y < beforeY) || (g[1] === -1 && soul.y > beforeY) ||
+                             (g[0] === 1 && soul.x < beforeX) || (g[0] === -1 && soul.x > beforeX);
+            const hitCeil  = (g[1] === 1 && soul.y > beforeY) || (g[1] === -1 && soul.y < beforeY) ||
+                             (g[0] === 1 && soul.x > beforeX) || (g[0] === -1 && soul.x < beforeX);
+            if (hitFloor) { sm.fv = 0; sm.ground = true; }
+            else { sm.ground = false; if (hitCeil && sm.fv < 0) sm.fv = 0; }
+            return;
+        }
+        case 'orange': {
+            // keeps going the way it faces; a new arrow turns it
+            const dirs = [];
+            if (U) dirs.push([0, -1]);
+            if (D) dirs.push([0, 1]);
+            if (L) dirs.push([-1, 0]);
+            if (R) dirs.push([1, 0]);
+            const cur = sm.face;
+            if (dirs.length && !dirs.some(d => d[0] === cur[0] && d[1] === cur[1])) sm.face = dirs[0];
+            soul.x += sm.face[0] * spd; soul.y += sm.face[1] * spd;
+            clampX(); clampY();
+            return;
+        }
+        default: // red, yellow
+            if (ix) { soul.x += ix * spd; clampX(); }
+            if (iy) { soul.y += iy * spd; clampY(); }
+    }
+}
+
+// ----- yellow soul: shots -----
+function updateSoulShots() {
+    if (sm.mode !== 'yellow') { sm.shots.length = 0; return; }
+    const area = activeAttack && activeAttack.freeSoul ? attackArea() : arena;
+    if (sm.cd > 0) sm.cd--;
+    if ((keys['z'] || keys['enter']) && sm.cd <= 0) {
+        sm.shots.push({ x: soul.x, y: soul.y - 9 });
+        sm.cd = SOUL_SHOT_COOLDOWN;
+    }
+    for (let i = sm.shots.length - 1; i >= 0; i--) {
+        const s = sm.shots[i];
+        s.y -= SOUL_SHOT_SPEED;
+        if (s.y < area.y - 4) sm.shots.splice(i, 1);
+    }
+}
+
+function isHurtColor(r, g, b) {
+    return (r > 230 && g > 230 && b > 230) || (r < 80 && g > 200 && b > 220) || (r > 220 && g > 100 && g < 190 && b < 80);
+}
+
+function addSoulErasure(relX, relY) {
+    sm.erasures.push({ x: relX, y: relY, r: SOUL_ERASE_R, life: SOUL_ERASE_LIFE });
+}
+
+function applySoulErasures() {
+    if (!sm.erasures.length) return;
+    hitCtx.save();
+    hitCtx.setTransform(1, 0, 0, 1, 0, 0);
+    hitCtx.globalCompositeOperation = 'destination-out';
+    hitCtx.fillStyle = '#000';
+    sm.erasures.forEach(e => { hitCtx.beginPath(); hitCtx.arc(e.x, e.y, e.r, 0, Math.PI * 2); hitCtx.fill(); });
+    hitCtx.restore();
+}
+
+// A shot that touches any dangerous pixel is used up and wipes a small circle of them.
+// (Full-screen "advanced" attacks are not erased because the screen has no plain backdrop to show it on.)
+function shotsVsHitCanvas(area) {
+    if (!sm.shots.length || (activeAttack && activeAttack.advanced)) return;
+    for (let i = sm.shots.length - 1; i >= 0; i--) {
+        const s = sm.shots[i];
+        const rx = Math.round(s.x - area.x), ry = Math.round(s.y - area.y);
+        const x0 = Math.max(0, rx - 3), y0 = Math.max(0, ry - 6);
+        const w = Math.min(hitCanvas.width - x0, 7), h = Math.min(hitCanvas.height - y0, 12);
+        if (w <= 0 || h <= 0) continue;
+        const d = hitCtx.getImageData(x0, y0, w, h).data;
+        let found = false;
+        for (let p = 0; p < d.length; p += 4) {
+            if (d[p + 3] >= 128 && isHurtColor(d[p], d[p + 1], d[p + 2])) { found = true; break; }
+        }
+        if (!found) continue;
+        addSoulErasure(rx, ry - 4);
+        applySoulErasures();
+        spawnPerfectStars(s.x, s.y - 4);
+        sm.shots.splice(i, 1);
+    }
+}
+
+function shotsVsBullets() {
+    for (let i = sm.shots.length - 1; i >= 0; i--) {
+        const s = sm.shots[i];
+        const j = bullets.findIndex(b => Math.hypot(b.x - s.x, b.y - (s.y - 4)) < b.size + 5);
+        if (j < 0) continue;
+        spawnPerfectStars(bullets[j].x, bullets[j].y);
+        bullets.splice(j, 1);
+        sm.shots.splice(i, 1);
+    }
+}
+
 function updateEnemyTurn() {
     enemyTurnTimer--;
 
-    const spd = (keys['x'] || keys['shift']) ? soul.speed / 2 : soul.speed;
-    const bounds = activeAttack && activeAttack.freeSoul ? attackArea() : arena;
-    const minX = bounds.x + soul.radius + 4, maxX = bounds.x + bounds.w - soul.radius - 4;
-    const minY = bounds.y + soul.radius + 4, maxY = bounds.y + bounds.h - soul.radius - 4;
-    if (keys['arrowleft']  || keys['a']) soul.x = Math.max(minX, soul.x - spd);
-    if (keys['arrowright'] || keys['d']) soul.x = Math.min(maxX, soul.x + spd);
-    if (keys['arrowup']    || keys['w']) soul.y = Math.max(minY, soul.y - spd);
-    if (keys['arrowdown']  || keys['s']) soul.y = Math.min(maxY, soul.y + spd);
+    moveSoul();
+    updateSoulShots();
+    if (sm.flash > 0) sm.flash--;
+    for (let i = sm.erasures.length - 1; i >= 0; i--) if (--sm.erasures[i].life <= 0) sm.erasures.splice(i, 1);
 
     if (soulInvuln > 0) soulInvuln--;
     let grazing = false;
@@ -2972,6 +3170,7 @@ function updateEnemyTurn() {
             });
         }
 
+        shotsVsBullets();
         for (let i = bullets.length - 1; i >= 0; i--) {
             const b = bullets[i];
             b.x += b.vx;
@@ -3868,15 +4067,78 @@ function drawAdvancedAttack() {
     ctx.drawImage(frames[activeAttack.frameIdx % frames.length].canvas, 0, 0, V_WIDTH, V_HEIGHT);
 }
 
+// Rotation that points each sprite the right way. Hearts point down, the yellow/orange sprites point right.
+function soulSpriteAngle() {
+    switch (sm.mode) {
+        case 'blue': {
+            const g = GRAVITY_DIRS[sm.gravity];
+            return Math.atan2(g[1], g[0]) - Math.PI / 2;
+        }
+        case 'yellow': return -Math.PI / 2;
+        case 'orange': return Math.atan2(sm.face[1], sm.face[0]);
+        default: return 0;
+    }
+}
+
+function drawSoulSprite(mode, x, y, angle) {
+    const rec = soulSprites[mode];
+    ctx.save();
+    ctx.translate(Math.round(x), Math.round(y));
+    if (angle) ctx.rotate(angle);
+    if (rec && rec.ok) {
+        ctx.imageSmoothingEnabled = false;
+        const s = SOUL_SPRITE_SIZE;
+        ctx.drawImage(rec.img, -s / 2, -s / 2, s, s);
+    } else {
+        drawHeart(0, 0, 7, SOUL_COLORS[mode] || '#ff0000');
+    }
+    ctx.restore();
+}
+
+function drawSoulErasures() {
+    if (!sm.erasures.length || (activeAttack && activeAttack.advanced)) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(arena.x + 2, arena.y + 2, arena.w - 4, arena.h - 4);
+    ctx.clip();
+    ctx.fillStyle = '#000000';
+    sm.erasures.forEach(e => { ctx.beginPath(); ctx.arc(arena.x + e.x, arena.y + e.y, e.r, 0, Math.PI * 2); ctx.fill(); });
+    ctx.restore();
+}
+
+function drawSoulShield() {
+    const d = SHIELD_DIRS[sm.shield];
+    ctx.save();
+    ctx.translate(Math.round(soul.x + d[0] * SOUL_SHIELD_DIST), Math.round(soul.y + d[1] * SOUL_SHIELD_DIST));
+    ctx.rotate(Math.atan2(d[1], d[0]));
+    ctx.fillStyle = sm.flash > 0 ? '#ffffff' : '#00ff00';
+    ctx.fillRect(-1, -SOUL_SHIELD_HALF + 1, 3, SOUL_SHIELD_HALF * 2 - 2);
+    ctx.fillStyle = sm.flash > 0 ? '#b0ffb0' : '#008800';
+    ctx.fillRect(-2, -SOUL_SHIELD_HALF + 3, 1, SOUL_SHIELD_HALF * 2 - 6);
+    ctx.restore();
+}
+
+function drawSoulShots() {
+    sm.shots.forEach(s => {
+        ctx.fillStyle = '#ffff00';
+        ctx.fillRect(Math.round(s.x) - 2, Math.round(s.y) - 8, 4, 10);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(Math.round(s.x) - 1, Math.round(s.y) - 7, 2, 7);
+    });
+}
+
 function drawSoul() {
-    if (soulGrazing) {
+    drawSoulErasures();
+    if (soulGrazing && sm.mode !== 'green') {
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(soul.x, soul.y, 13, 0, Math.PI * 2);
         ctx.stroke();
     }
-    if (soulInvuln <= 0 || soulInvuln % 16 < 8) drawHeart(soul.x, soul.y, 7, '#ff0000');
+    if (sm.mode === 'yellow') drawSoulShots();
+    if (soulInvuln <= 0 || soulInvuln % 16 < 8) drawSoulSprite(sm.mode, soul.x, soul.y, soulSpriteAngle());
+    if (sm.mode === 'green') drawSoulShield();
 }
 
 function render() {
@@ -6010,6 +6272,11 @@ Promise.all([
                             <label>Dialogue</label>
                             <input type="text" id="atk-dlg" value="${curMeta.dialogue || ''}" placeholder="Optional pre-attack line...">
                         </div>
+                        <div class="dtm-field">
+                            <label>Soul / Gravity</label>
+                            <select id="atk-soul" title="Soul mode for this attack">${SOUL_MODES.map(m => `<option value="${m}" ${soulModeOf(curMeta) === m ? 'selected' : ''}>${m.toUpperCase()}</option>`).join('')}</select>
+                            <select id="atk-grav" title="Gravity direction (blue soul only)">${Object.keys(GRAVITY_DIRS).map(g => `<option value="${g}" ${gravityOf(curMeta) === g ? 'selected' : ''}>${g}</option>`).join('')}</select>
+                        </div>
                     </div>
                 ` : `
                     <div style="display:flex; gap:8px; align-items:center; padding:6px; border:1px dashed #444;">
@@ -6109,6 +6376,8 @@ Promise.all([
                     syncRuntimeToConfig();
                 };
                 colAttacks.querySelector('#atk-dlg').oninput = e => { curMeta.dialogue = e.target.value; };
+                colAttacks.querySelector('#atk-soul').onchange = e => { curMeta.soulMode = e.target.value; };
+                colAttacks.querySelector('#atk-grav').onchange = e => { curMeta.gravity = e.target.value; };
             } else {
                 colAttacks.querySelector('#empty-open-bm').onclick = () => toggleBulletMaker(true);
             }
@@ -6557,7 +6826,8 @@ Promise.all([
             advanced: String(meta.mode || '').toLowerCase() === 'advanced',
             freeSoul: false, warn: true, redShowing: false,
             sound: meta.sound || '', bossAnim: meta.boss_anim || '',
-            dialogue: meta.dialogue || '', swoon: meta.swoon === true
+            dialogue: meta.dialogue || '', swoon: meta.swoon === true,
+            soulMode: soulModeOf(meta), gravity: gravityOf(meta)
         };
         targetArena.w = activeAttack.boxW;
         targetArena.h = activeAttack.boxH;
@@ -6635,6 +6905,8 @@ Promise.all([
             if (m.dialogue) out.push(`dialogue = ${m.dialogue}`);
             if (m.mode) out.push(`mode = ${m.mode}`);
             if (m.soul) out.push(`soul = ${m.soul}`);
+            if (m.soulMode && m.soulMode !== 'red') out.push(`soulMode = ${m.soulMode}`);
+            if (m.soulMode === 'blue' && m.gravity && m.gravity !== 'down') out.push(`gravity = ${m.gravity}`);
             if (m.warn !== undefined) out.push(`warn = ${m.warn}`);
             if (m.sound) out.push(`sound = ${m.sound}`);
             if (m.boss_anim) out.push(`boss_anim = ${m.boss_anim}`);
