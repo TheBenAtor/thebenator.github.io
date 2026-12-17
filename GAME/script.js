@@ -1777,6 +1777,7 @@ const SOUL_SHOT_SPEED = 5, SOUL_SHOT_COOLDOWN = 10, SOUL_ERASE_R = 11, SOUL_ERAS
 const SOUL_CHARGE_FRAMES = 35, SOUL_BIG_ERASE_R = 20, SOUL_MAX_SHOTS = 3;     // yellow: hold >= 35 frames for a Big Shot
 const SOUL_DASH_FRAMES = 12, SOUL_DASH_CD = 28, SOUL_DASH_SPEED = 8, SOUL_DASH_REACH = 12, SOUL_DASH_HOME = 0.4;   // orange
 const SOUL_PARRY_TP = 4, SOUL_PARRY_INVULN = 20;
+const SOUL_ORANGE_CHARGE_FRAMES = 30;                                           // orange: hold >= 30 frames for charged dash
 const GREEN_BULLET_HEAL = 10;                                                  // green bullet pixels heal this much
 const GRAVITY_DIRS = { down: [0, 1], up: [0, -1], left: [-1, 0], right: [1, 0] };
 const SHIELD_DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
@@ -1794,9 +1795,10 @@ SOUL_MODES.forEach(mode => {
 const sm = {
     mode: 'red', gravity: 'down', fv: 0, ground: false, face: [1, 0], shield: 'up', flash: 0, shots: [], cd: 0, erasures: [],
     charge: 0,                                                          // yellow: frames Z has been held
-    dashTimer: 0, dashCd: 0, dashing: false, dashPrev: false, parryCd: 0, // orange
+    dashTimer: 0, dashCd: 0, dashing: false, dashCharged: false, orangeCharge: 0, parryCd: 0, // orange
     webLines: 3, line: -1, pvx: 0, upPrev: false, downPrev: false,      // purple
-    band: undefined                                                     // fallback-bullet spawn clock
+    band: undefined,                                                    // fallback-bullet spawn clock
+    shatterShards: []                                                   // flying debris pieces from shattered blue objects
 };
 
 function soulModeOf(meta) {
@@ -1817,10 +1819,11 @@ function resetSoulMode() {
     sm.fv = 0; sm.ground = false; sm.face = [1, 0]; sm.shield = 'up'; sm.flash = 0;
     sm.shots = []; sm.cd = 0; sm.erasures = [];
     sm.charge = 0;
-    sm.dashTimer = 0; sm.dashCd = 0; sm.dashing = false; sm.dashPrev = false; sm.parryCd = 0;
+    sm.dashTimer = 0; sm.dashCd = 0; sm.dashing = false; sm.dashCharged = false; sm.orangeCharge = 0; sm.parryCd = 0;
     sm.webLines = activeAttack ? activeAttack.webLines || 3 : 3;
     sm.line = -1; sm.pvx = 0; sm.upPrev = false; sm.downPrev = false;
     sm.band = undefined;
+    sm.shatterShards = [];
 }
 const keys = {};
 
@@ -2726,7 +2729,7 @@ function beginEnemyTurnBullets() {
     });
 
     resetSoulMode();
-    soul.x = sm.mode === 'orange' ? (arena.x + Math.round(arena.w * 0.25)) : (arena.x + arena.w / 2);
+    soul.x = arena.x + arena.w / 2;
     soul.y = arena.y + arena.h / 2;
     bullets = [];
     enemyTurnTimer = activeAttack ? activeAttack.duration : 480;
@@ -2842,6 +2845,7 @@ function kfDrawScene(c, kf, tick, opt = {}) {
     for (const o of kf.objects) {
         if (hit && (!o.harm || o.color === 'warn')) continue;
         for (let i = 0; i < o.rep; i++) {
+            if (kf._broken && kf._broken.has(o.id + ':' + i)) continue;
             const lt = tick - i * o.repDt;
             const st = kfSample(o, lt);
             if (!st || (hit && st.a < 0.5)) continue;
@@ -3021,7 +3025,7 @@ function applyScanEffects(res) {
     if (res.smash.length) applySoulErasures();
     if (res.parry) {
         if (sm.parryCd <= 0) {
-            addTP(SOUL_PARRY_TP);
+            addTP(sm.dashCharged ? SOUL_PARRY_TP * 2 : SOUL_PARRY_TP);
             playSfx('graze');
             spawnPerfectStars(soul.x + 6, soul.y);
             sm.parryCd = 10;
@@ -3061,7 +3065,7 @@ function consumeGreenBullet(pt) {
     playSfx('heal');
 }
 
-// Flood-fills the entire connected blue object on hitCanvas and shatters all of it at once.
+// Flood-fills the entire connected blue object, permanently removes it, and splits it into flying pieces.
 function shatterBlueObject(pt, area) {
     const W = hitCanvas.width, H = hitCanvas.height;
     const ix = Math.max(0, Math.min(W - 1, Math.round(pt.x)));
@@ -3071,7 +3075,7 @@ function shatterBlueObject(pt, area) {
 
     // Find nearest blue pixel within a small search radius
     let sx = -1, sy = -1;
-    for (let r = 0; r <= 12 && sx < 0; r++) {
+    for (let r = 0; r <= 14 && sx < 0; r++) {
         for (let dy = -r; dy <= r && sx < 0; dy++) {
             for (let dx = -r; dx <= r; dx++) {
                 const nx = ix + dx, ny = iy + dy;
@@ -3086,7 +3090,7 @@ function shatterBlueObject(pt, area) {
     seen[sy * W + sx] = 1;
     let minX = sx, maxX = sx, minY = sy, maxY = sy, n = 0;
 
-    while (stack.length && n < 25000) {
+    while (stack.length && n < 30000) {
         const y = stack.pop(), x = stack.pop();
         n++;
         if (x < minX) minX = x; if (x > maxX) maxX = x;
@@ -3099,15 +3103,83 @@ function shatterBlueObject(pt, area) {
         }
     }
 
+    const bw = maxX - minX + 1, bh = maxY - minY + 1;
     const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-    const rad = Math.hypot(maxX - minX, maxY - minY) / 2 + 6;
-    addSoulErasure(cx, cy, rad, 60, 'blue', true);
-    applySoulErasures();
-    if (area) {
-        spawnPerfectStars(area.x + cx, area.y + cy);
-        spawnPerfectStars(area.x + minX, area.y + minY);
-        spawnPerfectStars(area.x + maxX, area.y + maxY);
+
+    // Snapshot the blue object's actual pixels so we can slice it into real fragments
+    const snap = document.createElement('canvas');
+    snap.width = bw; snap.height = bh;
+    const sctx = snap.getContext('2d');
+    const sImg = sctx.createImageData(bw, bh);
+    const sd = sImg.data;
+    for (let y = 0; y < bh; y++) {
+        for (let x = 0; x < bw; x++) {
+            const gx = minX + x, gy = minY + y;
+            if (!seen[gy * W + gx]) continue;
+            const si = (gy * W + gx) * 4, di = (y * bw + x) * 4;
+            sd[di] = img[si]; sd[di + 1] = img[si + 1]; sd[di + 2] = img[si + 2]; sd[di + 3] = img[si + 3];
+        }
     }
+    sctx.putImageData(sImg, 0, 0);
+
+    // Slice the object into a grid of pieces that burst outward and tumble
+    const cols = Math.max(2, Math.min(4, Math.round(bw / 10)));
+    const rows = Math.max(2, Math.min(5, Math.round(bh / 14)));
+    const pw = Math.max(3, Math.ceil(bw / cols)), ph = Math.max(3, Math.ceil(bh / rows));
+    const ox = area ? area.x : arena.x, oy = area ? area.y : arena.y;
+
+    for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+            const px = c * pw, py = r * ph;
+            const cw = Math.min(pw, bw - px), ch = Math.min(ph, bh - py);
+            if (cw <= 0 || ch <= 0) continue;
+
+            const piece = document.createElement('canvas');
+            piece.width = cw; piece.height = ch;
+            piece.getContext('2d').drawImage(snap, px, py, cw, ch, 0, 0, cw, ch);
+
+            const worldX = ox + minX + px + cw / 2;
+            const worldY = oy + minY + py + ch / 2;
+            const ang = Math.atan2(worldY - (oy + iy), worldX - (ox + ix)) + (Math.random() - 0.5) * 0.7;
+            const spd = 1.6 + Math.random() * 2.8;
+
+            sm.shatterShards.push({
+                canvas: piece,
+                x: worldX, y: worldY,
+                vx: Math.cos(ang) * spd + 0.8,
+                vy: Math.sin(ang) * spd - 1.2,
+                rot: 0,
+                vrot: (Math.random() - 0.5) * 0.35,
+                life: 32 + Math.floor(Math.random() * 14),
+                maxLife: 46
+            });
+        }
+    }
+
+    // If this is a keyframe attack, permanently remove the matching object instance from the scene
+    if (activeAttack && activeAttack.kf) {
+        const kf = activeAttack.kf;
+        kf._broken = kf._broken || new Set();
+        const tick = Math.floor(activeAttack.kfTick);
+        for (const o of kf.objects) {
+            if (!o.harm || o.color !== 'blue') continue;
+            for (let i = 0; i < o.rep; i++) {
+                const key = o.id + ':' + i;
+                if (kf._broken.has(key)) continue;
+                const st = kfSample(o, tick - i * o.repDt);
+                if (!st || st.a < 0.5) continue;
+                if (Math.hypot(st.x - cx, st.y - cy) <= Math.max(bw, bh) * 0.75 + 24) {
+                    kf._broken.add(key);
+                }
+            }
+        }
+    }
+
+    // Also keep hitCanvas erasure active so GIF attacks stay completely destroyed
+    const rad = Math.hypot(bw, bh) / 2 + 6;
+    addSoulErasure(cx, cy, rad, 90, 'blue', true);
+    applySoulErasures();
+    if (area) spawnPerfectStars(ox + ix, oy + iy);
     playSfx('enemy_hit');
 }
 
@@ -3168,19 +3240,27 @@ function moveSoul() {
             return;
         }
         case 'orange': {
-            // Deltarune Ch.5 orange: locked X-axis, Up/Down dodge only;
-            // Z/Enter dashes in place and accelerates the incoming attack scroll speed
+            // Deltarune Ch.5 orange: dead center X-axis, Up/Down dodge only;
+            // Hold Z/Enter to charge, release to dash and accelerate attack scroll speed
             sm.face = new Array(1, 0);
             if (sm.dashCd > 0) sm.dashCd--;
-            const zNow = !!(keys['z'] || keys['enter']);
-            const press = zNow && !sm.dashPrev;
-            sm.dashPrev = zNow;
             if (iy) { soul.y += iy * spd; clampY(); }
-            if (press && sm.dashCd <= 0 && sm.dashTimer <= 0) {
-                sm.dashTimer = SOUL_DASH_FRAMES; sm.dashCd = SOUL_DASH_CD; sm.parryCd = 0;
+
+            const zNow = !!(keys['z'] || keys['enter']);
+            if (zNow && sm.dashCd <= 0 && sm.dashTimer <= 0) {
+                sm.orangeCharge = Math.min(sm.orangeCharge + 1, SOUL_ORANGE_CHARGE_FRAMES + 30);
+            } else if (!zNow && sm.orangeCharge > 0) {
+                const charged = sm.orangeCharge >= SOUL_ORANGE_CHARGE_FRAMES;
+                sm.dashCharged = charged;
+                sm.dashTimer = charged ? Math.round(SOUL_DASH_FRAMES * 1.6) : SOUL_DASH_FRAMES;
+                sm.dashCd = SOUL_DASH_CD;
+                sm.parryCd = 0;
+                sm.orangeCharge = 0;
             }
+
             sm.dashing = sm.dashTimer > 0;
             if (sm.dashing) sm.dashTimer--;
+            else sm.dashCharged = false;
             return;
         }
         case 'purple': {
@@ -3324,13 +3404,21 @@ function shotsVsBullets() {
 }
 
 function updateEnemyTurn() {
-    const dashMult = (sm.mode === 'orange' && sm.dashing) ? 2.5 : 1;
+    const dashMult = (sm.mode === 'orange' && sm.dashing) ? (sm.dashCharged ? 3.5 : 2.5) : 1;
     enemyTurnTimer -= dashMult;
 
     moveSoul();
     updateSoulShots();
     if (sm.flash > 0) sm.flash--;
     if (sm.parryCd > 0) sm.parryCd--;
+    for (let i = sm.shatterShards.length - 1; i >= 0; i--) {
+        const sh = sm.shatterShards[i];
+        sh.x += sh.vx;
+        sh.y += sh.vy;
+        sh.vy += 0.14;   // light gravity pull as debris falls
+        sh.rot += sh.vrot;
+        if (--sh.life <= 0) sm.shatterShards.splice(i, 1);
+    }
     for (let i = sm.erasures.length - 1; i >= 0; i--) if (--sm.erasures[i].life <= 0) sm.erasures.splice(i, 1);
 
     if (soulInvuln > 0) soulInvuln--;
@@ -4409,8 +4497,24 @@ function drawSoulShots() {
     });
 }
 
+function drawShatterShards() {
+    if (!sm.shatterShards.length) return;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    sm.shatterShards.forEach(sh => {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, sh.life / 16));
+        ctx.translate(Math.round(sh.x), Math.round(sh.y));
+        ctx.rotate(sh.rot);
+        ctx.drawImage(sh.canvas, -sh.canvas.width / 2, -sh.canvas.height / 2);
+        ctx.restore();
+    });
+    ctx.restore();
+}
+
 function drawSoul() {
     drawSoulErasures();
+    drawShatterShards();
     if (soulGrazing && sm.mode !== 'green') {
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1;
@@ -4430,6 +4534,16 @@ function drawSoul() {
             ctx.fillStyle = gr;
             ctx.beginPath(); ctx.arc(soul.x, soul.y, rad, 0, Math.PI * 2); ctx.fill();
         }
+    }
+    if (sm.mode === 'orange' && sm.orangeCharge > 4) {                  // orange charging glow
+        const p = Math.min(1, sm.orangeCharge / SOUL_ORANGE_CHARGE_FRAMES);
+        const pulse = sm.orangeCharge >= SOUL_ORANGE_CHARGE_FRAMES ? 0.5 + 0.5 * Math.sin(sm.orangeCharge * 0.6) : 0;
+        const rad = 8 + 12 * p + pulse * 3;
+        const gr = ctx.createRadialGradient(soul.x, soul.y, 2, soul.x, soul.y, rad);
+        gr.addColorStop(0, `rgba(255, 180, 60, ${0.35 + 0.45 * p})`);
+        gr.addColorStop(1, 'rgba(255, 120, 0, 0)');
+        ctx.fillStyle = gr;
+        ctx.beginPath(); ctx.arc(soul.x, soul.y, rad, 0, Math.PI * 2); ctx.fill();
     }
     if (sm.mode === 'orange' && sm.dashing) {                           // dash afterimages
         ctx.save();
