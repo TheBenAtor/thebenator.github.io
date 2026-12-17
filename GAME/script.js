@@ -946,8 +946,12 @@ function parseEncounterIni(rawText) {
             continue;
         }
 
+       if (sectionType === 'ATTACK_META' && keyLower === 'green8way') {
+            currentObj.green8Way = parseScalar(val) === true;
+            continue;
+        }
+
         currentObj[key] = parseScalar(val);
-    }
 
     cfg.phases.sort((a, b) => a.num - b.num);
     return cfg;
@@ -1767,7 +1771,8 @@ const soul = { x: 320, y: 190, radius: 6, speed: 1.5 };
 //           sense here because the soul is always moving)
 // Sprites: GAME/ASSETS/soul/<mode>.png (16x16). Missing sprites fall back to a drawn heart.
 // ============================================================================
-const const SOUL_MODES = ['red', 'blue', 'green', 'yellow', 'orange', 'purple'];
+
+const SOUL_MODES = ['red', 'blue', 'green', 'yellow', 'orange', 'purple'];
 const SOUL_COLORS = { red: '#ff0000', blue: '#0060ff', green: '#00c800', yellow: '#ffff00', orange: '#ff9900', purple: '#d000ff' };
 const SOUL_SPRITE_BASE = ASSET_BASE + 'soul/';
 const SOUL_SPRITE_SIZE = 16;
@@ -1779,8 +1784,35 @@ const SOUL_DASH_FRAMES = 12, SOUL_DASH_CD = 28, SOUL_DASH_SPEED = 8, SOUL_DASH_R
 const SOUL_PARRY_TP = 4, SOUL_PARRY_INVULN = 20;
 const SOUL_ORANGE_CHARGE_FRAMES = 30;                                           // orange: hold >= 30 frames for charged dash
 const GREEN_BULLET_HEAL = 10;                                                  // green bullet pixels heal this much
-const GRAVITY_DIRS = { down:, up: [0, -1], left: [-1, 0], right: [1, 0] };
-const SHIELD_DIRS = { up: [0, -1], down:, left: [-1, 0], right: [1, 0] };
+const GREEN_BOX_SIZE = 160;                                                    // fixed square size for green soul mode
+
+const INV_SQRT2 = Math.SQRT1_2;
+const GRAVITY_DIRS = { down: [0, 1], up: [0, -1], left: [-1, 0], right: [1, 0] };
+const SHIELD_DIRS_4 = ['up', 'right', 'down', 'left'];
+const SHIELD_DIRS_8 = ['up', 'upright', 'right', 'downright', 'down', 'downleft', 'left', 'upleft'];
+const SHIELD_DIRS = {
+    up:        [0, -1],
+    upright:   [INV_SQRT2, -INV_SQRT2],
+    right:     [1, 0],
+    downright: [INV_SQRT2, INV_SQRT2],
+    down:      [0, 1],
+    downleft:  [-INV_SQRT2, INV_SQRT2],
+    left:      [-1, 0],
+    upleft:    [-INV_SQRT2, -INV_SQRT2]
+};
+const SHIELD_OPPOSITE = {
+    up: 'down', down: 'up', left: 'right', right: 'left',
+    upright: 'downleft', downleft: 'upright', upleft: 'downright', downright: 'upleft'
+};
+const SHIELD_DIR_ARROWS = {
+    up: '↑', upright: '↗', right: '→', downright: '↘',
+    down: '↓', downleft: '↙', left: '←', upleft: '↖'
+};
+const SHIELD_DIR_LABELS = {
+    up: 'Up (↑)', upright: 'Up-Right (↗)', right: 'Right (→)', downright: 'Down-Right (↘)',
+    down: 'Down (↓)', downleft: 'Down-Left (↙)', left: 'Left (←)', upleft: 'Up-Left (↖)'
+};
+const CARDINAL_FALLBACK = { upright: 'up', upleft: 'up', downright: 'down', downleft: 'down' };
 
 const soulSprites = {};
 SOUL_MODES.forEach(mode => {
@@ -1794,6 +1826,7 @@ SOUL_MODES.forEach(mode => {
 // Per-attack soul state; reset in resetSoulMode() at the start of every enemy turn
 const sm = {
     mode: 'red', gravity: 'down', fv: 0, ground: false, face: [1, 0], shield: 'up', flash: 0, shots: [], cd: 0, erasures: [],
+    green8Way: false,                                                   // green: 8-way shield + octagonal arena
     charge: 0,                                                          // yellow: frames Z has been held
     dashTimer: 0, dashCd: 0, dashing: false, dashCharged: false, orangeCharge: 0, parryCd: 0, // orange
     webLines: 3, line: -1, pvx: 0, upPrev: false, downPrev: false,      // purple
@@ -1805,6 +1838,41 @@ function soulModeOf(meta) {
     const pick = String((meta && (meta.soulMode ?? (SOUL_MODES.includes(String(meta.soul || '').toLowerCase()) ? meta.soul : ''))) || '').toLowerCase();
     return SOUL_MODES.includes(pick) ? pick : 'red';
 }
+function green8WayOf(meta) {
+    if (!meta) return false;
+    const v = meta.green8Way ?? meta.green8way;
+    return v === true || v === 1 || String(v).toLowerCase() === 'true';
+}
+function effectiveNoteDir(dir, allow8) {
+    const d = SHIELD_DIRS[dir] ? dir : 'up';
+    return allow8 ? d : (CARDINAL_FALLBACK[d] || d);
+}
+function shieldDirForVec(ix, iy, allow8) {
+    if (ix === 0 && iy === 0) return null;
+    if (allow8) {
+        if (iy < 0 && ix > 0) return 'upright';
+        if (iy > 0 && ix > 0) return 'downright';
+        if (iy > 0 && ix < 0) return 'downleft';
+        if (iy < 0 && ix < 0) return 'upleft';
+    }
+    if (iy < 0) return 'up';
+    if (iy > 0) return 'down';
+    if (ix < 0) return 'left';
+    if (ix > 0) return 'right';
+    return null;
+}
+function nearestShieldDir(dx, dy, allow8) {
+    const list = allow8 ? SHIELD_DIRS_8 : SHIELD_DIRS_4;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = dx / len, ny = dy / len;
+    let best = 'up', bestDot = -2;
+    for (const dir of list) {
+        const v = SHIELD_DIRS[dir];
+        const dot = nx * v[0] + ny * v[1];
+        if (dot > bestDot) { bestDot = dot; best = dir; }
+    }
+    return best;
+}
 function webLinesOf(meta) {
     const n = Math.round(Number(meta && meta.webLines));
     return Number.isFinite(n) && n >= 1 ? Math.min(9, n) : 3;
@@ -1815,6 +1883,7 @@ function gravityOf(meta) {
 }
 function resetSoulMode() {
     sm.mode = activeAttack ? activeAttack.soulMode || 'red' : 'red';
+    sm.green8Way = !!(activeAttack && activeAttack.soulMode === 'green' && activeAttack.green8Way);
     sm.gravity = activeAttack ? activeAttack.gravity || 'down' : 'down';
     sm.fv = 0; sm.ground = false; sm.face = [1, 0]; sm.shield = 'up'; sm.flash = 0;
     sm.shots = []; sm.cd = 0; sm.erasures = [];
@@ -1825,6 +1894,8 @@ function resetSoulMode() {
     sm.band = undefined;
     sm.shatterShards = [];
 }
+
+
 const keys = {};
 
 // Offscreen collision canvas sized strictly to the battle arena
