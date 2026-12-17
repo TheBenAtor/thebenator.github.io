@@ -1767,13 +1767,17 @@ const soul = { x: 320, y: 190, radius: 6, speed: 1.5 };
 //           sense here because the soul is always moving)
 // Sprites: GAME/ASSETS/soul/<mode>.png (16x16). Missing sprites fall back to a drawn heart.
 // ============================================================================
-const SOUL_MODES = ['red', 'blue', 'green', 'yellow', 'orange'];
-const SOUL_COLORS = { red: '#ff0000', blue: '#0060ff', green: '#00c800', yellow: '#ffff00', orange: '#ff9900' };
+const SOUL_MODES = ['red', 'blue', 'green', 'yellow', 'orange', 'purple'];
+const SOUL_COLORS = { red: '#ff0000', blue: '#0060ff', green: '#00c800', yellow: '#ffff00', orange: '#ff9900', purple: '#d000ff' };
 const SOUL_SPRITE_BASE = ASSET_BASE + 'soul/';
 const SOUL_SPRITE_SIZE = 16;
 const SOUL_GRAVITY = 0.13, SOUL_JUMP = 3.3, SOUL_FALL_MAX = 4.2;
 const SOUL_SHIELD_DIST = 13, SOUL_SHIELD_HALF = 15, SOUL_SHIELD_REACH = 20;
 const SOUL_SHOT_SPEED = 5, SOUL_SHOT_COOLDOWN = 10, SOUL_ERASE_R = 11, SOUL_ERASE_LIFE = 24;
+const SOUL_CHARGE_FRAMES = 35, SOUL_BIG_ERASE_R = 20, SOUL_MAX_SHOTS = 3;     // yellow: hold >= 35 frames for a Big Shot
+const SOUL_DASH_FRAMES = 12, SOUL_DASH_CD = 28, SOUL_DASH_SPEED = 8, SOUL_DASH_REACH = 12, SOUL_DASH_HOME = 0.4;   // orange
+const SOUL_PARRY_TP = 4, SOUL_PARRY_INVULN = 20;
+const GREEN_BULLET_HEAL = 10;                                                  // green bullet pixels heal this much
 const GRAVITY_DIRS = { down: [0, 1], up: [0, -1], left: [-1, 0], right: [1, 0] };
 const SHIELD_DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 
@@ -1787,11 +1791,21 @@ SOUL_MODES.forEach(mode => {
 });
 
 // Per-attack soul state; reset in resetSoulMode() at the start of every enemy turn
-const sm = { mode: 'red', gravity: 'down', fv: 0, ground: false, face: [1, 0], shield: 'up', flash: 0, shots: [], cd: 0, erasures: [] };
+const sm = {
+    mode: 'red', gravity: 'down', fv: 0, ground: false, face: [1, 0], shield: 'up', flash: 0, shots: [], cd: 0, erasures: [],
+    charge: 0,                                                          // yellow: frames Z has been held
+    dashTimer: 0, dashCd: 0, dashing: false, dashPrev: false, parryCd: 0, // orange
+    webLines: 3, line: -1, pvx: 0, upPrev: false, downPrev: false,      // purple
+    band: undefined                                                     // fallback-bullet spawn clock
+};
 
 function soulModeOf(meta) {
     const pick = String((meta && (meta.soulMode ?? (SOUL_MODES.includes(String(meta.soul || '').toLowerCase()) ? meta.soul : ''))) || '').toLowerCase();
     return SOUL_MODES.includes(pick) ? pick : 'red';
+}
+function webLinesOf(meta) {
+    const n = Math.round(Number(meta && meta.webLines));
+    return Number.isFinite(n) && n >= 1 ? Math.min(9, n) : 3;
 }
 function gravityOf(meta) {
     const g = String((meta && meta.gravity) || 'down').toLowerCase();
@@ -1802,6 +1816,11 @@ function resetSoulMode() {
     sm.gravity = activeAttack ? activeAttack.gravity || 'down' : 'down';
     sm.fv = 0; sm.ground = false; sm.face = [1, 0]; sm.shield = 'up'; sm.flash = 0;
     sm.shots = []; sm.cd = 0; sm.erasures = [];
+    sm.charge = 0;
+    sm.dashTimer = 0; sm.dashCd = 0; sm.dashing = false; sm.dashPrev = false; sm.parryCd = 0;
+    sm.webLines = activeAttack ? activeAttack.webLines || 3 : 3;
+    sm.line = -1; sm.pvx = 0; sm.upPrev = false; sm.downPrev = false;
+    sm.band = undefined;
 }
 const keys = {};
 
@@ -2620,7 +2639,8 @@ async function prepareEnemyTurnImpl() {
         dialogue: meta.dialogue || '',
         swoon: meta.swoon === true,
         soulMode: soulModeOf(meta),
-        gravity: gravityOf(meta)
+        gravity: gravityOf(meta),
+        webLines: webLinesOf(meta)
     } : null;
 
     // Set target arena size (smoothly resizes during dialogue, or snaps immediately if no dialogue)
@@ -2725,7 +2745,7 @@ function beginEnemyTurnBullets() {
 // Nothing is baked into frames: shapes and sprites are drawn live at full resolution, they can
 // travel anywhere on screen (outside the box too), and hits are tested against the same scene.
 // ============================================================================
-const KF_COLORS = { white: '#ffffff', cyan: '#00f0ff', orange: '#ff8c00', warn: '#ff0000' };
+const KF_COLORS = { white: '#ffffff', cyan: '#00f0ff', orange: '#ff8c00', blue: '#0040ff', green: '#00ff00', warn: '#ff0000' };
 const KF_EASES = ['linear', 'in', 'out', 'inout', 'step'];
 const KF_SHAPES = ['circle', 'rect', 'sprite'];
 const isKfMeta = m => !!m && String(m.mode || '').toLowerCase() === 'keyframe';
@@ -2908,7 +2928,12 @@ function checkAttackPixels(frameCanvas) {
     return scanHitCanvas();
 }
 
-// Looks for danger colours around the soul in whatever is currently on hitCanvas
+// Bullet colour tests (hitCanvas holds flat colours)
+const isBlueBullet  = (r, g, b) => r < 60 && g < 100 && b > 200;   // #0040ff: hurts, only shots / dash destroy it
+const isGreenBullet = (r, g, b) => r < 80 && g > 200 && b < 80;    // #00ff00: heals once, then is eaten
+
+// Looks for danger colours around the soul in whatever is currently on hitCanvas.
+// Pure scan: returns { hit, graze, parry, heal, smash }; updateEnemyTurn applies the side effects (applyScanEffects).
 function scanHitCanvas() {
     const area = attackArea();
     const relX = Math.round(soul.x - area.x);
@@ -2923,18 +2948,20 @@ function scanHitCanvas() {
     const y0 = Math.max(0, relY - grazeRadius);
     const w = Math.min(hitCanvas.width - x0, grazeRadius * 2);
     const h = Math.min(hitCanvas.height - y0, grazeRadius * 2);
-    if (w <= 0 || h <= 0) return { hit: false, graze: false };
+    if (w <= 0 || h <= 0) return { hit: false, graze: false, parry: false, heal: null, smash: [] };
 
     const data = hitCtx.getImageData(x0, y0, w, h).data;
-    // Green never moves (arrows only turn the shield); orange never stops
-    const isMoving = sm.mode === 'green' ? false : sm.mode === 'orange' ? true : Boolean(
+    const dashing = sm.mode === 'orange' && sm.dashing;
+    // Green never moves (arrows only turn the shield); a dash counts as moving
+    const isMoving = sm.mode === 'green' ? false : Boolean(dashing ||
         keys['arrowleft'] || keys['arrowright'] || keys['arrowup'] || keys['arrowdown'] ||
         keys['a'] || keys['d'] || keys['w'] || keys['s']
     );
+    const reach = dashing ? SOUL_DASH_REACH : soul.radius;
     const shield = sm.mode === 'green' ? SHIELD_DIRS[sm.shield] : null;
 
-    let hit = false;
-    let graze = false;
+    let hit = false, graze = false, parry = false, heal = null;
+    const smash = [];
 
     for (let py = 0; py < h; py++) {
         for (let px = 0; px < w; px++) {
@@ -2942,14 +2969,21 @@ function scanHitCanvas() {
             const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
             if (a < 128) continue;
 
-            // Detect White (normal), Cyan (hurt if moving), Orange (hurt if still)
+            // White (normal), Cyan (hurt if moving), Orange (hurt if still), Blue (normal, only destroyed by
+            // yellow shots / orange dash), Green (heals)
             const isWhite  = r > 230 && g > 230 && b > 230;
             const isCyan   = r < 80  && g > 200 && b > 220;
             const isOrange = r > 220 && g > 100 && g < 190 && b < 80;
-            if (!isWhite && !isCyan && !isOrange) continue;
+            const isBlue   = isBlueBullet(r, g, b);
+            const isGreen  = isGreenBullet(r, g, b);
+            if (!isWhite && !isCyan && !isOrange && !isBlue && !isGreen) continue;
 
             const rx = (x0 + px) - relX, ry = (y0 + py) - relY;
             const dist = Math.hypot(rx, ry);
+            if (isGreen) {
+                if (!heal && dist <= soul.radius) heal = { x: x0 + px, y: y0 + py };
+                continue;
+            }
             if (shield) {
                 // anything inside the shield's rectangle is blocked (and counts as a graze)
                 const along = rx * shield[0] + ry * shield[1];
@@ -2960,16 +2994,74 @@ function scanHitCanvas() {
                     continue;
                 }
             }
-            if (dist <= soul.radius) {
-                if (isWhite || (isCyan && isMoving) || (isOrange && !isMoving)) {
-                    hit = true;
+            if (dist <= reach) {
+                if (isBlue) {
+                    if (dashing) {
+                        // orange dash smashes blue
+                        const sx = x0 + px, sy = y0 + py;
+                        if (smash.length < 4 && !smash.some(q => Math.hypot(q.x - sx, q.y - sy) < 8)) smash.push({ x: sx, y: sy });
+                    } else hit = true;
+                } else if (isWhite || (isCyan && isMoving) || (isOrange && !isMoving)) {
+                    if (dashing) parry = true;     // orange dash parries everything that is not blue
+                    else hit = true;
                 }
             } else if (dist <= grazeRadius) {
                 graze = true;
             }
         }
     }
-    return { hit, graze };
+    if (dashing) graze = false;
+    return { hit, graze, parry, heal, smash };
+}
+
+// Side effects of a scan (kept out of scanHitCanvas so look-ahead scans, e.g. the autoplayer, stay pure)
+function applyScanEffects(res) {
+    const area = attackArea();
+    res.smash.forEach(q => {
+        addSoulErasure(q.x, q.y, SOUL_ERASE_R, SOUL_ERASE_LIFE, 'blue');
+        spawnPerfectStars(area.x + q.x, area.y + q.y);
+    });
+    if (res.smash.length) applySoulErasures();
+    if (res.parry) {
+        if (sm.parryCd <= 0) {
+            addTP(SOUL_PARRY_TP);
+            playSfx('graze');
+            spawnPerfectStars(soul.x + 6, soul.y);
+            sm.parryCd = 10;
+        }
+        soulInvuln = Math.max(soulInvuln, SOUL_PARRY_INVULN);
+    }
+    if (res.heal) consumeGreenBullet(res.heal);
+}
+
+// Heals a random conscious party member and erases the whole touched green cluster (flood fill on hitCanvas).
+// The erasure follows the cluster while it lives, so a moving green bullet cannot heal twice.
+function consumeGreenBullet(pt) {
+    const W = hitCanvas.width, H = hitCanvas.height;
+    if (pt.x < 0 || pt.y < 0 || pt.x >= W || pt.y >= H) return;
+    const img = hitCtx.getImageData(0, 0, W, H).data;
+    const seen = new Uint8Array(W * H);
+    const isG = (x, y) => { const i = (y * W + x) * 4; return img[i + 3] >= 128 && isGreenBullet(img[i], img[i + 1], img[i + 2]); };
+    const stack = [pt.x, pt.y];
+    seen[pt.y * W + pt.x] = 1;
+    let minX = pt.x, maxX = pt.x, minY = pt.y, maxY = pt.y, n = 0;
+    while (stack.length && n < 8000) {
+        const y = stack.pop(), x = stack.pop();
+        n++;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        for (let k = 0; k < 4; k++) {
+            const nx = x + (k === 0) - (k === 1), ny = y + (k === 2) - (k === 3);
+            if (nx < 0 || ny < 0 || nx >= W || ny >= H || seen[ny * W + nx]) continue;
+            seen[ny * W + nx] = 1;
+            if (isG(nx, ny)) stack.push(nx, ny);
+        }
+    }
+    addSoulErasure((minX + maxX) / 2, (minY + maxY) / 2, Math.min(60, Math.hypot(maxX - minX, maxY - minY) / 2 + 4), 60, 'green', true);
+    applySoulErasures();
+    const alive = consciousParty();
+    if (alive.length) healMember(alive[Math.floor(Math.random() * alive.length)], GREEN_BULLET_HEAL);
+    playSfx('heal');
 }
 
 function soulBounds() {
@@ -2978,6 +3070,14 @@ function soulBounds() {
         minX: b.x + soul.radius + 4, maxX: b.x + b.w - soul.radius - 4,
         minY: b.y + soul.radius + 4, maxY: b.y + b.h - soul.radius - 4
     };
+}
+
+// y of each purple web line, evenly spaced inside the soul's bounds
+function purpleLineYs() {
+    const { minY, maxY } = soulBounds();
+    const n = Math.max(1, sm.webLines | 0);
+    if (n === 1) return [(minY + maxY) / 2];
+    return Array.from({ length: n }, (_, i) => minY + (maxY - minY) * i / (n - 1));
 }
 
 function moveSoul() {
@@ -3021,16 +3121,44 @@ function moveSoul() {
             return;
         }
         case 'orange': {
-            // keeps going the way it faces; a new arrow turns it
-            const dirs = [];
-            if (U) dirs.push([0, -1]);
-            if (D) dirs.push([0, 1]);
-            if (L) dirs.push([-1, 0]);
-            if (R) dirs.push([1, 0]);
-            const cur = sm.face;
-            if (dirs.length && !dirs.some(d => d[0] === cur[0] && d[1] === cur[1])) sm.face = dirs[0];
-            soul.x += sm.face[0] * spd; soul.y += sm.face[1] * spd;
-            clampX(); clampY();
+            // Deltarune Ch.5 orange: always faces right, Up/Down dodge, a little left/right play,
+            // Z/Enter dashes forward (smashes blue, parries everything else)
+            sm.face = [1, 0];
+            if (sm.dashCd > 0) sm.dashCd--;
+            const zNow = !!(keys['z'] || keys['enter']);
+            const press = zNow && !sm.dashPrev;
+            sm.dashPrev = zNow;
+            const homeMax = minX + (maxX - minX) * SOUL_DASH_HOME;
+            if (iy) { soul.y += iy * spd; clampY(); }
+            if (press && sm.dashCd <= 0 && sm.dashTimer <= 0) {
+                sm.dashTimer = SOUL_DASH_FRAMES; sm.dashCd = SOUL_DASH_CD; sm.parryCd = 0;
+            }
+            sm.dashing = sm.dashTimer > 0;
+            if (sm.dashing) {
+                sm.dashTimer--;
+                soul.x += SOUL_DASH_SPEED; clampX();
+                return;
+            }
+            if (soul.x > homeMax) soul.x = Math.max(homeMax, soul.x - 3);   // glide back after a dash
+            else if (ix) { soul.x = Math.min(homeMax, soul.x + ix * spd); clampX(); }
+            return;
+        }
+        case 'purple': {
+            // locked to horizontal web lines: Left/Right slide, tapping Up/Down hops one line
+            const ys = purpleLineYs();
+            if (sm.line < 0 || sm.line >= ys.length) {
+                sm.line = 0;
+                ys.forEach((y, k) => { if (Math.abs(y - soul.y) < Math.abs(ys[sm.line] - soul.y)) sm.line = k; });
+            }
+            const up = !!U, down = !!D;
+            if (up && !sm.upPrev && sm.line > 0) sm.line--;
+            if (down && !sm.downPrev && sm.line < ys.length - 1) sm.line++;
+            sm.upPrev = up; sm.downPrev = down;
+            sm.pvx += (ix * spd - sm.pvx) * 0.3;
+            if (Math.abs(sm.pvx) < 0.02) sm.pvx = 0;
+            soul.x += sm.pvx; clampX();
+            const dy = ys[sm.line] - soul.y;
+            soul.y = Math.abs(dy) < 0.5 ? ys[sm.line] : soul.y + dy * 0.35;
             return;
         }
         default: // red, yellow
@@ -3039,71 +3167,121 @@ function moveSoul() {
     }
 }
 
-// ----- yellow soul: shots -----
+// ----- yellow soul: shots (face right; tap = normal shot, hold >= SOUL_CHARGE_FRAMES = Big Shot) -----
 function updateSoulShots() {
-    if (sm.mode !== 'yellow') { sm.shots.length = 0; return; }
+    if (sm.mode !== 'yellow') { sm.shots.length = 0; sm.charge = 0; return; }
     const area = activeAttack && activeAttack.freeSoul ? attackArea() : arena;
     if (sm.cd > 0) sm.cd--;
-    if ((keys['z'] || keys['enter']) && sm.cd <= 0) {
-        sm.shots.push({ x: soul.x, y: soul.y - 9 });
-        sm.cd = SOUL_SHOT_COOLDOWN;
+    if (keys['z'] || keys['enter']) {
+        sm.charge = Math.min(sm.charge + 1, SOUL_CHARGE_FRAMES + 30);
+    } else if (sm.charge > 0) {
+        if (sm.charge >= SOUL_CHARGE_FRAMES) {
+            sm.shots.push({ x: soul.x + 10, y: soul.y, vx: SOUL_SHOT_SPEED, big: true });
+            sm.cd = SOUL_SHOT_COOLDOWN;
+        } else if (sm.cd <= 0 && sm.shots.length < SOUL_MAX_SHOTS) {
+            sm.shots.push({ x: soul.x + 8, y: soul.y, vx: SOUL_SHOT_SPEED, big: false });
+            sm.cd = SOUL_SHOT_COOLDOWN;
+        }
+        sm.charge = 0;
     }
     for (let i = sm.shots.length - 1; i >= 0; i--) {
         const s = sm.shots[i];
-        s.y -= SOUL_SHOT_SPEED;
-        if (s.y < area.y - 4) sm.shots.splice(i, 1);
+        s.x += s.vx;
+        if (s.x > area.x + area.w + 12) sm.shots.splice(i, 1);
     }
 }
 
+// Everything that hurts, except green (which heals)
 function isHurtColor(r, g, b) {
-    return (r > 230 && g > 230 && b > 230) || (r < 80 && g > 200 && b > 220) || (r > 220 && g > 100 && g < 190 && b < 80);
+    return (r > 230 && g > 230 && b > 230) || (r < 80 && g > 200 && b > 220) || (r > 220 && g > 100 && g < 190 && b < 80) || isBlueBullet(r, g, b);
 }
 
-function addSoulErasure(relX, relY) {
-    sm.erasures.push({ x: relX, y: relY, r: SOUL_ERASE_R, life: SOUL_ERASE_LIFE });
+// kind: 'blue' (shots / dash) or 'green' (eaten heal bullet) - an erasure only removes pixels of its own colour.
+// track: the circle re-centres on the matching pixels every frame (used for moving green bullets).
+function addSoulErasure(relX, relY, r = SOUL_ERASE_R, life = SOUL_ERASE_LIFE, kind = 'blue', track = false) {
+    sm.erasures.push({ x: relX, y: relY, r, life, kind, track });
+    if (sm.erasures.length > 48) sm.erasures.shift();
 }
 
 function applySoulErasures() {
     if (!sm.erasures.length) return;
-    hitCtx.save();
-    hitCtx.setTransform(1, 0, 0, 1, 0, 0);
-    hitCtx.globalCompositeOperation = 'destination-out';
-    hitCtx.fillStyle = '#000';
-    sm.erasures.forEach(e => { hitCtx.beginPath(); hitCtx.arc(e.x, e.y, e.r, 0, Math.PI * 2); hitCtx.fill(); });
-    hitCtx.restore();
+    const W = hitCanvas.width, H = hitCanvas.height;
+    const match = (kind, r, g, b) => kind === 'green' ? isGreenBullet(r, g, b) : isBlueBullet(r, g, b);
+
+    // tracked circles (green) follow the bullet they ate
+    sm.erasures.forEach(e => {
+        if (!e.track) return;
+        const R = Math.ceil(e.r + 8);
+        const tx = Math.max(0, Math.floor(e.x - R)), ty = Math.max(0, Math.floor(e.y - R));
+        const tw = Math.min(W - tx, R * 2), th = Math.min(H - ty, R * 2);
+        if (tw <= 0 || th <= 0) return;
+        const d = hitCtx.getImageData(tx, ty, tw, th).data;
+        let mnX = 1e9, mnY = 1e9, mxX = -1, mxY = -1;
+        for (let py = 0; py < th; py++) for (let px = 0; px < tw; px++) {
+            const i = (py * tw + px) * 4;
+            if (d[i + 3] && isGreenBullet(d[i], d[i + 1], d[i + 2]) && Math.hypot(tx + px - e.x, ty + py - e.y) <= R) {
+                if (tx + px < mnX) mnX = tx + px; if (tx + px > mxX) mxX = tx + px;
+                if (ty + py < mnY) mnY = ty + py; if (ty + py > mxY) mxY = ty + py;
+            }
+        }
+        if (mxX >= 0) { e.x = (mnX + mxX) / 2; e.y = (mnY + mxY) / 2; e.r = Math.min(60, Math.hypot(mxX - mnX, mxY - mnY) / 2 + 4); }
+    });
+
+    let ux0 = W, uy0 = H, ux1 = 0, uy1 = 0;
+    sm.erasures.forEach(e => {
+        ux0 = Math.min(ux0, Math.floor(e.x - e.r)); uy0 = Math.min(uy0, Math.floor(e.y - e.r));
+        ux1 = Math.max(ux1, Math.ceil(e.x + e.r));  uy1 = Math.max(uy1, Math.ceil(e.y + e.r));
+    });
+    ux0 = Math.max(0, ux0); uy0 = Math.max(0, uy0); ux1 = Math.min(W, ux1); uy1 = Math.min(H, uy1);
+    const uw = ux1 - ux0, uh = uy1 - uy0;
+    if (uw <= 0 || uh <= 0) return;
+    const img = hitCtx.getImageData(ux0, uy0, uw, uh), d = img.data;
+    sm.erasures.forEach(e => {
+        const ex0 = Math.max(ux0, Math.floor(e.x - e.r)), ex1 = Math.min(ux1, Math.ceil(e.x + e.r));
+        const ey0 = Math.max(uy0, Math.floor(e.y - e.r)), ey1 = Math.min(uy1, Math.ceil(e.y + e.r));
+        for (let y = ey0; y < ey1; y++) for (let x = ex0; x < ex1; x++) {
+            if (Math.hypot(x + 0.5 - e.x, y + 0.5 - e.y) > e.r) continue;
+            const i = ((y - uy0) * uw + (x - ux0)) * 4;
+            if (d[i + 3] && match(e.kind, d[i], d[i + 1], d[i + 2])) d[i + 3] = 0;
+        }
+    });
+    hitCtx.putImageData(img, ux0, uy0);
 }
 
-// A shot that touches any dangerous pixel is used up and wipes a small circle of them.
+// A shot that touches a BLUE pixel wipes a circle of blue pixels. Normal shots are used up by it;
+// Big Shots (bigger circle) pierce and keep going.
 // (Full-screen "advanced" attacks are not erased because the screen has no plain backdrop to show it on.)
 function shotsVsHitCanvas(area) {
     if (!sm.shots.length || (activeAttack && activeAttack.advanced)) return;
     for (let i = sm.shots.length - 1; i >= 0; i--) {
         const s = sm.shots[i];
         const rx = Math.round(s.x - area.x), ry = Math.round(s.y - area.y);
-        const x0 = Math.max(0, rx - 3), y0 = Math.max(0, ry - 6);
-        const w = Math.min(hitCanvas.width - x0, 7), h = Math.min(hitCanvas.height - y0, 12);
+        const hw = s.big ? 10 : 6, hh = s.big ? 10 : 3;
+        const x0 = Math.max(0, rx - hw), y0 = Math.max(0, ry - hh);
+        const w = Math.min(hitCanvas.width - x0, hw * 2 + 1), h = Math.min(hitCanvas.height - y0, hh * 2 + 1);
         if (w <= 0 || h <= 0) continue;
         const d = hitCtx.getImageData(x0, y0, w, h).data;
         let found = false;
         for (let p = 0; p < d.length; p += 4) {
-            if (d[p + 3] >= 128 && isHurtColor(d[p], d[p + 1], d[p + 2])) { found = true; break; }
+            if (d[p + 3] >= 128 && isBlueBullet(d[p], d[p + 1], d[p + 2])) { found = true; break; }
         }
         if (!found) continue;
-        addSoulErasure(rx, ry - 4);
+        addSoulErasure(rx + (s.big ? 6 : 4), ry, s.big ? SOUL_BIG_ERASE_R : SOUL_ERASE_R, SOUL_ERASE_LIFE, 'blue');
         applySoulErasures();
-        spawnPerfectStars(s.x, s.y - 4);
-        sm.shots.splice(i, 1);
+        spawnPerfectStars(s.x + 4, s.y);
+        if (!s.big) sm.shots.splice(i, 1);
     }
 }
 
+// Fallback built-in bullets are white, so shots only pop ones flagged blue
 function shotsVsBullets() {
     for (let i = sm.shots.length - 1; i >= 0; i--) {
         const s = sm.shots[i];
-        const j = bullets.findIndex(b => Math.hypot(b.x - s.x, b.y - (s.y - 4)) < b.size + 5);
+        const j = bullets.findIndex(b => b.blue && Math.hypot(b.x - (s.x + 4), b.y - s.y) < b.size + (s.big ? 10 : 5));
         if (j < 0) continue;
         spawnPerfectStars(bullets[j].x, bullets[j].y);
         bullets.splice(j, 1);
-        sm.shots.splice(i, 1);
+        if (!s.big) sm.shots.splice(i, 1);
     }
 }
 
@@ -3113,6 +3291,7 @@ function updateEnemyTurn() {
     moveSoul();
     updateSoulShots();
     if (sm.flash > 0) sm.flash--;
+    if (sm.parryCd > 0) sm.parryCd--;
     for (let i = sm.erasures.length - 1; i >= 0; i--) if (--sm.erasures[i].life <= 0) sm.erasures.splice(i, 1);
 
     if (soulInvuln > 0) soulInvuln--;
@@ -3131,6 +3310,7 @@ function updateEnemyTurn() {
         hitCtx.clearRect(0, 0, hitCanvas.width, hitCanvas.height);
         kfDrawScene(hitCtx, kf, tick, { hit: true });
         const res = scanHitCanvas();
+        applyScanEffects(res);
         if (soulInvuln <= 0 && res.hit) {
             const attacker = activeEnemies()[0];
             damageParty(attacker ? attacker.target : null, activeAttack.damage);
@@ -3153,6 +3333,7 @@ function updateEnemyTurn() {
         }
 
         const res = checkAttackPixels(curFrame.canvas);
+        applyScanEffects(res);
         if (soulInvuln <= 0 && res.hit) {
             const attacker = activeEnemies()[0];
             damageParty(attacker ? attacker.target : null, activeAttack.damage);
@@ -3163,7 +3344,11 @@ function updateEnemyTurn() {
         }
     } else {
         // Mode B: Fallback built-in aimed bullets (when no GIF attack is active)
-        if (enemyTurnTimer % 50 === 0 && enemyTurnTimer > 60) {
+        // (the timer can drop by fractions when grazing, so spawn on crossing a 50-frame band instead of on '% 50')
+        const band = Math.floor(enemyTurnTimer / 50);
+        const crossed = sm.band !== undefined && band < sm.band;
+        sm.band = band;
+        if (crossed && band >= 2) {
             activeEnemies().forEach(e => {
                 const angle = Math.atan2(soul.y - (e.y + 20), soul.x - e.x);
                 bullets.push({ x: e.x, y: e.y + 20, vx: Math.cos(angle) * 1.5, vy: Math.sin(angle) * 1.5, size: 6, target: e.target });
@@ -3195,9 +3380,14 @@ function updateEnemyTurn() {
         }
     }
 
-    if (grazing && !soulGrazing) playSfx('graze');
+    // Grazing shortens the turn - but not while invulnerable or in the last 10 frames
+    if (soulInvuln > 0 || enemyTurnTimer <= 10) grazing = false;
+    if (grazing) {
+        if (!soulGrazing) { playSfx('graze'); enemyTurnTimer -= 1; }
+        else enemyTurnTimer -= 0.5;
+        addTP(0.125);
+    }
     soulGrazing = grazing;
-    if (grazing) addTP(0.125);
 
     if (enemyTurnTimer <= 0) endEnemyTurn();
 }
@@ -4001,11 +4191,13 @@ function drawBattleArena() {
     // With a screen-wide soul there is no box to draw
     if (currentState === STATES.ENEMY_TURN && activeAttack && activeAttack.freeSoul) {
         drawAdvancedAttack();
+        if (currentState === STATES.ENEMY_TURN && sm.mode === 'purple') drawPurpleWeb();
         drawSoul();
         return;
     }
     ctx.fillStyle = '#000000';
     ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
+    if (currentState === STATES.ENEMY_TURN && sm.mode === 'purple') drawPurpleWeb();
 
     const kfa = currentState === STATES.ENEMY_TURN && activeAttack && activeAttack.kf ? activeAttack : null;
     if (kfa && kfa.kf.clip) drawKeyframeAttack(kfa, true);
@@ -4049,6 +4241,20 @@ function drawBattleArena() {
     drawSoul();
 }
 
+function drawPurpleWeb() {
+    const b = activeAttack && activeAttack.freeSoul ? attackArea() : arena;
+    ctx.save();
+    ctx.lineWidth = 2;
+    purpleLineYs().forEach((y, i) => {
+        ctx.strokeStyle = i === sm.line ? SOUL_COLORS.purple : 'rgba(208, 0, 255, 0.55)';
+        ctx.beginPath();
+        ctx.moveTo(b.x + 2, Math.round(y) + 0.5);
+        ctx.lineTo(b.x + b.w - 2, Math.round(y) + 0.5);
+        ctx.stroke();
+    });
+    ctx.restore();
+}
+
 function drawKeyframeAttack(a, clip) {
     ctx.save();
     if (clip) {
@@ -4074,7 +4280,7 @@ function soulSpriteAngle() {
             const g = GRAVITY_DIRS[sm.gravity];
             return Math.atan2(g[1], g[0]) - Math.PI / 2;
         }
-        case 'yellow': return -Math.PI / 2;
+        case 'yellow': return 0;
         case 'orange': return Math.atan2(sm.face[1], sm.face[0]);
         default: return 0;
     }
@@ -4095,15 +4301,41 @@ function drawSoulSprite(mode, x, y, angle) {
     ctx.restore();
 }
 
+// Paints the destroyed pixels black again, but only those of the erasure's own colour (blue / green),
+// so a hole never hides a bullet that still hurts.
 function drawSoulErasures() {
     if (!sm.erasures.length || (activeAttack && activeAttack.advanced)) return;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(arena.x + 2, arena.y + 2, arena.w - 4, arena.h - 4);
-    ctx.clip();
-    ctx.fillStyle = '#000000';
-    sm.erasures.forEach(e => { ctx.beginPath(); ctx.arc(arena.x + e.x, arena.y + e.y, e.r, 0, Math.PI * 2); ctx.fill(); });
-    ctx.restore();
+    const t = ctx.getTransform();
+    const cx0 = arena.x + 2, cy0 = arena.y + 2, cx1 = arena.x + arena.w - 2, cy1 = arena.y + arena.h - 2;
+    let ux0 = Infinity, uy0 = Infinity, ux1 = -Infinity, uy1 = -Infinity;
+    sm.erasures.forEach(e => {
+        ux0 = Math.min(ux0, arena.x + e.x - e.r); uy0 = Math.min(uy0, arena.y + e.y - e.r);
+        ux1 = Math.max(ux1, arena.x + e.x + e.r); uy1 = Math.max(uy1, arena.y + e.y + e.r);
+    });
+    ux0 = Math.max(ux0, cx0); uy0 = Math.max(uy0, cy0); ux1 = Math.min(ux1, cx1); uy1 = Math.min(uy1, cy1);
+    if (ux1 <= ux0 || uy1 <= uy0) return;
+    const dx0 = Math.max(0, Math.floor(ux0 * t.a + t.e)), dy0 = Math.max(0, Math.floor(uy0 * t.d + t.f));
+    const dx1 = Math.min(canvas.width, Math.ceil(ux1 * t.a + t.e)), dy1 = Math.min(canvas.height, Math.ceil(uy1 * t.d + t.f));
+    const dw = dx1 - dx0, dh = dy1 - dy0;
+    if (dw <= 0 || dh <= 0) return;
+    const img = ctx.getImageData(dx0, dy0, dw, dh), d = img.data;
+    sm.erasures.forEach(e => {
+        const ex0 = Math.max(dx0, Math.floor((arena.x + e.x - e.r) * t.a + t.e)), ex1 = Math.min(dx1, Math.ceil((arena.x + e.x + e.r) * t.a + t.e));
+        const ey0 = Math.max(dy0, Math.floor((arena.y + e.y - e.r) * t.d + t.f)), ey1 = Math.min(dy1, Math.ceil((arena.y + e.y + e.r) * t.d + t.f));
+        for (let y = ey0; y < ey1; y++) {
+            const vy = (y + 0.5 - t.f) / t.d - arena.y;
+            if (vy + arena.y < cy0 || vy + arena.y > cy1) continue;
+            for (let x = ex0; x < ex1; x++) {
+                const vx = (x + 0.5 - t.e) / t.a - arena.x;
+                if (vx + arena.x < cx0 || vx + arena.x > cx1 || Math.hypot(vx - e.x, vy - e.y) > e.r) continue;
+                const i = ((y - dy0) * dw + (x - dx0)) * 4;
+                const r = d[i], g = d[i + 1], b = d[i + 2];
+                const m = e.kind === 'green' ? (g > r + 60 && g > b + 60) : (b > r + 40 && b > g + 30);
+                if (m) { d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 255; }
+            }
+        }
+    });
+    ctx.putImageData(img, dx0, dy0);
 }
 
 function drawSoulShield() {
@@ -4120,10 +4352,20 @@ function drawSoulShield() {
 
 function drawSoulShots() {
     sm.shots.forEach(s => {
-        ctx.fillStyle = '#ffff00';
-        ctx.fillRect(Math.round(s.x) - 2, Math.round(s.y) - 8, 4, 10);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(Math.round(s.x) - 1, Math.round(s.y) - 7, 2, 7);
+        const x = Math.round(s.x), y = Math.round(s.y);
+        if (s.big) {
+            ctx.fillStyle = 'rgba(255, 255, 0, 0.35)';
+            ctx.fillRect(x - 20, y - 4, 14, 8);                       // trail
+            ctx.fillStyle = '#ffff00';
+            ctx.beginPath(); ctx.ellipse(x, y, 10, 8, 0, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath(); ctx.ellipse(x + 1, y, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
+        } else {
+            ctx.fillStyle = '#ffff00';
+            ctx.fillRect(x - 5, y - 2, 10, 4);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(x - 4, y - 1, 7, 2);
+        }
     });
 }
 
@@ -4136,7 +4378,27 @@ function drawSoul() {
         ctx.arc(soul.x, soul.y, 13, 0, Math.PI * 2);
         ctx.stroke();
     }
-    if (sm.mode === 'yellow') drawSoulShots();
+    if (sm.mode === 'yellow') {
+        drawSoulShots();
+        if (sm.charge > 5) {                                            // charging glow
+            const p = Math.min(1, sm.charge / SOUL_CHARGE_FRAMES);
+            const pulse = sm.charge >= SOUL_CHARGE_FRAMES ? 0.5 + 0.5 * Math.sin(sm.charge * 0.6) : 0;
+            const rad = 8 + 12 * p + pulse * 3;
+            const gr = ctx.createRadialGradient(soul.x, soul.y, 2, soul.x, soul.y, rad);
+            gr.addColorStop(0, `rgba(255, 255, 160, ${0.35 + 0.45 * p})`);
+            gr.addColorStop(1, 'rgba(255, 255, 0, 0)');
+            ctx.fillStyle = gr;
+            ctx.beginPath(); ctx.arc(soul.x, soul.y, rad, 0, Math.PI * 2); ctx.fill();
+        }
+    }
+    if (sm.mode === 'orange' && sm.dashing) {                           // dash afterimages
+        ctx.save();
+        for (let k = 3; k >= 1; k--) {
+            ctx.globalAlpha = 0.18 * (4 - k);
+            drawSoulSprite('orange', soul.x - k * 6, soul.y, 0);
+        }
+        ctx.restore();
+    }
     if (soulInvuln <= 0 || soulInvuln % 16 < 8) drawSoulSprite(sm.mode, soul.x, soul.y, soulSpriteAngle());
     if (sm.mode === 'green') drawSoulShield();
 }
@@ -5292,7 +5554,7 @@ Promise.all([
     // KEYFRAME STUDIO: objects + keyframes + timeline (replaces the frame painter)
     // ========================================================================
     const KF_LBL_W = 92;
-    const KF_KIND_LABEL = { white: 'White (hurts)', cyan: 'Cyan (hurts if moving)', orange: 'Orange (hurts if still)', warn: 'Red (warning only)' };
+    const KF_KIND_LABEL = { white: 'White (hurts)', cyan: 'Cyan (hurts if moving)', orange: 'Orange (hurts if still)', blue: 'Blue (hurts; only Yellow shots / Orange dash destroy it)', green: 'Green (heals a party member)', warn: 'Red (warning only)' };
     const kfEsc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const kfRound = v => Math.round(v * 100) / 100;
     const kfInt = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
@@ -5683,7 +5945,7 @@ Promise.all([
     // Spawner patterns -> keyframe objects (straight ones are compressed with Repeat)
     function kfFromEmitters(ems, total, w, h) {
         const out = [];
-        const kind = c => ({ '#ffffff': 'white', '#00f0ff': 'cyan', '#ff8c00': 'orange', '#ff0000': 'warn' })[String(c).toLowerCase()] || 'white';
+        const kind = c => ({ '#ffffff': 'white', '#00f0ff': 'cyan', '#ff8c00': 'orange', '#0040ff': 'blue', '#00ff00': 'green', '#ff0000': 'warn' })[String(c).toLowerCase()] || 'white';
         for (let idx = 0; idx < ems.length; idx++) {
             const em = ems[idx];
             const spiral = em.pattern === 'spiral', sine = em.pattern === 'sine';
@@ -6277,6 +6539,10 @@ Promise.all([
                             <select id="atk-soul" title="Soul mode for this attack">${SOUL_MODES.map(m => `<option value="${m}" ${soulModeOf(curMeta) === m ? 'selected' : ''}>${m.toUpperCase()}</option>`).join('')}</select>
                             <select id="atk-grav" title="Gravity direction (blue soul only)">${Object.keys(GRAVITY_DIRS).map(g => `<option value="${g}" ${gravityOf(curMeta) === g ? 'selected' : ''}>${g}</option>`).join('')}</select>
                         </div>
+                        ${soulModeOf(curMeta) === 'purple' ? `<div class="dtm-field">
+                            <label>Web Lines</label>
+                            <input type="number" id="atk-web" min="1" max="9" step="1" value="${webLinesOf(curMeta)}" title="Horizontal web lines (purple soul)">
+                        </div>` : ''}
                     </div>
                 ` : `
                     <div style="display:flex; gap:8px; align-items:center; padding:6px; border:1px dashed #444;">
@@ -6376,7 +6642,13 @@ Promise.all([
                     syncRuntimeToConfig();
                 };
                 colAttacks.querySelector('#atk-dlg').oninput = e => { curMeta.dialogue = e.target.value; };
-                colAttacks.querySelector('#atk-soul').onchange = e => { curMeta.soulMode = e.target.value; };
+                colAttacks.querySelector('#atk-soul').onchange = e => {
+                    const wasPurple = soulModeOf(curMeta) === 'purple';
+                    curMeta.soulMode = e.target.value;
+                    if (wasPurple !== (e.target.value === 'purple')) renderTabDockBase();   // show / hide Web Lines
+                };
+                const webInput = colAttacks.querySelector('#atk-web');
+                if (webInput) webInput.oninput = e => { curMeta.webLines = webLinesOf({ webLines: e.target.value }); };
                 colAttacks.querySelector('#atk-grav').onchange = e => { curMeta.gravity = e.target.value; };
             } else {
                 colAttacks.querySelector('#empty-open-bm').onclick = () => toggleBulletMaker(true);
@@ -6827,7 +7099,7 @@ Promise.all([
             freeSoul: false, warn: true, redShowing: false,
             sound: meta.sound || '', bossAnim: meta.boss_anim || '',
             dialogue: meta.dialogue || '', swoon: meta.swoon === true,
-            soulMode: soulModeOf(meta), gravity: gravityOf(meta)
+            soulMode: soulModeOf(meta), gravity: gravityOf(meta), webLines: webLinesOf(meta)
         };
         targetArena.w = activeAttack.boxW;
         targetArena.h = activeAttack.boxH;
@@ -6907,6 +7179,7 @@ Promise.all([
             if (m.soul) out.push(`soul = ${m.soul}`);
             if (m.soulMode && m.soulMode !== 'red') out.push(`soulMode = ${m.soulMode}`);
             if (m.soulMode === 'blue' && m.gravity && m.gravity !== 'down') out.push(`gravity = ${m.gravity}`);
+            if (m.soulMode === 'purple') out.push(`webLines = ${webLinesOf(m)}`);
             if (m.warn !== undefined) out.push(`warn = ${m.warn}`);
             if (m.sound) out.push(`sound = ${m.sound}`);
             if (m.boss_anim) out.push(`boss_anim = ${m.boss_anim}`);
