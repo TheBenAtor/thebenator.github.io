@@ -3170,7 +3170,7 @@ function moveSoul() {
         case 'orange': {
             // Deltarune Ch.5 orange: locked X-axis, Up/Down dodge only;
             // Z/Enter dashes in place and accelerates the incoming attack scroll speed
-            sm.face =;
+            sm.face = new Array(1, 0);
             if (sm.dashCd > 0) sm.dashCd--;
             const zNow = !!(keys['z'] || keys['enter']);
             const press = zNow && !sm.dashPrev;
