@@ -1767,11 +1767,11 @@ const soul = { x: 320, y: 190, radius: 6, speed: 1.5 };
 //           sense here because the soul is always moving)
 // Sprites: GAME/ASSETS/soul/<mode>.png (16x16). Missing sprites fall back to a drawn heart.
 // ============================================================================
-const SOUL_MODES = ['red', 'blue', 'green', 'yellow', 'orange', 'purple'];
+const const SOUL_MODES = ['red', 'blue', 'green', 'yellow', 'orange', 'purple'];
 const SOUL_COLORS = { red: '#ff0000', blue: '#0060ff', green: '#00c800', yellow: '#ffff00', orange: '#ff9900', purple: '#d000ff' };
 const SOUL_SPRITE_BASE = ASSET_BASE + 'soul/';
 const SOUL_SPRITE_SIZE = 16;
-const SOUL_GRAVITY = 0.13, SOUL_JUMP = 3.3, SOUL_FALL_MAX = 4.2;
+const SOUL_JUMP = 3.0, SOUL_FALL_MAX = 4.0;
 const SOUL_SHIELD_DIST = 13, SOUL_SHIELD_HALF = 15, SOUL_SHIELD_REACH = 20;
 const SOUL_SHOT_SPEED = 5, SOUL_SHOT_COOLDOWN = 10, SOUL_ERASE_R = 11, SOUL_ERASE_LIFE = 24;
 const SOUL_CHARGE_FRAMES = 35, SOUL_BIG_ERASE_R = 20, SOUL_MAX_SHOTS = 3;     // yellow: hold >= 35 frames for a Big Shot
@@ -1779,8 +1779,8 @@ const SOUL_DASH_FRAMES = 12, SOUL_DASH_CD = 28, SOUL_DASH_SPEED = 8, SOUL_DASH_R
 const SOUL_PARRY_TP = 4, SOUL_PARRY_INVULN = 20;
 const SOUL_ORANGE_CHARGE_FRAMES = 30;                                           // orange: hold >= 30 frames for charged dash
 const GREEN_BULLET_HEAL = 10;                                                  // green bullet pixels heal this much
-const GRAVITY_DIRS = { down: [0, 1], up: [0, -1], left: [-1, 0], right: [1, 0] };
-const SHIELD_DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+const GRAVITY_DIRS = { down:, up: [0, -1], left: [-1, 0], right: [1, 0] };
+const SHIELD_DIRS = { up: [0, -1], down:, left: [-1, 0], right: [1, 0] };
 
 const soulSprites = {};
 SOUL_MODES.forEach(mode => {
@@ -3225,9 +3225,18 @@ function moveSoul() {
             // walk along the floor, jump by pushing against gravity
             if (vertical) { soul.x += ix * spd; clampX(); } else { soul.y += iy * spd; clampY(); }
             const against = ix * g[0] + iy * g[1] < 0;
+
             if (sm.ground && against) { sm.fv = -SOUL_JUMP; sm.ground = false; }
-            else if (!against && sm.fv < -1) sm.fv = -1;          // let go early = short hop
-            sm.fv = Math.min(SOUL_FALL_MAX, sm.fv + SOUL_GRAVITY);
+            else if (!against && sm.fv < -0.5) sm.fv = -0.5;        // let go early = short hop
+
+            // Undertale's 5-tier gravity curve (scaled for 60 FPS)
+            let grav = 0;
+            if (sm.fv <= -2.0) grav = 0.05;
+            else if (sm.fv <= -0.5) grav = 0.125;
+            else if (sm.fv <= 0.25) grav = 0.05;
+            else if (sm.fv < SOUL_FALL_MAX) grav = 0.15;
+
+            sm.fv = Math.min(SOUL_FALL_MAX, sm.fv + grav);
             soul.x += g[0] * sm.fv; soul.y += g[1] * sm.fv;
             const beforeX = soul.x, beforeY = soul.y;
             clampX(); clampY();
