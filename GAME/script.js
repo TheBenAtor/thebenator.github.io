@@ -952,7 +952,20 @@ function parseEncounterIni(rawText) {
         }
 
         currentObj[key] = parseScalar(val);
+    }
 
+    // Older files stored the sliding track under the yellow soul; move those attacks to orange
+    for (const m of Object.values(cfg.attackMeta)) {
+        if (String(m.soulMode || '').toLowerCase() !== 'yellow') continue;
+        try {
+            const raw = m.kfData || (m.kf ? JSON.parse(String(m.kf)) : null);
+            const md = raw && raw.modeData;
+            const oldRows = md && md.yellow && Array.isArray(md.yellow.rows) ? md.yellow.rows : null;
+            const hasOrange = md && md.orange && Array.isArray(md.orange.rows) && md.orange.rows.length;
+            const hasTargets = md && md.yellow && Array.isArray(md.yellow.targets) && md.yellow.targets.length;
+            if (oldRows && oldRows.length && !hasOrange && !hasTargets) m.soulMode = 'orange';
+        } catch (_) { /* ignore broken data */ }
+    }
     cfg.phases.sort((a, b) => a.num - b.num);
     return cfg;
 }
@@ -2713,6 +2726,7 @@ async function prepareEnemyTurnImpl() {
         dialogue: meta.dialogue || '',
         swoon: meta.swoon === true,
         soulMode: soulModeOf(meta),
+        green8Way: green8WayOf(meta),
         gravity: gravityOf(meta),
         webLines: webLinesOf(meta)
     } : null;
@@ -2819,10 +2833,16 @@ function beginEnemyTurnBullets() {
 // Nothing is baked into frames: shapes and sprites are drawn live at full resolution, they can
 // travel anywhere on screen (outside the box too), and hits are tested against the same scene.
 // ============================================================================
-const KF_COLORS = { white: '#ffffff', cyan: '#00f0ff', orange: '#ff8c00', blue: '#0040ff', green: '#00ff00', warn: '#ff0000' };
+// All destructible things are dark blue #0000ff (yellow shots and the orange dash destroy them)
+const KF_COLORS = { white: '#ffffff', cyan: '#00f0ff', orange: '#ff8c00', blue: '#0000ff', green: '#00ff00', warn: '#ff0000' };
 const KF_EASES = ['linear', 'in', 'out', 'inout', 'step'];
 const KF_SHAPES = ['circle', 'rect', 'sprite'];
 const isKfMeta = m => !!m && String(m.mode || '').toLowerCase() === 'keyframe';
+
+// Extra data owned by the soul-mode editors (all optional, kept inside the keyframe data).
+function kfEmptyModeData() {
+    return { blue: { platforms: [] }, green: { speed: 45, notes: [] }, orange: { rows: [] }, yellow: { targets: [] } };
+}
 
 function kfNormalize(raw) {
     const num = (v, d) => (Number.isFinite(Number(v)) && v !== '' && v !== null) ? Number(v) : d;
@@ -2851,9 +2871,48 @@ function kfNormalize(raw) {
             sprite: String(o.sprite || ''), fps: clamp(num(o.fps, 10), 1, 60),
             harm: o.harm !== false, hs: clamp(num(o.hs, 1), 0.05, 3),
             rep: clamp(Math.round(num(o.rep, 1)), 1, 60), repDt: clamp(Math.round(num(o.repDt, 0)), 0, 3600),
-            smooth: !!o.smooth, keys
+            smooth: !!o.smooth, track: clamp(Math.round(num(o.track, -1)), -1, 8), keys
         });
     });
+    // Soul-mode editor data
+    const md = (raw && raw.modeData && typeof raw.modeData === 'object') ? raw.modeData : {};
+    const mb = (md.blue && typeof md.blue === 'object') ? md.blue : {};
+    const mg = (md.green && typeof md.green === 'object') ? md.green : {};
+    const mo = (md.orange && typeof md.orange === 'object') ? md.orange : {};
+    const my = (md.yellow && typeof md.yellow === 'object') ? md.yellow : {};
+    // Older files stored the sliding track under yellow.rows; keep them working
+    const trackRows = Array.isArray(mo.rows) ? mo.rows : (Array.isArray(my.rows) ? my.rows : []);
+    kf.modeData = {
+        blue: {
+            platforms: (Array.isArray(mb.platforms) ? mb.platforms : []).slice(0, 40).filter(Boolean).map(p => ({
+                x: clamp(Math.round(num(p.x, 0)), -600, 1200), y: clamp(Math.round(num(p.y, 0)), -600, 1200),
+                w: clamp(Math.round(num(p.w, 60)), 4, 600), h: clamp(Math.round(num(p.h, 10)), 2, 245)
+            }))
+        },
+        green: {
+            speed: clamp(Math.round(num(mg.speed, 45)), 5, 300),
+            notes: (Array.isArray(mg.notes) ? mg.notes : []).slice(0, 500).filter(Boolean).map(n => ({
+                t: Math.max(0, Math.round(num(n.t, 0))), dir: SHIELD_DIRS[n.dir] ? n.dir : 'up'
+            })).sort((a, b) => a.t - b.t)
+        },
+        orange: {
+            rows: trackRows.slice(0, 20).filter(Boolean).map(r => ({
+                y: clamp(Math.round(num(r.y, 90)), -600, 1200), h: clamp(Math.round(num(r.h, 16)), 4, 245),
+                speed: clamp(Math.round(num(r.speed, -2) * 100) / 100, -30, 30),
+                segments: (Array.isArray(r.segments) ? r.segments : []).slice(0, 80).filter(Boolean).map(s => ({
+                    x: Math.round(num(s.x, 0)), w: clamp(Math.round(num(s.w, 40)), 4, 600), blue: !!s.blue
+                }))
+            }))
+        },
+        yellow: {
+            targets: (Array.isArray(my.targets) ? my.targets : []).slice(0, 80).filter(Boolean).map(t => ({
+                shape: t.shape === 'rect' ? 'rect' : 'circle',
+                x: clamp(Math.round(num(t.x, 0)), -600, 1200), y: clamp(Math.round(num(t.y, 0)), -600, 1200),
+                r: clamp(Math.round(num(t.r, 8)), 1, 300), w: clamp(Math.round(num(t.w, 20)), 4, 600), h: clamp(Math.round(num(t.h, 20)), 4, 600),
+                vx: clamp(Math.round(num(t.vx, 0) * 100) / 100, -30, 30), vy: clamp(Math.round(num(t.vy, 0) * 100) / 100, -30, 30)
+            }))
+        }
+    };
     return kf;
 }
 
@@ -2913,12 +2972,34 @@ function kfSilhouette(kf, file, idx, fr, col) {
 // opt.hit: draw only what can hurt, as flat danger colours, for the collision scan.
 function kfDrawScene(c, kf, tick, opt = {}) {
     const hit = !!opt.hit, sprites = opt.sprites || kf.sprites || {};
+    const md = kf.modeData || {};
+    const boxW = opt.boxW || (activeAttack ? activeAttack.boxW : arena.w) || 180;
+    const boxH = opt.boxH || (activeAttack ? activeAttack.boxH : arena.h) || 150;
+    // Blue soul platforms (solid floors; drawn here, blocked in moveSoul)
+    if (!hit) {
+        for (const p of ((md.blue && md.blue.platforms) || [])) {
+            c.save();
+            c.fillStyle = '#3a4a8a';
+            c.fillRect(p.x, p.y, p.w, p.h);
+            c.strokeStyle = '#9fb4ff';
+            c.lineWidth = 1.5;
+            c.strokeRect(p.x + 0.75, p.y + 0.75, p.w - 1.5, p.h - 1.5);
+            c.restore();
+        }
+    }
     for (const o of kf.objects) {
         if (hit && (!o.harm || o.color === 'warn')) continue;
         for (let i = 0; i < o.rep; i++) {
             if (kf._broken && kf._broken.has(o.id + ':' + i)) continue;
             const lt = tick - i * o.repDt;
-            const st = kfSample(o, lt);
+            let st = kfSample(o, lt);
+            // Purple soul: objects bound to a web line follow that line's y
+            if (st && o.track >= 0 && opt.purple) {
+                const n = Math.max(1, opt.webLines || 3);
+                const lo = soul.radius + 4, hi = boxH - soul.radius - 4;
+                const ly = n === 1 ? (lo + hi) / 2 : lo + (hi - lo) * Math.min(o.track, n - 1) / (n - 1);
+                st = { ...st, y: ly };
+            }
             if (!st || (hit && st.a < 0.5)) continue;
             c.save();
             c.translate(st.x, st.y);
@@ -2946,6 +3027,27 @@ function kfDrawScene(c, kf, tick, opt = {}) {
                 c.arc(0, 0, o.r, 0, Math.PI * 2);
                 c.fill();
             }
+            c.restore();
+        }
+    }
+    // Green soul chart: notes travel toward the middle of the box, from the side the shield must face
+    // (their hit is judged by shield direction in updateEnemyTurn, so they are not drawn into the hit canvas)
+    const notes = (md.green && md.green.notes) || [];
+    if (!hit && notes.length) {
+        const speed = (md.green && md.green.speed) || 45;
+        const cx = boxW / 2, cy = boxH / 2, D = Math.hypot(boxW, boxH) / 2 + 24;
+        for (const n of notes) {
+            const u = 0.5 + (tick - n.t) / speed;
+            if (u < 0 || u > 1) continue;
+            const v = SHIELD_DIRS[n.dir] || SHIELD_DIRS.up;
+            const x = cx + v[0] * (2 * u - 1) * D;
+            const y = cy + v[1] * (2 * u - 1) * D;
+            c.save();
+            c.beginPath();
+            c.arc(x, y, 5, 0, Math.PI * 2);
+            c.fillStyle = '#ffffff';
+            if (hit) c.fill();
+            else { c.fill(); c.strokeStyle = '#3a7bd5'; c.lineWidth = 2; c.stroke(); }
             c.restore();
         }
     }
@@ -3004,7 +3106,7 @@ function checkAttackPixels(frameCanvas) {
 }
 
 // Bullet colour tests (hitCanvas holds flat colours)
-const isBlueBullet  = (r, g, b) => r < 60 && g < 100 && b > 200;   // #0040ff: hurts, only shots / dash destroy it
+const isBlueBullet  = (r, g, b) => r < 60 && g < 100 && b > 200;   // #0000ff: dark blue, hurts; only yellow shots / orange dash destroy it
 const isGreenBullet = (r, g, b) => r < 80 && g > 200 && b < 80;    // #00ff00: heals once, then is eaten
 
 // Looks for danger colours around the soul in whatever is currently on hitCanvas.
@@ -3281,13 +3383,9 @@ function moveSoul() {
 
     switch (sm.mode) {
         case 'green': {
-            // the soul stays put; the newest arrow turns the shield
-            const held = [];
-            if (U) held.push('up');
-            if (D) held.push('down');
-            if (L) held.push('left');
-            if (R) held.push('right');
-            if (held.length && !held.includes(sm.shield)) sm.shield = held[0];
+            // the soul stays put; the newest arrow turns the shield (8-way with green8Way)
+            const dir = shieldDirForVec(ix, iy, sm.green8Way);
+            if (dir) sm.shield = dir;
             return;
         }
         case 'blue': {
@@ -3308,21 +3406,40 @@ function moveSoul() {
             else if (sm.fv < SOUL_FALL_MAX) grav = 0.15;
 
             sm.fv = Math.min(SOUL_FALL_MAX, sm.fv + grav);
-            soul.x += g[0] * sm.fv; soul.y += g[1] * sm.fv;
             const beforeX = soul.x, beforeY = soul.y;
+            const wantX = beforeX + g[0] * sm.fv, wantY = beforeY + g[1] * sm.fv;
+            soul.x = wantX; soul.y = wantY;
             clampX(); clampY();
-            const hitFloor = (g[1] === 1 && soul.y < beforeY) || (g[1] === -1 && soul.y > beforeY) ||
-                             (g[0] === 1 && soul.x < beforeX) || (g[0] === -1 && soul.x > beforeX);
-            const hitCeil  = (g[1] === 1 && soul.y > beforeY) || (g[1] === -1 && soul.y < beforeY) ||
-                             (g[0] === 1 && soul.x > beforeX) || (g[0] === -1 && soul.x < beforeX);
+            const hitFloor = (g[1] === 1 && soul.y < wantY) || (g[1] === -1 && soul.y > wantY) ||
+                             (g[0] === 1 && soul.x < wantX) || (g[0] === -1 && soul.x > wantX);
+            const hitCeil  = (g[1] === 1 && soul.y > wantY) || (g[1] === -1 && soul.y < wantY) ||
+                             (g[0] === 1 && soul.x > wantX) || (g[0] === -1 && soul.x < wantX);
             if (hitFloor) { sm.fv = 0; sm.ground = true; }
             else { sm.ground = false; if (hitCeil && sm.fv < 0) sm.fv = 0; }
+
+            // Blue editor platforms: land on top (gravity down) or on the underside (gravity up)
+            const plats = (activeAttack && activeAttack.kf && activeAttack.kf.modeData && activeAttack.kf.modeData.blue && activeAttack.kf.modeData.blue.platforms) || [];
+            if (vertical && plats.length && sm.fv >= 0) {
+                const R = soul.radius;
+                for (const p of plats) {
+                    const px0 = arena.x + p.x, px1 = px0 + p.w;
+                    if (soul.x + R <= px0 || soul.x - R >= px1) continue;
+                    const py0 = arena.y + p.y, py1 = py0 + p.h;
+                    if (g[1] === 1) {
+                        const top = py0 - R;
+                        if (beforeY <= top + 0.01 && wantY >= top) { soul.y = top; sm.fv = 0; sm.ground = true; break; }
+                    } else if (g[1] === -1) {
+                        const under = py1 + R;
+                        if (beforeY >= under - 0.01 && wantY <= under) { soul.y = under; sm.fv = 0; sm.ground = true; break; }
+                    }
+                }
+            }
             return;
         }
         case 'orange': {
             // Deltarune Ch.5 orange: dead center X-axis, Up/Down dodge only;
             // Hold Z/Enter to charge, release to dash and accelerate attack scroll speed
-            sm.face = new Array(1, 0);
+            sm.face = [1, 0];
             if (sm.dashCd > 0) sm.dashCd--;
             if (iy) { soul.y += iy * spd; clampY(); }
 
@@ -3516,9 +3633,18 @@ function updateEnemyTurn() {
         }
         hitCtx.setTransform(1, 0, 0, 1, 0, 0);
         hitCtx.clearRect(0, 0, hitCanvas.width, hitCanvas.height);
-        kfDrawScene(hitCtx, kf, tick, { hit: true });
+        kfDrawScene(hitCtx, kf, tick, { hit: true, boxW: hitCanvas.width, boxH: hitCanvas.height, purple: activeAttack.soulMode === 'purple', webLines: activeAttack.webLines });
         const res = scanHitCanvas();
         applyScanEffects(res);
+        // Green chart notes: face the shield toward the arrow to block, otherwise the note hurts
+        if (sm.mode === 'green') {
+            const chartNotes = (kf.modeData && kf.modeData.green && kf.modeData.green.notes) || [];
+            for (const n of chartNotes) {
+                if (Math.round(n.t) !== tick) continue;
+                if (sm.shield === effectiveNoteDir(n.dir, sm.green8Way)) { sm.flash = 6; res.graze = true; }
+                else res.hit = true;
+            }
+        }
         if (soulInvuln <= 0 && res.hit) {
             const attacker = activeEnemies()[0];
             damageParty(attacker ? attacker.target : null, activeAttack.damage);
@@ -4471,7 +4597,7 @@ function drawKeyframeAttack(a, clip) {
         ctx.clip();
     }
     ctx.translate(arena.x, arena.y);
-    kfDrawScene(ctx, a.kf, a.kfTick);
+    kfDrawScene(ctx, a.kf, a.kfTick, { boxW: a.boxW, boxH: a.boxH, purple: a.soulMode === 'purple', webLines: a.webLines });
     ctx.restore();
 }
 
@@ -5788,7 +5914,7 @@ Promise.all([
     // KEYFRAME STUDIO: objects + keyframes + timeline (replaces the frame painter)
     // ========================================================================
     const KF_LBL_W = 92;
-    const KF_KIND_LABEL = { white: 'White (hurts)', cyan: 'Cyan (hurts if moving)', orange: 'Orange (hurts if still)', blue: 'Blue (hurts; only Yellow shots / Orange dash destroy it)', green: 'Green (heals a party member)', warn: 'Red (warning only)' };
+    const KF_KIND_LABEL = { white: 'White (hurts)', cyan: 'Cyan (hurts if moving)', orange: 'Orange (hurts if still)', blue: 'Dark blue #0000ff (hurts; Yellow shots / Orange dash destroy it)', green: 'Green (heals a party member)', warn: 'Red (warning only)' };
     const kfEsc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const kfRound = v => Math.round(v * 100) / 100;
     const kfInt = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
@@ -5809,7 +5935,11 @@ Promise.all([
             ]
         };
     }
-    const kfSeed = () => ({ v: 1, clip: false, objects: [kfMakeObject('circle', 0, 1)] });
+    const kfSeed = () => ({ v: 1, clip: false, objects: [kfMakeObject('circle', 0, 1)], modeData: kfEmptyModeData() });
+    // Soul-mode editors: red/blue/purple use keyframes (blue adds platforms), green uses a chart,
+    // orange uses the sliding track, yellow places destructible dark-blue projectiles (plus keyframes)
+    const kfDefaultModeForSoul = smode => smode === 'green' ? 'chart' : smode === 'orange' ? 'track' : smode === 'yellow' ? 'targets' : 'keys';
+    const kfAllowedModesForSoul = smode => smode === 'green' ? ['chart'] : smode === 'orange' ? ['track'] : smode === 'yellow' ? ['targets', 'keys', 'math'] : smode === 'blue' ? ['keys', 'platforms', 'math'] : ['keys', 'math'];
 
     // Loads the selected attack into the studio (or keeps the work in progress when none is selected)
     function kfLoadForSelection() {
@@ -5818,18 +5948,30 @@ Promise.all([
         if (selectedAttackFile && selectedAttackFile !== bm._loadedFor) {
             bm._loadedFor = selectedAttackFile;
             const meta = cfg.attackMeta[selectedAttackFile.toLowerCase()] || null;
+            bm.green8Way = green8WayOf(meta);
             bm.kf = null;
             if (meta && isKfMeta(meta)) {
                 try { bm.kf = kfNormalize(kfDeepCopy(meta.kfData || JSON.parse(String(meta.kf || '')))); } catch (_) { bm.kf = null; }
             }
-            if (!bm.kf || !bm.kf.objects.length) bm.kf = kfSeed();
+            const loaded = bm.kf;
+            const hasData = loaded && (loaded.objects.length
+                || (loaded.modeData.green.notes || []).length
+                || (loaded.modeData.blue.platforms || []).length
+                || (loaded.modeData.orange.rows || []).length
+                || (loaded.modeData.yellow.targets || []).length);
+            if (!hasData) {
+                bm.kf = kfSeed();
+                // Green charts, orange tracks and yellow projectile lists do not start with a stray bullet
+                if (['green', 'orange', 'yellow'].includes(soulModeOf(meta || {}))) bm.kf.objects = [];
+            }
             if (meta) { bm.duration = meta.duration ?? bm.duration; bm.damage = meta.damage ?? bm.damage; }
             bm.sel = 0; bm.t = 0; bm.playing = false;
         } else if (!bm.kf) {
             bm.kf = kfSeed();
         }
+        if (!bm.kf.modeData) bm.kf.modeData = kfEmptyModeData();
         if (bm.sel >= bm.kf.objects.length) bm.sel = Math.max(0, bm.kf.objects.length - 1);
-        bm.kf.objects.forEach(o => kfEnsureSprite(o.sprite));
+        bm.kf.objects.forEach(o => { if (o.track === undefined) o.track = -1; kfEnsureSprite(o.sprite); });
     }
 
     function kfEnsureSprite(file) {
@@ -6110,6 +6252,11 @@ Promise.all([
                 <input type="number" id="ko-repdt" value="${o.repDt}" min="0" max="3600" title="Frames between copies"></div>
             <div class="dtm-field"><label>Curved path</label>
                 <button class="dtm-btn ${o.smooth ? 'active' : ''}" id="ko-smooth" style="flex:1;">${o.smooth ? 'SMOOTH CURVE' : 'STRAIGHT LINES'}</button></div>
+            ${bm._soulMode === 'purple' ? `<div class="dtm-field"><label>Purple line</label>
+                <select id="ko-track" title="Slide this object along a purple web line">
+                    <option value="-1" ${!(o.track >= 0) ? 'selected' : ''}>None (free move)</option>
+                    ${Array.from({ length: Math.max(1, bm._webLines || 3) }, (_, i) => `<option value="${i}" ${o.track === i ? 'selected' : ''}>Line ${i + 1}</option>`).join('')}
+                </select></div>` : ''}
             <div class="dtm-sec-title" style="margin-top:4px;"><span>AT PLAYHEAD</span><span id="kp-state" style="font-size:10px;"></span></div>
             <div class="dtm-field"><label>X / Y</label><input type="number" id="kp-x" step="1"><input type="number" id="kp-y" step="1"></div>
             <div class="dtm-field"><label>Rot° / Alpha</label><input type="number" id="kp-rot" step="5"><input type="number" id="kp-a" step="0.1" min="0" max="1"></div>
@@ -6138,6 +6285,8 @@ Promise.all([
         col.querySelector('#ko-rep').oninput = e => { o.rep = kfInt(e.target.value, 1, 60, 1); rt(); };
         col.querySelector('#ko-repdt').oninput = e => { o.repDt = kfInt(e.target.value, 0, 3600, 0); };
         col.querySelector('#ko-smooth').onclick = () => { o.smooth = !o.smooth; kfRenderInspector(); kfSetTime(bm.t); };
+        const trackSel = col.querySelector('#ko-track');
+        if (trackSel) trackSel.onchange = e => { o.track = kfInt(e.target.value, -1, 8, -1); kfSetTime(bm.t); };
 
         const setPose = (prop, val) => {
             const k = kfEnsureKey(o, Math.round(bm.t));
@@ -6179,7 +6328,7 @@ Promise.all([
     // Spawner patterns -> keyframe objects (straight ones are compressed with Repeat)
     function kfFromEmitters(ems, total, w, h) {
         const out = [];
-        const kind = c => ({ '#ffffff': 'white', '#00f0ff': 'cyan', '#ff8c00': 'orange', '#0040ff': 'blue', '#00ff00': 'green', '#ff0000': 'warn' })[String(c).toLowerCase()] || 'white';
+        const kind = c => ({ '#ffffff': 'white', '#00f0ff': 'cyan', '#ff8c00': 'orange', '#0000ff': 'blue', '#0040ff': 'blue', '#00ff00': 'green', '#ff0000': 'warn' })[String(c).toLowerCase()] || 'white';
         for (let idx = 0; idx < ems.length; idx++) {
             const em = ems[idx];
             const spiral = em.pattern === 'spiral', sine = em.pattern === 'sine';
@@ -6220,19 +6369,81 @@ Promise.all([
         return out;
     }
 
+    // Orange soul sliding track editor -> keyframe rect objects (white walls, dark-blue destructible pieces)
+    function kfTrackBake() {
+        if (!bm.kf || !bm.kf.modeData) return;
+        const rows = bm.kf.modeData.orange.rows;
+        const dur = bm.duration;
+        const objs = [];
+        rows.forEach((row, r) => row.segments.forEach((s, si) => {
+            const x0 = s.x + s.w / 2;
+            objs.push({
+                id: 'wall' + r + '_' + si,
+                name: (`Wall ${r + 1}.${si + 1}`).slice(0, 24),
+                shape: 'rect', color: s.blue ? 'blue' : 'white', r: 6, w: s.w, h: row.h, sprite: '', fps: 10,
+                harm: true, hs: 1, rep: 1, repDt: 0, smooth: false, track: -1,
+                keys: [
+                    { t: 0, x: kfRound(x0), y: kfRound(row.y), rot: 0, sx: 1, sy: 1, a: 1, e: 'linear' },
+                    { t: dur, x: kfRound(x0 + row.speed * dur), y: kfRound(row.y), rot: 0, sx: 1, sy: 1, a: 1, e: 'linear' }
+                ]
+            });
+        }));
+        bm.kf.objects = objs.slice(0, 200);
+        bm.sel = 0;
+    }
+
+    // Yellow soul destructible projectile editor -> keyframe objects coloured dark blue (#0000ff).
+    // Hand-made keyframe objects are kept; only the generated target objects are rebuilt.
+    function kfTargetsBake() {
+        if (!bm.kf || !bm.kf.modeData) return;
+        const targets = bm.kf.modeData.yellow.targets;
+        const dur = bm.duration;
+        const rest = bm.kf.objects.filter(o => !String(o.id).startsWith('target'));
+        const gen = targets.map((t, i) => ({
+            id: 'target' + i,
+            name: (`Target ${i + 1}`).slice(0, 24),
+            shape: t.shape, color: 'blue', r: t.r, w: t.w, h: t.h, sprite: '', fps: 10,
+            harm: true, hs: 1, rep: 1, repDt: 0, smooth: false, track: -1,
+            keys: [
+                { t: 0, x: kfRound(t.x), y: kfRound(t.y), rot: 0, sx: 1, sy: 1, a: 1, e: 'linear' },
+                { t: dur, x: kfRound(t.x + t.vx * dur), y: kfRound(t.y + t.vy * dur), rot: 0, sx: 1, sy: 1, a: 1, e: 'linear' }
+            ]
+        }));
+        bm.kf.objects = [...rest, ...gen].slice(0, 200);
+        if (bm.sel >= bm.kf.objects.length) bm.sel = 0;
+    }
+
     function renderBulletMakerInPanel() {
         const cfg = ensureConfig();
         const curPhase = cfg.phases[selectedPhaseIdx] || cfg.phases[0];
         const saveDefault = bm._saveName || (selectedAttackFile ? selectedAttackFile.replace(/\.(gif|png|kf)$/i, '') : 'custom_atk_1');
-        if (bm.mode !== 'keys' && bm.mode !== 'math') bm.mode = 'keys';
         if (!bm.kf) kfLoadForSelection();
+        if (!bm.kf.modeData) bm.kf.modeData = kfEmptyModeData();
+        const selMeta = selectedAttackFile ? (cfg.attackMeta[selectedAttackFile.toLowerCase()] || {}) : {};
+        const soulMode = soulModeOf(selMeta);
+        bm._soulMode = soulMode;
+        bm._webLines = webLinesOf(selMeta);
+        const allowedModes = kfAllowedModesForSoul(soulMode);
+        // Start in the right editor when the attack or its soul mode changes; keep the user's tab otherwise
+        const modeKey = (selectedAttackFile || '') + '|' + soulMode;
+        if (bm._modeKey !== modeKey || !allowedModes.includes(bm.mode)) {
+            bm._modeKey = modeKey;
+            bm.mode = kfDefaultModeForSoul(soulMode);
+        }
 
+        const modeTitle = soulMode === 'green' ? 'CHART STUDIO' : soulMode === 'orange' ? 'SLIDING TRACK STUDIO' : soulMode === 'yellow' ? 'DESTRUCTIBLE PROJECTILE STUDIO' : soulMode === 'blue' ? 'PLATFORM & KEYFRAME STUDIO' : soulMode === 'purple' ? 'TRACK KEYFRAME STUDIO' : 'KEYFRAME STUDIO';
+        const modeBtns = [];
+        if (allowedModes.includes('keys')) modeBtns.push(`<button class="dtm-btn ${bm.mode==='keys'?'active':''}" id="bm-mode-keys">KEYFRAMES</button>`);
+        if (allowedModes.includes('platforms')) modeBtns.push(`<button class="dtm-btn ${bm.mode==='platforms'?'active':''}" id="bm-mode-platforms">PLATFORMS</button>`);
+        if (allowedModes.includes('chart')) modeBtns.push(`<button class="dtm-btn active" id="bm-mode-chart">CHART</button>`);
+        if (allowedModes.includes('track')) modeBtns.push(`<button class="dtm-btn active" id="bm-mode-track">SLIDING TRACK</button>`);
+        if (allowedModes.includes('targets')) modeBtns.push(`<button class="dtm-btn ${bm.mode==='targets'?'active':''}" id="bm-mode-targets">PROJECTILES</button>`);
+        if (allowedModes.includes('math')) modeBtns.push(`<button class="dtm-btn ${bm.mode==='math'?'active':''}" id="bm-mode-math">MATH SPAWNER</button>`);
         dockDeck.innerHTML = `
             <div class="dtm-sec-title" style="margin-bottom:0;">
-                <span style="color:#00ff21;">★ KEYFRAME STUDIO — P${curPhase.num} : TURN ${selectedTurn}</span>
+                <span style="color:#00ff21;">★ ${modeTitle} — P${curPhase.num} : TURN ${selectedTurn} · SOUL: ${soulMode.toUpperCase()}</span>
                 <div style="display:flex; gap:6px;">
-                    <button class="dtm-btn ${bm.mode==='keys'?'active':''}" id="bm-mode-keys">KEYFRAMES</button>
-                    <button class="dtm-btn ${bm.mode==='math'?'active':''}" id="bm-mode-math">MATH SPAWNER</button>
+                    ${modeBtns.join('')}
                     <button class="dtm-btn danger" id="bm-close-panel">◀ BACK TO TIMELINE</button>
                 </div>
             </div>
@@ -6240,8 +6451,8 @@ Promise.all([
         `;
 
         const setMode = m => { bm.mode = m; bm.playing = false; bm.previewPlaying = false; playSfx('menu_move'); positionDockDeck(); renderActiveTabDock(); };
-        dockDeck.querySelector('#bm-mode-keys').onclick = () => setMode('keys');
-        dockDeck.querySelector('#bm-mode-math').onclick = () => setMode('math');
+        const wm = (id, m) => { const el = dockDeck.querySelector(id); if (el) el.onclick = () => setMode(m); };
+        wm('#bm-mode-keys', 'keys'); wm('#bm-mode-platforms', 'platforms'); wm('#bm-mode-targets', 'targets'); wm('#bm-mode-math', 'math');
         dockDeck.querySelector('#bm-close-panel').onclick = () => toggleBulletMaker(false);
 
         const cols = dockDeck.querySelector('#bm-panel-cols');
@@ -6300,7 +6511,7 @@ Promise.all([
             kfRenderInspector();
             kfRenderTimeline();
             kfSyncPlayBtn();
-        } else {
+        } else if (bm.mode === 'math') {
             const colLeft = document.createElement('div');
             colLeft.className = 'dtm-col';
             const em = bm.emitters[bm.selectedEmitter] || bm.emitters[0];
@@ -6355,6 +6566,187 @@ Promise.all([
                 playSfx('menu_select'); positionDockDeck(); renderActiveTabDock();
             };
             cols.appendChild(colLeft);
+        } else if (bm.mode === 'platforms') {
+            const colLeft = document.createElement('div');
+            colLeft.className = 'dtm-col';
+            const plats = bm.kf.modeData.blue.platforms;
+            const cards = plats.map((p, i) => `
+                <div style="border:1px solid #335; padding:4px; margin-bottom:4px;">
+                    <div class="dtm-field"><label>Platform ${i + 1}</label>
+                        <button class="dtm-btn danger" data-pdel="${i}">DELETE</button></div>
+                    <div class="dtm-field"><label>X / Y</label>
+                        <input type="number" data-pf="x" data-p="${i}" value="${p.x}"><input type="number" data-pf="y" data-p="${i}" value="${p.y}"></div>
+                    <div class="dtm-field"><label>Width / Height</label>
+                        <input type="number" data-pf="w" data-p="${i}" value="${p.w}" min="4" max="600"><input type="number" data-pf="h" data-p="${i}" value="${p.h}" min="2" max="245"></div>
+                </div>`).join('');
+            colLeft.innerHTML = `
+                <div class="dtm-sec-title"><span>BLUE SOUL PLATFORMS</span>
+                    <button class="dtm-btn" id="pl-add">+ PLATFORM</button></div>
+                <div style="font-size:10px; color:#888;">Solid floors. The blue soul lands on them and can jump from them (gravity down or up). Use KEYFRAMES for bullets. Coordinates are relative to the box (0,0 = top-left).</div>
+                <div style="overflow:auto;">${cards || '<div style="padding:8px;font-size:11px;color:#888;">No platforms yet.</div>'}</div>
+            `;
+            colLeft.querySelector('#pl-add').onclick = () => {
+                const n = plats.length;
+                plats.push({ x: 30, y: Math.min(arena.h - 30, 70 + n * 18), w: 70, h: 10 });
+                playSfx('menu_select'); renderActiveTabDock();
+            };
+            colLeft.querySelectorAll('[data-pf]').forEach(inp => inp.oninput = e => {
+                const p = plats[+e.target.dataset.p]; if (!p) return;
+                const f = e.target.dataset.pf;
+                p[f] = f === 'h' ? kfInt(e.target.value, 2, 245, p.h) : f === 'w' ? kfInt(e.target.value, 4, 600, p.w) : kfInt(e.target.value, -600, 1200, p[f]);
+            });
+            colLeft.querySelectorAll('[data-pdel]').forEach(b => b.onclick = () => { plats.splice(+b.dataset.pdel, 1); playSfx('menu_back'); renderActiveTabDock(); });
+            cols.appendChild(colLeft);
+        } else if (bm.mode === 'chart') {
+            const colLeft = document.createElement('div');
+            colLeft.className = 'dtm-col';
+            colLeft.style.flex = '1';
+            const g = bm.kf.modeData.green;
+            if (bm.green8Way === undefined) bm.green8Way = green8WayOf(selMeta);
+            const dirs = bm.green8Way ? SHIELD_DIRS_8 : SHIELD_DIRS_4;
+            const step = 10, nCols = Math.max(1, Math.floor(bm.duration / step));
+            const noteSet = new Set(g.notes.map(n => n.t + '|' + n.dir));
+            const arrow = d => SHIELD_DIR_ARROWS[d] || d;
+            let cells = '';
+            for (const dir of dirs) {
+                cells += `<div style="display:flex; align-items:center; height:18px;"><div style="width:76px; font-size:10px; color:#ccc;">${arrow(dir)} ${dir.toUpperCase()}</div>`;
+                for (let c = 0; c < nCols; c++) {
+                    const t = c * step, on = noteSet.has(t + '|' + dir), now = Math.round(bm.t) >= t && Math.round(bm.t) < t + step;
+                    cells += `<div class="ch-cell" data-dir="${dir}" data-t="${t}" title="${dir} @ frame ${t}" style="width:13px; height:14px; margin-right:1px; border:1px solid ${now ? '#ffff00' : '#333'}; background:${on ? '#ffffff' : '#111'}; cursor:pointer; box-sizing:border-box;"></div>`;
+                }
+                cells += '</div>';
+            }
+            colLeft.innerHTML = `
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <span style="font-size:11px; color:#00ff21;">GREEN SOUL CHART</span>
+                    <button class="dtm-btn ${bm.playing ? 'active' : ''}" id="ch-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
+                    <label style="font-size:11px; color:#aaa;">Speed <input type="number" id="ch-speed" value="${g.speed}" min="10" max="300" step="5" style="width:56px;" title="Frames a note takes to cross the box"></label>
+                    <label style="font-size:11px; color:#aaa;"><input type="checkbox" id="ch-g8" ${bm.green8Way ? 'checked' : ''}> 8-way (diagonals)</label>
+                    <span style="font-size:10px; color:#888;">Click a cell to add or remove a note. The note reaches the soul at its frame; face the shield toward the arrow to block it.</span>
+                </div>
+                <div id="ch-grid" style="overflow:auto; margin-top:4px; user-select:none;">
+                    <div style="display:flex;"><div style="width:76px;"></div>${Array.from({ length: nCols }, (_, c) => c * step % 30 === 0 ? `<div style="width:14px; font-size:9px; color:#777;">${c * step}</div>` : '<div style="width:14px;"></div>').join('')}</div>
+                    ${cells}
+                </div>
+            `;
+            colLeft.querySelector('#ch-play').onclick = () => { kfPlay(!bm.playing); renderActiveTabDock(); };
+            colLeft.querySelector('#ch-speed').onchange = e => { g.speed = kfInt(e.target.value, 5, 300, 45); e.target.value = g.speed; };
+            colLeft.querySelector('#ch-g8').onchange = e => { bm.green8Way = e.target.checked; playSfx('menu_move'); renderActiveTabDock(); };
+            colLeft.querySelector('#ch-grid').addEventListener('click', e => {
+                const cell = e.target.closest('.ch-cell');
+                if (!cell) return;
+                const t = +cell.dataset.t, dir = cell.dataset.dir;
+                const idx = g.notes.findIndex(n => n.t === t && n.dir === dir);
+                if (idx >= 0) g.notes.splice(idx, 1);
+                else g.notes.push({ t, dir });
+                g.notes.sort((a, b) => a.t - b.t);
+                playSfx(idx >= 0 ? 'menu_back' : 'menu_select');
+                renderActiveTabDock();
+            });
+            cols.appendChild(colLeft);
+        } else if (bm.mode === 'track') {
+            const colLeft = document.createElement('div');
+            colLeft.className = 'dtm-col';
+            colLeft.style.flex = '1';
+            const ow = bm.kf.modeData.orange;
+            if (!ow.rows.length) {
+                ow.rows.push({ y: Math.round(arena.h / 2), h: 16, speed: -2, segments: [{ x: Math.round(arena.w * 0.6), w: 48, blue: false }] });
+            }
+            kfTrackBake();
+            const rowHtml = ow.rows.map((row, r) => `
+                <div style="border:1px solid #553; padding:4px; margin-bottom:5px;">
+                    <div class="dtm-field"><label>Row ${r + 1}</label>
+                        <button class="dtm-btn" data-waddle="${r}">+ SEGMENT</button>
+                        <button class="dtm-btn danger" data-wdel="${r}">DELETE ROW</button></div>
+                    <div class="dtm-field"><label>Y / H</label>
+                        <input type="number" data-wf="y" data-r="${r}" value="${row.y}">
+                        <input type="number" data-wf="h" data-r="${r}" value="${row.h}" min="4" max="245"></div>
+                    <div class="dtm-field"><label>Speed px/f</label>
+                        <input type="number" data-wf="speed" data-r="${r}" value="${row.speed}" step="0.25" title="Negative = moves left, positive = moves right"></div>
+                    ${row.segments.map((s, si) => `
+                        <div class="dtm-field" style="margin-left:8px;"><label>Seg ${r + 1}.${si + 1}</label>
+                            <input type="number" data-wsf="x" data-r="${r}" data-s="${si}" value="${s.x}" title="Left x at frame 0">
+                            <input type="number" data-wsf="w" data-r="${r}" data-s="${si}" value="${s.w}" min="4" max="600" title="Width">
+                            <button class="dtm-btn ${s.blue ? 'active' : ''}" data-wblue="${r}:${si}" title="Dark blue (#0000FF) segments can be smashed by the orange dash">${s.blue ? 'DARK BLUE' : 'WHITE'}</button>
+                            <button class="dtm-btn danger" data-wsdel="${r}:${si}">✕</button>
+                        </div>`).join('')}
+                </div>`).join('');
+            colLeft.innerHTML = `
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <span style="font-size:11px; color:#ff9900;">ORANGE SOUL SLIDING TRACK</span>
+                    <button class="dtm-btn ${bm.playing ? 'active' : ''}" id="wl-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
+                    <button class="dtm-btn" id="wl-add">+ TRACK ROW</button>
+                    <span style="font-size:10px; color:#888;">Walls slide along each track. WHITE hurts the soul; DARK BLUE (#0000FF) hurts too, but the orange dash smashes it.</span>
+                </div>
+                <div style="overflow:auto; margin-top:4px;">${rowHtml}</div>
+            `;
+            colLeft.querySelector('#wl-play').onclick = () => { kfTrackBake(); kfPlay(!bm.playing); renderActiveTabDock(); };
+            colLeft.querySelector('#wl-add').onclick = () => { ow.rows.push({ y: Math.min(arena.h - 10, 20 + ow.rows.length * 24), h: 16, speed: -2, segments: [{ x: Math.round(arena.w * 0.6), w: 48, blue: false }] }); playSfx('menu_select'); renderActiveTabDock(); };
+            colLeft.querySelectorAll('[data-wdel]').forEach(b => b.onclick = () => { ow.rows.splice(+b.dataset.wdel, 1); kfTrackBake(); playSfx('menu_back'); renderActiveTabDock(); });
+            colLeft.querySelectorAll('[data-waddle]').forEach(b => b.onclick = () => { const row = ow.rows[+b.dataset.waddle]; if (row && row.segments.length < 30) row.segments.push({ x: Math.round(arena.w * 0.7), w: 36, blue: false }); kfTrackBake(); renderActiveTabDock(); });
+            colLeft.querySelectorAll('[data-wf]').forEach(inp => inp.oninput = e => {
+                const row = ow.rows[+e.target.dataset.r]; if (!row) return;
+                const f = e.target.dataset.wf;
+                row[f] = f === 'h' ? kfInt(e.target.value, 4, 245, row.h) : f === 'speed' ? kfNum(e.target.value, -30, 30, row.speed) : kfInt(e.target.value, -600, 1200, row.y);
+                kfTrackBake();
+            });
+            colLeft.querySelectorAll('[data-wsf]').forEach(inp => inp.oninput = e => {
+                const row = ow.rows[+e.target.dataset.r]; const s = row && row.segments[+e.target.dataset.s]; if (!s) return;
+                const f = e.target.dataset.wsf;
+                s[f] = f === 'w' ? kfInt(e.target.value, 4, 600, s.w) : kfInt(e.target.value, -1200, 2400, s.x);
+                kfTrackBake();
+            });
+            colLeft.querySelectorAll('[data-wblue]').forEach(b => b.onclick = () => { const [r, si] = b.dataset.wblue.split(':').map(Number); const s = ow.rows[r] && ow.rows[r].segments[si]; if (s) s.blue = !s.blue; kfTrackBake(); renderActiveTabDock(); });
+            colLeft.querySelectorAll('[data-wsdel]').forEach(b => b.onclick = () => { const [r, si] = b.dataset.wsdel.split(':').map(Number); if (ow.rows[r]) ow.rows[r].segments.splice(si, 1); kfTrackBake(); renderActiveTabDock(); });
+            cols.appendChild(colLeft);
+        } else if (bm.mode === 'targets') {
+            const colLeft = document.createElement('div');
+            colLeft.className = 'dtm-col';
+            colLeft.style.flex = '1';
+            const tg = bm.kf.modeData.yellow.targets;
+            if (!tg.length) tg.push({ shape: 'circle', x: Math.round(arena.w * 0.65), y: Math.round(arena.h * 0.35), r: 8, w: 20, h: 20, vx: -1.5, vy: 0 });
+            kfTargetsBake();
+            const cards = tg.map((t, i) => `
+                <div style="border:1px solid #335; padding:4px; margin-bottom:4px;">
+                    <div class="dtm-field"><label>Projectile ${i + 1}</label>
+                        <select data-tf="shape" data-i="${i}">
+                            <option value="circle" ${t.shape === 'circle' ? 'selected' : ''}>Circle</option>
+                            <option value="rect" ${t.shape === 'rect' ? 'selected' : ''}>Rectangle</option>
+                        </select>
+                        <button class="dtm-btn danger" data-tdel="${i}">DELETE</button></div>
+                    <div class="dtm-field"><label>X / Y</label>
+                        <input type="number" data-tf="x" data-i="${i}" value="${t.x}"><input type="number" data-tf="y" data-i="${i}" value="${t.y}"></div>
+                    ${t.shape === 'circle'
+                        ? `<div class="dtm-field"><label>Radius</label><input type="number" data-tf="r" data-i="${i}" value="${t.r}" min="1" max="300"></div>`
+                        : `<div class="dtm-field"><label>Width / Height</label><input type="number" data-tf="w" data-i="${i}" value="${t.w}" min="4" max="600"><input type="number" data-tf="h" data-i="${i}" value="${t.h}" min="4" max="600"></div>`}
+                    <div class="dtm-field"><label>VX / VY px/f</label>
+                        <input type="number" data-tf="vx" data-i="${i}" value="${t.vx}" step="0.25"><input type="number" data-tf="vy" data-i="${i}" value="${t.vy}" step="0.25"></div>
+                </div>`).join('');
+            colLeft.innerHTML = `
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <span style="font-size:11px; color:#ffff00;">YELLOW SOUL DESTRUCTIBLE PROJECTILES</span>
+                    <button class="dtm-btn ${bm.playing ? 'active' : ''}" id="tg-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
+                    <button class="dtm-btn" id="tg-add">+ PROJECTILE</button>
+                    <span style="font-size:10px; color:#888;">Dark blue (#0000FF) projectiles hurt the soul, but a yellow shot destroys them. Use KEYFRAMES for other bullets.</span>
+                </div>
+                <div style="overflow:auto; margin-top:4px;">${cards}</div>
+            `;
+            colLeft.querySelector('#tg-play').onclick = () => { kfTargetsBake(); kfPlay(!bm.playing); renderActiveTabDock(); };
+            colLeft.querySelector('#tg-add').onclick = () => { const n = tg.length; tg.push({ shape: 'circle', x: Math.min(arena.w - 10, 40 + n * 18), y: Math.min(arena.h - 10, 30 + n * 20), r: 8, w: 20, h: 20, vx: -1.5, vy: 0 }); playSfx('menu_select'); renderActiveTabDock(); };
+            colLeft.querySelectorAll('[data-tdel]').forEach(b => b.onclick = () => { tg.splice(+b.dataset.tdel, 1); kfTargetsBake(); playSfx('menu_back'); renderActiveTabDock(); });
+            colLeft.querySelectorAll('[data-tf]').forEach(inp => {
+                const handler = e => {
+                    const t = tg[+e.target.dataset.i]; if (!t) return;
+                    const f = e.target.dataset.tf;
+                    if (f === 'shape') { t.shape = e.target.value === 'rect' ? 'rect' : 'circle'; kfTargetsBake(); renderActiveTabDock(); return; }
+                    const lim = f === 'r' ? [1, 300, t.r] : (f === 'w' || f === 'h') ? [4, 600, t[f]] : (f === 'vx' || f === 'vy') ? [-30, 30, t[f]] : [-600, 1200, t[f]];
+                    t[f] = (f === 'vx' || f === 'vy') ? kfNum(e.target.value, lim[0], lim[1], lim[2]) : kfInt(e.target.value, lim[0], lim[1], lim[2]);
+                    kfTargetsBake();
+                };
+                inp.oninput = handler;
+                inp.onchange = handler;
+            });
+            cols.appendChild(colLeft);
         }
 
         // Right column: attack settings + save
@@ -6368,7 +6760,7 @@ Promise.all([
             <div class="dtm-field"><label>Box W × H</label>
                 <input type="number" id="bm-bw" value="${Math.round(arena.w)}" min="48" max="580" step="5">
                 <input type="number" id="bm-bh" value="${Math.round(arena.h)}" min="48" max="245" step="5"></div>
-            ${bm.mode === 'keys' ? `<div class="dtm-field"><label>Outside box</label>
+            ${bm.mode !== 'math' ? `<div class="dtm-field"><label>Outside box</label>
                 <button class="dtm-btn ${bm.kf.clip ? '' : 'active'}" id="bm-clip" style="flex:1;">${bm.kf.clip ? 'HIDDEN (CLIPPED)' : 'VISIBLE'}</button></div>` : ''}
             <div id="kf-status" style="font-size:11px; color:#ff8c00; min-height:14px;"></div>
             <div style="display:flex; gap:6px; margin-top:auto;">
@@ -6383,6 +6775,9 @@ Promise.all([
             bm.duration = kfInt(e.target.value, 60, 3600, 360);
             e.target.value = bm.duration;
             if (bm.t > bm.duration) bm.t = bm.duration;
+            if (bm.mode === 'track') kfTrackBake();
+            if (bm.mode === 'targets') kfTargetsBake();
+            if (bm.mode === 'chart' || bm.mode === 'track' || bm.mode === 'targets') { e.target.value = bm.duration; renderActiveTabDock(); return; }
             kfRenderTimeline();
         };
         colRight.querySelector('#bm-bw').oninput = e => { cfg.arena.w = kfInt(e.target.value, 48, 580, 180); syncRuntimeToConfig(); };
@@ -6400,22 +6795,33 @@ Promise.all([
             const fileName = `${base}.kf`;
 
             let data;
-            if (bm.mode === 'keys') {
-                data = kfPlain(bm.kf);
-            } else {
+            if (bm.mode === 'math') {
                 const objs = kfFromEmitters(bm.emitters, bm.duration, arena.w, arena.h);
                 if (!objs) { kfToast('TOO MANY BULLETS. RAISE THE RATE'); return; }
                 data = { v: 1, clip: false, objects: objs };
+            } else {
+                if (bm.mode === 'track') kfTrackBake();
+                if (bm.mode === 'targets') kfTargetsBake();
+                data = kfPlain(bm.kf);
             }
             data = kfNormalize(data);
-            if (!data.objects.length) { kfToast('ADD AN OBJECT FIRST'); return; }
+            const hasChart = data.modeData.green.notes.length > 0;
+            const hasPlats = data.modeData.blue.platforms.length > 0;
+            if (!data.objects.length && !hasChart && !hasPlats) { kfToast('ADD AN OBJECT OR A TRACK / NOTE / PLATFORM FIRST'); return; }
 
             const key = fileName.toLowerCase();
-            const prev = cfg.attackMeta[key] || {};
+            const prevKey = selectedAttackFile ? selectedAttackFile.toLowerCase() : key;
+            const prev = cfg.attackMeta[prevKey] || cfg.attackMeta[key] || {};
             const meta = {
                 ...prev, file: fileName, mode: 'keyframe', kfData: data,
-                damage: bm.damage, duration: bm.duration, boxW: Math.round(arena.w), boxH: Math.round(arena.h)
+                damage: bm.damage, duration: bm.duration, boxW: Math.round(arena.w), boxH: Math.round(arena.h),
+                soulMode
             };
+            if (soulMode === 'green') {
+                if (bm.green8Way) meta.green8Way = true; else delete meta.green8Way;
+            } else {
+                delete meta.green8Way;
+            }
             delete meta.kf; delete meta.fps;
             cfg.attackMeta[key] = meta;
 
@@ -6428,6 +6834,11 @@ Promise.all([
                 list.push(fileName);
             }
             phaseAttacks.maxTurn = Math.max(phaseAttacks.maxTurn, selectedTurn);
+            // Drop the old attack entry when the new .kf name replaced it and nothing else uses it
+            if (prevKey !== key && cfg.attackMeta[prevKey] === prev) {
+                const used = [cfg.attacks, ...cfg.phases.map(p => p.attacks)].some(seq => seq && Object.values(seq.turns).some(pool => pool.some(f => String(f).toLowerCase() === prevKey)));
+                if (!used) delete cfg.attackMeta[prevKey];
+            }
             selectedAttackFile = fileName;
             bm._loadedFor = fileName;
             phaseExpanded = true;
@@ -6448,6 +6859,13 @@ Promise.all([
     }
 
     // Stage: pick up and drag objects / path dots directly on the battlefield
+    // y of an object in the editor: purple-track objects are shown on their web line
+    const kfTrackY = (o, y) => {
+        if (!o || !(o.track >= 0) || bm._soulMode !== 'purple') return y;
+        const n = Math.max(1, bm._webLines || 3);
+        const lo = soul.radius + 4, hi = arena.h - soul.radius - 4;
+        return n === 1 ? (lo + hi) / 2 : lo + (hi - lo) * Math.min(o.track, n - 1) / (n - 1);
+    };
     function kfStageDown(pt) {
         if (!bm.kf) return false;
         const o = kfObj();
@@ -6455,7 +6873,7 @@ Promise.all([
         if (o) {
             for (let i = o.keys.length - 1; i >= 0; i--) {
                 const k = o.keys[i];
-                if (Math.hypot(pt.x - (arena.x + k.x), pt.y - (arena.y + k.y)) <= grab) {
+                if (Math.hypot(pt.x - (arena.x + k.x), pt.y - (arena.y + kfTrackY(o, k.y))) <= grab) {
                     if (bm.playing) kfPlay(false);
                     dragTarget = { type: 'kf-key', key: k };
                     kfSetTime(k.t);
@@ -6467,7 +6885,7 @@ Promise.all([
         for (let i = bm.kf.objects.length - 1; i >= 0; i--) {
             const ob = bm.kf.objects[i], st = kfSample(ob, bm.t);
             if (!st) continue;
-            const cx = arena.x + st.x, cy = arena.y + st.y;
+            const cx = arena.x + st.x, cy = arena.y + kfTrackY(ob, st.y);
             if (Math.hypot(pt.x - cx, pt.y - cy) <= Math.max(grab, kfRadius(ob, st) + 3)) {
                 if (bm.playing) kfPlay(false);
                 bm.t = t;
@@ -6485,7 +6903,7 @@ Promise.all([
             kfRenderTimeline();
         }
         d.key.x = Math.round(snapVal(pt.x + (d.dx || 0) - arena.x));
-        d.key.y = Math.round(snapVal(pt.y + (d.dy || 0) - arena.y));
+        if (!(d.obj && d.obj.track >= 0)) d.key.y = Math.round(snapVal(pt.y + (d.dy || 0) - arena.y));
         kfRefreshValues();
     }
 
@@ -6496,7 +6914,7 @@ Promise.all([
         ctx.save();
         if (bm.kf.clip) { ctx.beginPath(); ctx.rect(arena.x, arena.y, arena.w, arena.h); ctx.clip(); }
         ctx.translate(arena.x, arena.y);
-        kfDrawScene(ctx, bm.kf, t, { editor: true, sprites: bm.sprites });
+        kfDrawScene(ctx, bm.kf, t, { editor: true, sprites: bm.sprites, boxW: arena.w, boxH: arena.h, purple: bm._soulMode === 'purple', webLines: bm._webLines || 3 });
         ctx.restore();
 
         if (!o) return;
@@ -6510,21 +6928,22 @@ Promise.all([
         const t0 = o.keys[0].t, t1 = o.keys[o.keys.length - 1].t;
         for (let tt = t0; tt <= t1; tt += 2) {
             const s = kfSample(o, tt);
-            if (s) { if (tt === t0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y); }
+            if (s) { if (tt === t0) ctx.moveTo(s.x, kfTrackY(o, s.y)); else ctx.lineTo(s.x, kfTrackY(o, s.y)); }
         }
         const sl = kfSample(o, t1);
-        if (sl) ctx.lineTo(sl.x, sl.y);
+        if (sl) ctx.lineTo(sl.x, kfTrackY(o, sl.y));
         ctx.stroke();
         ctx.setLineDash([]);
         // keyframe dots
         const now = Math.round(t);
         o.keys.forEach(k => {
             const here = k.t === now;
+            const ky = kfTrackY(o, k.y);
             ctx.fillStyle = here ? '#ffff00' : '#00f0ff';
             ctx.strokeStyle = '#000';
             ctx.lineWidth = 1.5;
             ctx.beginPath();
-            ctx.moveTo(k.x, k.y - 6); ctx.lineTo(k.x + 6, k.y); ctx.lineTo(k.x, k.y + 6); ctx.lineTo(k.x - 6, k.y); ctx.closePath();
+            ctx.moveTo(k.x, ky - 6); ctx.lineTo(k.x + 6, ky); ctx.lineTo(k.x, ky + 6); ctx.lineTo(k.x - 6, ky); ctx.closePath();
             ctx.fill(); ctx.stroke();
         });
         // selection ring (or a ghost where the object will appear when it does not exist right now)
@@ -6535,7 +6954,7 @@ Promise.all([
         ctx.setLineDash([3, 3]);
         ctx.globalAlpha = st ? 1 : 0.5;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, kfRadius(o, p) + 4, 0, Math.PI * 2);
+        ctx.arc(p.x, kfTrackY(o, p.y), kfRadius(o, p) + 4, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
     }
@@ -7333,7 +7752,7 @@ Promise.all([
             freeSoul: false, warn: true, redShowing: false,
             sound: meta.sound || '', bossAnim: meta.boss_anim || '',
             dialogue: meta.dialogue || '', swoon: meta.swoon === true,
-            soulMode: soulModeOf(meta), gravity: gravityOf(meta), webLines: webLinesOf(meta)
+            soulMode: soulModeOf(meta), green8Way: green8WayOf(meta), gravity: gravityOf(meta), webLines: webLinesOf(meta)
         };
         targetArena.w = activeAttack.boxW;
         targetArena.h = activeAttack.boxH;
@@ -7412,6 +7831,7 @@ Promise.all([
             if (m.mode) out.push(`mode = ${m.mode}`);
             if (m.soul) out.push(`soul = ${m.soul}`);
             if (m.soulMode && m.soulMode !== 'red') out.push(`soulMode = ${m.soulMode}`);
+            if (m.soulMode === 'green' && green8WayOf(m)) out.push(`green8Way = true`);
             if (m.soulMode === 'blue' && m.gravity && m.gravity !== 'down') out.push(`gravity = ${m.gravity}`);
             if (m.soulMode === 'purple') out.push(`webLines = ${webLinesOf(m)}`);
             if (m.warn !== undefined) out.push(`warn = ${m.warn}`);
@@ -8188,7 +8608,7 @@ const DFM = (function () {
                 for (let i = 0; i < samples; i++) {
                     cx.imageSmoothingEnabled = false;
                     cx.clearRect(0, 0, bw, bh);
-                    if (kfc) kfDrawScene(cx, kfc, Math.floor(i * n / samples), { hit: true });
+                    if (kfc) kfDrawScene(cx, kfc, Math.floor(i * n / samples), { hit: true, boxW: bw, boxH: bh, purple: String(meta.soulMode || '').toLowerCase() === 'purple', webLines: webLinesOf(meta) });
                     else cx.drawImage(asset.frames[Math.floor(i * n / samples)].canvas, 0, 0, bw, bh);
                     const d = cx.getImageData(0, 0, bw, bh).data;
                     const mask = new Uint8Array(bw * bh);
@@ -8547,7 +8967,7 @@ const DFM = (function () {
         if (activeAttack && activeAttack.kf) {
             hitCtx.setTransform(1, 0, 0, 1, 0, 0);
             hitCtx.clearRect(0, 0, hitCanvas.width, hitCanvas.height);
-            kfDrawScene(hitCtx, activeAttack.kf, activeAttack.kfTick + look, { hit: true });
+            kfDrawScene(hitCtx, activeAttack.kf, activeAttack.kfTick + look, { hit: true, boxW: hitCanvas.width, boxH: hitCanvas.height, purple: activeAttack.soulMode === 'purple', webLines: activeAttack.webLines });
             soul.x = px; soul.y = py;
             const res = scanHitCanvas();
             soul.x = ax; soul.y = ay;
