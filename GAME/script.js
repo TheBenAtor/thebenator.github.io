@@ -4629,7 +4629,7 @@ function drawDialogueArea() {
         const opts = menuOptions();
         opts.forEach((opt, i) => {
             const rowY = y + 32 + i * 24;
-            if (i === menu.index) drawSoulIcon(34, rowY - 6, 13);
+            if (i === menu.index) drawMenuSoul('sub', 34, rowY - 6, 13);
             ctx.fillStyle = opt.enabled === false ? '#666666'
                           : opt.enemy ? enemyNameColor(opt.enemy) : '#ffffff';
             ctx.fillText(`* ${opt.label}`, 48, rowY);
@@ -4857,6 +4857,29 @@ function drawSoulIcon(x, y, size) {
     drawHeart(x, y + 1, size * 0.36, '#ff0000');
 }
 
+// Menu soul pointers (one per menu): slide between options with an ease-in-out tween; snap when a menu opens
+const menuSouls = {};
+let menuSoulFrame = 0;
+function drawMenuSoul(key, tx, ty, size) {
+    const now = performance.now(), dur = 120;
+    const ease = p => p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+    let m = menuSouls[key];
+    if (!m) m = menuSouls[key] = { fx: 0, fy: 0, tx: 0, ty: 0, t0: 0, lastFrame: -1 };
+    const stale = menuSoulFrame - m.lastFrame > 1;
+    m.lastFrame = menuSoulFrame;
+    if (stale) {
+        m.fx = m.tx = tx; m.fy = m.ty = ty;
+        m.t0 = now - dur;
+    } else if (tx !== m.tx || ty !== m.ty) {
+        const p = Math.min(1, (now - m.t0) / dur), e = ease(p);
+        m.fx += (m.tx - m.fx) * e;                          // start the new tween from where the soul is now
+        m.fy += (m.ty - m.fy) * e;
+        m.tx = tx; m.ty = ty; m.t0 = now;
+    }
+    const p = Math.min(1, (now - m.t0) / dur), e = ease(p);
+    drawSoulIcon(m.fx + (m.tx - m.fx) * e, m.fy + (m.ty - m.fy) * e, size);
+}
+
 // Paints the destroyed pixels black again, but only those of the erasure's own colour (blue / green),
 // so a hole never hides a bullet that still hurts.
 function drawSoulErasures() {
@@ -5064,6 +5087,7 @@ function drawSoul() {
 }
 
 function render() {
+    menuSoulFrame++;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     ctx.save();
@@ -9161,7 +9185,7 @@ Promise.all([
             ctx.strokeStyle = sel ? '#ffff00' : '#5a3000';
             ctx.lineWidth = 2;
             ctx.strokeRect(13, ry + 1, 514, rowH - 6);
-            if (sel) drawSoulIcon(30, ry + 17, 15);
+            if (sel) drawMenuSoul('bigsub', 30, ry + 17, 15);
             ctx.font = `bold 22px ${FONT_FAMILY}`;
             ctx.fillStyle = off ? '#666666' : (opt.enemy ? enemyNameColor(opt.enemy) : '#ffffff');
             ctx.fillText(opt.label, 48, ry + 26);
@@ -9945,7 +9969,7 @@ const DFM = (function () {
         ctx.strokeStyle = o.disabled ? '#333' : sel ? '#ffff00' : (o.border || '#d16000');
         ctx.lineWidth = 3; ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
         text(label, x + w / 2, y + h / 2 + size * 0.35, size, o.disabled ? '#555' : sel ? '#ffff00' : (o.color || '#ff9900'), 'center');
-        if (sel) drawSoulIcon(x - 16, y + h / 2, 14);
+        if (sel) drawMenuSoul('btn:' + ui.scene, x - 16, y + h / 2, 14);
     }
     function bouncyText(str, cx, y, size, fill, shadow, amp, phaseStep, bounce) {
         setFont(size);
@@ -10166,7 +10190,7 @@ const DFM = (function () {
         reg(x, y, w, h, r.onTap, i);
         ctx.fillStyle = sel ? '#1a1000' : '#080808'; ctx.fillRect(x, y, w, h);
         ctx.strokeStyle = sel ? '#ffff00' : '#2a2a2a'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
-        if (sel) drawSoulIcon(x + 14, y + h / 2, 12);
+        if (sel) drawMenuSoul('row:' + ui.tab, x + 14, y + h / 2, 12);
         const tx = x + 30, right = x + w - 12;
         if (r.level) {
             const lv = r.level, tierW = 84, tierX = right - 62 - tierW;
@@ -10415,11 +10439,12 @@ window.DFM = DFM;
         transition:transform .32s cubic-bezier(.2,.8,.2,1);font-family:${FONT_FAMILY};color:#fff;user-select:none}
     #pm-wrap.open #pm-side{transform:none}
     #pm-title{text-align:center;background:#000;border:2px solid #fff;letter-spacing:.2em}
-    #pm-list{display:flex;flex-direction:column;overflow-y:auto;flex:1 1 auto;min-height:0}
+    #pm-list{display:flex;flex-direction:column;overflow-y:auto;flex:1 1 auto;min-height:0;position:relative}
     .pm-item{display:block;width:100%;text-align:left;font-family:inherit;color:#fff;background:#000;
         border:2px solid #fff;cursor:pointer;touch-action:manipulation;box-sizing:border-box}
     .pm-item.sel{color:#ffff00;border-color:#ffff00}
-    .pm-item.sel::before{content:'\\2665 ';color:#ff3030}
+    #pm-soul{position:absolute;left:0;top:0;pointer-events:none;image-rendering:pixelated;z-index:2;
+        transition:transform .14s cubic-bezier(.45,0,.55,1);will-change:transform}
     #pm-body:empty{display:none}
     #pm-body{background:#000;border:2px solid #fff}
     #pm-title{text-shadow:0 0 3px #000}
@@ -10439,6 +10464,9 @@ window.DFM = DFM;
     let paused = false, sel = 0, shown = [], audioT = 0;
     const items = [];
     const txt = v => (typeof v === 'function' ? v() : v);
+    // selected-item soul pointer: the red soul sprite, sliding between items with an ease-in-out tween
+    const soul = document.createElement('img');
+    soul.id = 'pm-soul'; soul.alt = ''; soul.src = SOUL_SPRITE_BASE + 'red.png';
 
     function layout() {
         const dpr = window.devicePixelRatio || 1, u = scale / dpr;
@@ -10451,7 +10479,22 @@ window.DFM = DFM;
         title.style.fontSize = fs(16); title.style.padding = `${px(6)} 0`;
         hint.style.fontSize = fs(9);
         list.style.gap = px(6);
-        list.querySelectorAll('.pm-item').forEach(b => { b.style.fontSize = fs(14); b.style.padding = `${px(7)} ${px(9)}`; });
+        const ss = Math.max(10, Math.round(14 * u));
+        soul.style.width = `${ss}px`; soul.style.height = `${ss}px`;
+        list.querySelectorAll('.pm-item').forEach(b => { b.style.fontSize = fs(14); b.style.padding = `${px(7)} ${px(9)} ${px(7)} ${px(28)}`; });
+    }
+
+    function placeSoul(animate) {
+        const b = list.querySelectorAll('.pm-item')[sel];
+        if (!b) { soul.style.display = 'none'; return; }
+        soul.style.display = 'block';
+        const u = scale / (window.devicePixelRatio || 1);
+        const ss = Math.max(10, Math.round(14 * u));
+        const x = Math.max(2, Math.round(7 * u));
+        const y = b.offsetTop + Math.round((b.offsetHeight - ss) / 2);
+        if (!animate) soul.style.transition = 'none';
+        soul.style.transform = `translate(${x}px, ${y}px)`;
+        if (!animate) { void soul.offsetWidth; soul.style.transition = ''; }
     }
 
     function render() {
@@ -10466,9 +10509,14 @@ window.DFM = DFM;
             b.onclick = () => activate(idx);
             list.appendChild(b);
         });
+        list.appendChild(soul);
         layout();
+        placeSoul(false);
     }
-    function mark() { list.querySelectorAll('.pm-item').forEach((b, i) => b.classList.toggle('sel', i === sel)); }
+    function mark() {
+        list.querySelectorAll('.pm-item').forEach((b, i) => b.classList.toggle('sel', i === sel));
+        placeSoul(true);
+    }
 
     function activate(idx) {
         const it = shown[idx];
