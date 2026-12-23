@@ -1807,6 +1807,10 @@ let soulIntro = 0;
 const SOUL_INTRO_TICKS = 16;
 let soulIntroFrom = { x: 320, y: 190 };
 let soulIntroTo = { x: 320, y: 190 };
+// Soul pop: the graze effect plays on top of Kris three staggered times while the soul pops out
+const SOUL_POP_COUNT = 3, SOUL_POP_GAP = 4, SOUL_POP_DURATION = 12;   // frames between starts, frames per play
+let soulPopTick = -1;   // frames since the attack started, -1 when no pop is running
+let soulPopKris = null; // snapshot of Kris' sprite box while the pop plays
 // At the end of the attack the soul flies back to Kris the same way
 let soulExit = 0;
 const SOUL_EXIT_TICKS = 16;
@@ -1975,6 +1979,7 @@ function resetSoulMode() {
     sm.shatterShards = [];
     sm.grazeT = 0; sm.blockT = 0; sm.hitFx = []; sm.soulShatter = [];
     soulIntro = 0;
+    soulPopTick = -1; soulPopKris = null;
     soulExit = 0;
 }
 
@@ -2893,6 +2898,7 @@ function beginEnemyTurnBullets() {
     soulIntroFrom = { x: chest.x, y: chest.y };
     soulIntroTo = { x: startX, y: startY };
     soulIntro = SOUL_INTRO_TICKS;
+    startSoulPop();
     bullets = [];
     enemyTurnTimer = activeAttack ? activeAttack.duration : 480;
     soulInvuln = 0;
@@ -3700,6 +3706,61 @@ function krisChestPoint() {
     return { x: cx, y: cy };
 }
 
+// Sprite box of Kris on screen, for effects that play on top of Kris
+function krisSpriteBox() {
+    const idx = Math.max(0, party.findIndex(m => m.id === 'kris'));
+    const m = party[idx] || party[0];
+    if (!m) return null;
+    const pos = partyPos(m, idx);
+    const cfg = SPRITE_CONFIGS[m.id];
+    const frames = cfg && cfg.frames && m.anim && cfg.frames[m.anim.name];
+    const f = frames && frames[m.anim.frame || 0];
+    if (!f) return { x: pos.x - 34, y: pos.y - 76, w: 68, h: 76 };
+    const S = SPRITE_SCALE;
+    return {
+        x: pos.x + (m.sx || 0) * S - f[4] * S,
+        y: pos.y - f[5] * S,
+        w: f[2] * S,
+        h: f[3] * S
+    };
+}
+
+function startSoulPop() {
+    soulPopTick = 0;
+    soulPopKris = krisSpriteBox();
+}
+
+function updateSoulPop() {
+    if (soulPopTick < 0) return;
+    soulPopTick++;
+    const lastStart = (SOUL_POP_COUNT - 1) * SOUL_POP_GAP;
+    if (soulPopTick < lastStart) soulPopKris = krisSpriteBox();   // follow Kris while the pop plays
+    if (soulPopTick >= lastStart + SOUL_POP_DURATION) { soulPopTick = -1; soulPopKris = null; }
+}
+
+// Three graze rings on Kris' chest, each one later than the last, each one growing from a small size
+function drawSoulPop() {
+    if (soulPopTick < 0 || !soulPopKris) return;
+    const frames = SOUL_FX.grazeRed;
+    if (!frames || !frames[0] || !frames[0].ok) return;
+    const box = soulPopKris;
+    const cx = box.x + box.w * 0.5, cy = box.y + box.h * 0.42;   // Kris' chest
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    for (let i = 0; i < SOUL_POP_COUNT; i++) {
+        const age = soulPopTick - i * SOUL_POP_GAP;
+        if (age < 0 || age >= SOUL_POP_DURATION) continue;
+        const p = age / (SOUL_POP_DURATION - 1);              // 0 -> 1 over one play
+        const scale = 0.35 + 0.65 * p;                        // grows from small to full size
+        const rec = frames[Math.min(frames.length - 1, Math.floor(p * frames.length))];
+        if (!rec || !rec.ok) continue;
+        const w = rec.img.naturalWidth * scale, h = rec.img.naturalHeight * scale;
+        ctx.globalAlpha = 1 - 0.55 * p;                       // fades a little as it grows
+        ctx.drawImage(rec.img, Math.round(cx - w / 2), Math.round(cy - h / 2), Math.round(w), Math.round(h));
+    }
+    ctx.restore();
+}
+
 function updateSoulIntro() {
     soulIntro--;
     const p = 1 - Math.max(0, soulIntro) / SOUL_INTRO_TICKS;
@@ -4392,6 +4453,7 @@ function updateSoulFx() {
 function update() {
     updateSoulFx();
     updateTPMeter();
+    updateSoulPop();
     updateBackground();
     updateParticles();
     updateAnimations();
@@ -5243,6 +5305,7 @@ function render() {
     if (currentState === STATES.ENEMY_TURN) {
         drawDialogueArea();
         drawBattleArena();
+        drawSoulPop();
     } else if (currentState === STATES.ENEMY_DIALOGUE) {
         drawDialogueArea();
         drawBattleArena();
@@ -5255,6 +5318,7 @@ function render() {
     drawStars();
     drawEffects();
     drawSoulShatter();
+    drawSoulPop();
     drawPopups();
     if (muteNoticeFrames > 0) {
         ctx.fillStyle = '#ffff00';
