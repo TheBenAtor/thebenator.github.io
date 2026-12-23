@@ -1780,6 +1780,8 @@ let loadedModConfig = null;
 let party, enemies, items;
 let currentState, currentPartyIndex, selectedAction, menu;
 let tensionPoints, flavorText;
+// TP meter display values: tpApparent catches up to tensionPoints, tpCurrent is the animated fill level
+let tpApparent = 0, tpCurrent = 0, tpChangeTimer = 15, tpSelect = 0, tpSelectTimer = 0;
 let stepQueue, fightQueue, stepTimer, delayed;
 let attackTracks, starParticles;
 let bullets, enemyTurnTimer, soulInvuln, soulGrazing;
@@ -2055,6 +2057,9 @@ function initBattle() {
     ];
 
     tensionPoints = 16;
+    tpApparent = tpCurrent = tensionPoints;
+    tpChangeTimer = 15;
+    tpSelect = 0; tpSelectTimer = 0;
     totalTurn = 1;
     phaseTurn = 1;
     currentPhaseIndex = mod ? mod.phases.findIndex(p => p.num === 1) : -1;
@@ -4386,6 +4391,7 @@ function updateSoulFx() {
 
 function update() {
     updateSoulFx();
+    updateTPMeter();
     updateBackground();
     updateParticles();
     updateAnimations();
@@ -4450,7 +4456,136 @@ function enemyNameColor(e) {
     return '#ffffff';
 }
 
+// --- TP meter (Deltarune Chapter 2+ style) -----------------------------------
+// Sprites live in GAME/ASSETS/tp/: dark red empty bar, fill layers (white = TP coming in,
+// red = TP going out, orange = filled, yellow-orange = MAX), black cutout, outline, TP logo and fill marker.
+const TP_BAR_X = 35, TP_BAR_Y = 22, TP_BAR_W = 25, TP_BAR_H = 196;
+const TP_IMG = {};
+['bar', 'outline', 'cutout', 'fill_white', 'fill_orange', 'fill_red', 'fill_max', 'tplogo', 'marker'].forEach(key => {
+    const img = new Image();
+    img.onerror = () => console.warn('Could not load TP meter sprite:', `${ASSET_BASE}tp/${key}.png`);
+    img.src = `${ASSET_BASE}tp/${key}.png`;
+    TP_IMG[key] = img;
+});
+const tpImgOk = key => { const img = TP_IMG[key]; return !!(img && img.complete && img.naturalWidth > 0); };
+const tpBuf = document.createElement('canvas');
+tpBuf.width = TP_BAR_W; tpBuf.height = TP_BAR_H;
+const tpBufCtx = tpBuf.getContext('2d');
+
+// Same motion as Deltarune's obj_tensionbar (its 0..250 scale is 0..100% here):
+// tpApparent jumps toward the real TP by 8% per tick; tpCurrent chases it by 0.8-2% per tick.
+// While gaining, the part not filled in yet shows white; while spending, the part about to be lost shows red.
+function updateTPMeter() {
+    if (Math.abs(tpApparent - tensionPoints) < 8) tpApparent = tensionPoints;
+    else tpApparent += tpApparent < tensionPoints ? 8 : -8;
+
+    if (tpApparent !== tpCurrent) {
+        tpChangeTimer++;
+        if (tpChangeTimer > 15) {
+            const diff = tpApparent - tpCurrent;
+            const size = Math.abs(diff);
+            let step = 0.8;                                  // 2 of 250
+            if (size > 4)  step += 0.8;                      // > 10 of 250
+            if (size > 10) step += 1.2;                      // > 25
+            if (size > 20) step += 1.6;                      // > 50
+            if (size > 40) step += 2;                        // > 100
+            tpCurrent += Math.sign(diff) * Math.min(step, size);
+            if (Math.abs(tpApparent - tpCurrent) < 1.2) tpCurrent = tpApparent;   // < 3 of 250
+        }
+    }
+
+    // Cost preview: highlight the spell under the cursor in the MAGIC list
+    let cost = 0;
+    if (currentState === STATES.SUB_MENU && menu && menu.stage === 'MAGIC_LIST') {
+        const opt = menuOptions()[menu.index];
+        if (opt && opt.spell) cost = opt.spell.cost;
+    }
+    tpSelect = cost;
+    if (tpSelect > 0) tpSelectTimer++;
+}
+
 function drawTPMeter() {
+    if (!['bar', 'outline', 'cutout', 'fill_white', 'fill_orange', 'fill_red', 'fill_max', 'tplogo', 'marker'].every(tpImgOk)) {
+        drawTPMeterFallback();
+        return;
+    }
+    const b = tpBufCtx, W = TP_BAR_W, H = TP_BAR_H;
+    const app = Math.max(0, Math.min(100, tpApparent));
+    const cur = Math.max(0, Math.min(100, tpCurrent));
+    const maxed = Math.floor(app) >= 100;
+    const fillTop = v => Math.round(H - (v / 100) * H);         // bar-local y of the fill top
+
+    b.clearRect(0, 0, W, H);
+    b.globalCompositeOperation = 'source-over';
+    b.imageSmoothingEnabled = false;
+    b.drawImage(TP_IMG.bar, 0, 0);
+
+    const fillSpan = (key, top) => {
+        if (top >= H) return;
+        b.save();
+        b.beginPath(); b.rect(0, top, W, H - top); b.clip();
+        b.drawImage(TP_IMG[key], 0, 0);
+        b.restore();
+    };
+
+    if (cur > 0) {
+        const orangeKey = maxed ? 'fill_max' : 'fill_orange';
+        if (app < cur) {                       // spending: the part about to be lost turns red
+            fillSpan('fill_red', fillTop(cur));
+            fillSpan('fill_orange', fillTop(app));
+        } else if (app > cur) {                // gaining: the part still filling in shows white
+            fillSpan('fill_white', fillTop(app));
+            fillSpan(orangeKey, fillTop(cur));
+        } else {
+            fillSpan(orangeKey, fillTop(cur));
+        }
+    }
+
+    // Cost preview: pulsing white band over the top of the filled part; dark gray if TP does not cover the cost
+    if (tpSelect > 0 && cur > 0) {
+        const tH = fillTop(cur);
+        let tH2 = tH + Math.round((tpSelect / 100) * H);
+        let color = '#ffffff';
+        let alpha = Math.abs(Math.sin(tpSelectTimer / 8) * 0.5) + 0.2;
+        if (tH2 > H - 1) { tH2 = H - 1; color = '#404040'; alpha = 0.7; }
+        b.save();
+        b.globalAlpha = alpha;
+        b.fillStyle = color;
+        b.fillRect(3, tH2, W - 3, tH - tH2);
+        b.restore();
+    }
+
+    // White marker line on top of the fill (hidden below 8% and at MAX)
+    if (tpApparent > 8 && tpApparent < 100 && cur > 0) b.drawImage(TP_IMG.marker, 3, fillTop(cur));
+
+    b.drawImage(TP_IMG.outline, 0, 0);
+    b.globalCompositeOperation = 'destination-out';    // trim the fill to the slanted bar shape
+    b.drawImage(TP_IMG.cutout, 0, 0);
+    b.globalCompositeOperation = 'source-over';
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(tpBuf, TP_BAR_X, TP_BAR_Y);
+
+    // TP logo and percentage / MAX readout to the left of the bar
+    ctx.drawImage(TP_IMG.tplogo, TP_BAR_X - 30, TP_BAR_Y + 30);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.font = `bold 24px ${FONT_FAMILY}`;
+    if (maxed) {
+        ctx.fillStyle = '#ffff00';
+        ctx.fillText('M', TP_BAR_X - 28, TP_BAR_Y + 70);
+        ctx.fillText('A', TP_BAR_X - 24, TP_BAR_Y + 90);
+        ctx.fillText('X', TP_BAR_X - 20, TP_BAR_Y + 110);
+    } else {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(String(Math.max(0, Math.floor(tpApparent))), TP_BAR_X - 30, TP_BAR_Y + 70);
+        ctx.fillText('%', TP_BAR_X - 25, TP_BAR_Y + 95);
+    }
+    ctx.textBaseline = 'alphabetic';
+}
+
+// Shown only if the TP sprites could not be loaded
+function drawTPMeterFallback() {
     const x = 35, y = 30, width = 24, height = 150, skew = 12;
     ctx.fillStyle = '#660000';
     ctx.beginPath();
