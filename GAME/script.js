@@ -4422,13 +4422,26 @@ function drawTPMeter() {
     ctx.fillText(tensionPoints >= 100 ? 'MAX' : `${Math.floor(tensionPoints)}%`, x - 25, y + 100);
 }
 
-function drawSprites() {
+// Party member an enemy is aiming at this turn (they stay bright during the attack)
+function isTargetedMember(p) {
+    return currentState === STATES.ENEMY_TURN && enemies.some(e => !e.spared && e.target === p);
+}
+
+// layer: true = only members NOT targeted (drawn under the dark shade), false = only targets, undefined = all
+function drawPartySprites(layer) {
     party.forEach((p, i) => {
+        const dimmed = currentState === STATES.ENEMY_TURN && !isTargetedMember(p);
+        if (layer !== undefined && dimmed !== layer) return;
         const { x: px, y: feetY } = partyPos(p, i);
         if (SPRITE_CONFIGS[p.id] && drawMemberSprite(p, px, feetY)) return;
         ctx.fillStyle = p.downed ? '#444444' : p.color;
         ctx.fillRect(px - 15, feetY - 64, 30, 64);
     });
+}
+
+function drawSprites(layer) {
+    drawPartySprites(layer);
+    if (layer === true) return;             // enemies stay bright: they are drawn after the shade
 
     enemies.forEach(e => {
         if (e.spared) return;
@@ -4985,8 +4998,14 @@ function render() {
     ctx.scale(scale, scale);
 
     drawBackground();
+    const attacking = currentState === STATES.ENEMY_TURN;
+    if (attacking) drawSprites(true);       // non-targeted party sprites go under the shade
+    if (attacking) {                        // darken the background and the non-targeted characters a bit
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+        ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+    }
     drawTPMeter();
-    drawSprites();
+    drawSprites(attacking ? false : undefined);
     drawPartyUI();
 
     if (currentState === STATES.ENEMY_TURN) {
