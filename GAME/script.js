@@ -1190,6 +1190,11 @@ function updateActivePanelGifs() {
 const SPRITE_SCALE = 2;            // the sheets are native-res; the game draws them at 2x
 const PARTY_X = 135;               // x of the party's feet (clear of the TP meter and Susie's axe)
 const PARTY_FEET_Y = [98, 182, 266]; // 84px apart: idle sprites are ~76-86px tall, so nobody overlaps
+// Party member position on the 640x360 stage: edited x/y (INI [PARTY_*] x, y) or the classic layout
+const partyPos = (m, i) => ({
+    x: m && Number.isFinite(m.x) ? m.x : PARTY_X,
+    y: m && Number.isFinite(m.y) ? m.y : PARTY_FEET_Y[i]
+});
 
 // --- Frame & Animation Definitions -------------------------------------------
 const KRIS_FRAMES = {
@@ -3814,8 +3819,8 @@ function enemyCenter(e) {
 }
 
 function spawnRudeBusterWave(member, target, onHit) {
-    const feetY = PARTY_FEET_Y[party.indexOf(member)];
-    const x0 = PARTY_X + 40, y0 = feetY - 40;
+    const { x, y } = partyPos(member, party.indexOf(member));
+    const x0 = x + 40, y0 = y - 40;
     const c = enemyCenter(target);
     const arcDir = (y0 >= c.y) ? -1 : 1;
     effects.push({
@@ -4157,8 +4162,8 @@ function popupOnEnemy(enemy, text, color, opts) {
 }
 
 function popupOnMember(member, text, color, opts) {
-    const feetY = PARTY_FEET_Y[party.indexOf(member)];
-    spawnPopup(member, PARTY_X + 70, feetY - 24, text, color, opts);
+    const { x, y } = partyPos(member, party.indexOf(member));
+    spawnPopup(member, x + 70, y - 24, text, color, opts);
 }
 
 // Flash a named battle message (miss, down, max, up, tired, frozen, recruit, lost, ...).
@@ -4307,10 +4312,10 @@ function drawTPMeter() {
 
 function drawSprites() {
     party.forEach((p, i) => {
-        const feetY = PARTY_FEET_Y[i];
-        if (SPRITE_CONFIGS[p.id] && drawMemberSprite(p, PARTY_X, feetY)) return;
+        const { x: px, y: feetY } = partyPos(p, i);
+        if (SPRITE_CONFIGS[p.id] && drawMemberSprite(p, px, feetY)) return;
         ctx.fillStyle = p.downed ? '#444444' : p.color;
-        ctx.fillRect(PARTY_X - 15, feetY - 64, 30, 64);
+        ctx.fillRect(px - 15, feetY - 64, 30, 64);
     });
 
     enemies.forEach(e => {
@@ -5123,16 +5128,13 @@ Promise.all([
     let activePanelTab = 0; // 0 = Phases & Turns, 1 = Party & Enemies, 2 = File Management
     let selectedTurn = 1;
     let selectedPhaseIdx = 0;
-    let phaseExpanded = false; // false = Large Phase Timeline; true = Expanded Phase & Attack Editor
     let selectedAttackFile = ''; // Currently selected attack in the turn's attack timeline
     let selectedEnemyIdx = 0;
     let selectedPartyId = 'kris';
     let snapToGrid = true;
     let dragTarget = null;
-    let studioOn = false, sheet = 'tl', hintSeen = false;
-    const studio = () => !!window.__makerMode && activePanelTab === 0 && studioOn;
-    let deckFull = false;                    // true while the docked editor is raised to fullscreen
-    let lastTabTap = { i: -1, t: 0 };        // double-click / double-tap detection on the party-panel tabs
+    let sheet = 'tl', hintSeen = false;
+    const studio = () => !!window.__makerMode;   // the editor is always a fullscreen, tab-less studio
 
     // Phones / tablets (coarse primary pointer): the 3 tabs sit on the bottom edge of the screen and a single
     // tap opens that tab's editor fullscreen. There is no docked party-panel menu. Desktop is unchanged.
@@ -5158,12 +5160,6 @@ Promise.all([
         previewPlaying: false,
         previewTick: 0
     };
-
-    const PANEL_TABS = [
-        { label: 'PHASES & TURNS',   sub: 'Timeline & Bullet Studio', color: '#00ffff' },
-        { label: 'PARTY & ENEMIES',  sub: 'Stats, Sprites & ACTs',    color: '#ff00ff' },
-        { label: 'FILE MANAGEMENT',  sub: 'Assets, Audio & .INI',     color: '#00ff21' }
-    ];
 
     function ensureConfig() {
         if (!loadedModConfig) {
@@ -5404,7 +5400,6 @@ Promise.all([
     ui.innerHTML = `
         <div id="dtm-top-pill" class="dtm-box">
             <button class="dtm-btn play" id="dtm-btn-play">♥ PLAY [TAB]</button>
-            <button class="dtm-btn" id="dtm-btn-bm">BULLET MAKER</button>
             <button class="dtm-btn" id="dtm-btn-grid">GRID: ON</button>
         </div>
         <div id="dtm-dock-deck" class="dtm-box"></div>
@@ -5413,37 +5408,68 @@ Promise.all([
 
     const dockDeck = ui.querySelector('#dtm-dock-deck');
 
+    // On-screen popups: soul / background pickers and the enemy settings popup.
+    // They live in #dtm-ui (not inside the deck) so they float above the stage and survive panel re-renders.
+    const edPop = document.createElement('div');
+    edPop.id = 'ed-pop'; edPop.className = 'ed-pop'; edPop.style.display = 'none';
+    ui.appendChild(edPop);
+    const enPop = document.createElement('div');
+    enPop.id = 'en-pop'; enPop.className = 'en-pop'; enPop.style.display = 'none';
+    ui.appendChild(enPop);
+    const paPop = document.createElement('div');
+    paPop.id = 'pa-pop'; paPop.className = 'en-pop'; paPop.style.display = 'none';
+    ui.appendChild(paPop);
+    const filesModal = document.createElement('div');
+    filesModal.id = 'ed-files'; filesModal.className = 'ed-files';
+    ui.appendChild(filesModal);
+    let edPopFor = '', enPopIdx = -1, paPopIdx = -1;
+
     // ===== STUDIO: fullscreen phase menu + keyframe editor =====
     const P = '#dtm-dock-deck.studio';
     style.textContent += `
     ${P}{inset:0;width:100%!important;height:100%!important;border:0;box-shadow:none;transition:none;gap:2px;
       padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
     #dtm-ui.in-studio #dtm-top-pill{display:none}
-    .st-bar{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:4px 6px;background:#111118;flex:none;pointer-events:auto}
+    .st-bar{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:4px 6px;background:#111118;flex:none;pointer-events:auto;scrollbar-width:none}
+    .st-bar::-webkit-scrollbar{display:none}
     .st-bar .dtm-btn{white-space:nowrap;flex:none}
     ${P}.menu>.dtm-sec-title{padding:4px 8px}
     ${P}.menu #t1-back-phases{display:none}
     ${P}.menu .dtm-col{padding:8px}
-    ${P}.ed{display:grid;background:none;pointer-events:none;
-      grid-template:"top top" auto "insp stage" minmax(0,1fr) "atk tl" minmax(210px,40%) / 310px minmax(0,1fr)}
+    ${P}.ed{display:grid;background:none;pointer-events:none;gap:6px;
+      grid-template:"top top top" auto "side insp stage" minmax(0,1fr) "side atk tl" minmax(190px,30%) / 104px 310px minmax(0,1fr)}
+    ${P}.ed.no-tl{grid-template:"top top top" auto "side insp stage" minmax(0,1fr) "side atk stage" minmax(190px,30%) / 104px 310px minmax(0,1fr)}
+    ${P}.ed.attacks{grid-template:"top top top" auto "side insp stage" minmax(0,1fr) / 104px 340px minmax(0,1fr)}
     ${P}.ed #bm-panel-cols{display:contents}
-    ${P}.ed .dtm-col,${P}.ed>.st-top{pointer-events:auto;background:#0b0b11;border:1px solid #333;min-height:0;min-width:0;padding:8px}
-    ${P}.ed>.st-top{grid-area:top;padding:4px 8px;display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:6px;overflow-x:auto;overflow-y:hidden}
+    ${P}.ed .dtm-col,${P}.ed>.st-top,${P}.ed .ed-side{pointer-events:auto;background:#0b0b11;border:2px solid #2a2a3c;border-radius:16px;min-height:0;min-width:0;padding:8px}
+    ${P}.ed .ed-side{grid-area:side;display:flex;flex-direction:column;gap:6px;padding:6px;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+    ${P}.ed .ed-side::-webkit-scrollbar{display:none}
+    ${P}.ed>.st-top{grid-area:top;padding:5px 8px;display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:6px;overflow-x:auto;overflow-y:hidden;border-radius:0 0 16px 16px}
     ${P}.ed>.st-top>*{flex:none;white-space:nowrap}
-    ${P}.ed>.st-top .st-ttl{color:#00ff21;font-size:12px;margin:0 8px 0 4px}
+    ${P}.ed>.st-top .st-ttl{color:#00ff21;font-size:12px;margin:0 6px 0 4px}
     /* tab / layout transitions: the stage monitor and docked panels fade in while the deck animates */
     #dtm-dock-deck{will-change:transform,opacity,clip-path}
     ${P}.ed .dtm-col{grid-area:insp}
     ${P}.ed .dtm-col.kf-c-atk{grid-area:atk}
-    ${P}.ed .dtm-col.kf-c-tl{grid-area:tl}
-    .st-stage{grid-area:stage;min-width:0;min-height:0;pointer-events:none;border:1px solid #333}
+    ${P}.ed .dtm-col.kf-c-tl{grid-area:tl;border:2px solid #3a3a52;border-radius:16px 16px 0 0;border-bottom:0;background:#0b0b11;box-shadow:0 -8px 26px rgba(0,0,0,.6)}
+    .st-stage{grid-area:stage;min-width:0;min-height:0;pointer-events:none;border:2px solid #2a2a3c;border-radius:16px}
     .st-nav,.st-hint{display:none}
-    ${P}.ed #kf-status{position:absolute;top:52px;right:8px;background:#000;padding:0 6px}
+    ${P}.ed #kf-status{position:absolute;top:56px;right:8px;background:#000;padding:0 6px}
     @media (orientation:portrait) and (max-width:900px), (orientation:landscape) and (max-height:600px) and (pointer:coarse){
-      ${P}.ed{grid-template:"top" auto "stage" min(75vw,46%) "tl" minmax(0,1fr) "nav" auto / minmax(0,1fr)}
+      ${P}.ed,${P}.ed.no-tl{grid-template:"top" auto "side" auto "stage" min(64vw,40%) "tl" minmax(0,1fr) "nav" auto / minmax(0,1fr)}
+      ${P}.ed .ed-side{flex-direction:row;align-items:stretch;overflow-x:auto;overflow-y:hidden;padding:4px 6px;gap:6px}
+      ${P}.ed .ed-side .ed-sb-lbl{display:none}
+      ${P}.ed .ed-side .ed-sb-btn{flex-direction:row;width:auto;min-width:78px;min-height:46px;gap:5px;padding:4px 8px;border-radius:12px}
+      ${P}.ed .ed-side .ed-sb-btn .ico{width:26px;height:26px;font-size:15px;border-radius:7px}
+      ${P}.ed .ed-side .ed-sb-btn .ico img{inset:3px;width:20px;height:20px}
+      ${P}.ed .ed-side .ed-sb-tools{flex-direction:row;gap:5px}
+      ${P}.ed .ed-side .ed-sb-tool{width:auto;min-height:46px;padding:4px 10px;white-space:nowrap}
       ${P}.ed .dtm-col{grid-area:tl;display:none}
       ${P}.ed[data-sheet=tl] .kf-c-tl,${P}.ed[data-sheet=atk] .kf-c-atk,
       ${P}.ed[data-sheet=obj] .dtm-col:not(.kf-c-tl):not(.kf-c-atk){display:flex;grid-area:tl}
+      ${P}.ed.attacks{grid-template:"top" auto "side" auto "stage" min(64vw,40%) "tl" minmax(0,1fr) / minmax(0,1fr)}
+      ${P}.ed.attacks .dtm-col{display:flex;grid-area:tl}
+      ${P}.ed.attacks .st-nav{display:none}
       .st-nav{grid-area:nav;display:flex;pointer-events:auto;background:#111118}
       .st-nav button{flex:1;min-height:56px;border-width:0}
       .kf-c-tl .kf-bar{flex-wrap:nowrap;overflow-x:auto;flex:none}
@@ -5454,7 +5480,16 @@ Promise.all([
       ${P}.menu #t1-exp-cols>.dtm-col:last-child{order:-1}
     }
     @media (orientation:landscape) and (max-height:600px) and (pointer:coarse){
-      ${P}.ed{grid-template:"top top" auto "stage tl" minmax(0,1fr) "stage nav" auto / 58% minmax(0,1fr)}
+      ${P}.ed,${P}.ed.no-tl{grid-template:"top top top" auto "side stage tl" minmax(0,1fr) "side stage nav" auto / 92px 52% minmax(0,1fr)}
+      ${P}.ed.attacks{grid-template:"top top top" auto "side stage tl" minmax(0,1fr) / 92px 52% minmax(0,1fr)}
+      ${P}.ed.attacks .st-nav{display:none}
+      ${P}.ed .ed-side{flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:5px;gap:5px}
+      ${P}.ed .ed-side .ed-sb-lbl{display:block}
+      ${P}.ed .ed-side .ed-sb-btn{flex-direction:column;width:100%;min-height:56px;gap:2px;padding:3px}
+      ${P}.ed .ed-side .ed-sb-btn .ico{width:30px;height:30px;font-size:17px}
+      ${P}.ed .ed-side .ed-sb-btn .ico img{inset:4px;width:22px;height:22px}
+      ${P}.ed .ed-side .ed-sb-tools{flex-direction:column}
+      ${P}.ed .ed-side .ed-sb-tool{width:100%;min-height:36px;padding:3px}
     }
     @media (orientation:portrait) and (pointer:coarse){
       .st-hint{display:block;position:absolute;left:8px;right:8px;bottom:68px;pointer-events:auto;z-index:9}
@@ -5482,62 +5517,52 @@ Promise.all([
         return bar;
     }
 
-    function openPanel(i) {
-        studioOn = i === 0;
-        activePanelTab = i;
-        bm.open = bm.playing = bm.previewPlaying = false;
-        renderActiveTabDock();
-        if (i && isMobileMaker()) setDeckFull(true);
-    }
-
+    // Universal editor top bar + stage cell (the same in every editor view)
     function decorateStudio() {
         stageWatch.disconnect();
         const on = studio();
         ui.classList.toggle('in-studio', on);
-        dockDeck.classList.toggle('ed', on && bm.open);
-        dockDeck.classList.toggle('menu', on && !bm.open);
+        dockDeck.classList.toggle('ed', on);
         if (!on) { fitStage(); return; }
-        const cfg = ensureConfig();
         const click = id => () => { const el = dockDeck.querySelector(id); if (el) el.click(); };
-
-        if (!bm.open) {
-            const go = i => { selectedPhaseIdx = i; selectedTurn = 1; selectedAttackFile = ''; renderActiveTabDock(); };
-            dockDeck.prepend(makeBar('st-bar', [
-                ['✕ Close', () => { studioOn = false; renderActiveTabDock(); }],
-                ...cfg.phases.map((p, i) => [`Phase ${p.num}`, () => go(i), i === selectedPhaseIdx]),
-                ['+ Phase', () => {
-                    cfg.phases.push({ num: cfg.phases.length + 1, trigger: 'hp_below:50%', dialogue: '', music: '',
-                        boss_anim: '', flavor: [], attacks: { turns: { 1: [] }, loop: 'last', maxTurn: 1 } });
-                    go(cfg.phases.length - 1);
-                }],
-                ['Party & enemies', () => openPanel(1)],
-                ['Files', () => openPanel(2)]
-            ]));
-            const edit = dockDeck.querySelector('#atk-open-bm') || dockDeck.querySelector('#empty-open-bm');
-            if (edit) edit.textContent = 'Edit keyframes ▶';
-            fitStage();
-            return;
-        }
-
-        // editor: one slim top bar, a clear monitor for the battlefield, then the existing panels
         const title = dockDeck.querySelector(':scope > .dtm-sec-title');
-        const top = makeBar('st-bar', [
-            ['Save', click('#bm-save-only')],
-            ['▶ Test', click('#bm-bake-test')],
-            [`Grid ${snapToGrid ? 'on' : 'off'}`, e => { snapToGrid = !snapToGrid; e.target.textContent = `Grid ${snapToGrid ? 'on' : 'off'}`; }]
-        ]);
-        top.prepend(...title.querySelectorAll('button'));
-        top.querySelector('#bm-close-panel').textContent = '◀ Attacks';
-        top.prepend(top.querySelector('#bm-close-panel'));
+        const top = document.createElement('div');
+        top.className = 'st-bar st-top';
+        const addTop = (label, fn, cls) => {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = cls || 'dtm-btn'; b.textContent = label; b.onclick = fn;
+            top.appendChild(b); return b;
+        };
+        const closeTop = title.querySelector('#bm-close-panel');
+        if (closeTop) top.appendChild(closeTop);
         const stTitle = title.querySelector(':scope > span');
-        if (stTitle) { stTitle.className = 'st-ttl'; top.querySelector('#bm-close-panel').after(stTitle); }
+        if (stTitle) { stTitle.className = 'st-ttl'; top.appendChild(stTitle); }
+        if (bm.open) {
+            addTop('Save', click('#bm-save-only'));
+            addTop('▶ Test', click('#bm-bake-test'), 'dtm-btn play');
+        }
+        const gridBtn = addTop(`Grid ${snapToGrid ? 'on' : 'off'}`, () => {
+            snapToGrid = !snapToGrid;
+            gridBtn.textContent = `Grid ${snapToGrid ? 'on' : 'off'}`;
+            playSfx('menu_move');
+        });
+        const palSep = document.createElement('span');
+        palSep.className = 'pal-sep';
+        top.appendChild(palSep);
+        edPalette().forEach(([ico, label, color, fn]) => {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'pal-btn'; b.title = `Add ${label.toLowerCase()}`;
+            b.style.setProperty('--pc', color);
+            b.innerHTML = `<span class="pal-ico">${ico}</span><span class="pal-lbl">${label}</span>`;
+            b.onclick = fn;
+            top.appendChild(b);
+        });
         title.remove();
-        top.classList.add('st-top');
 
         const stage = document.createElement('div');
         stage.className = 'st-stage';
         const show = name => {
-            if (name === 'tl' && bm.mode === 'math') name = 'obj';
+            if (name === 'tl' && bm.mode !== 'keys') name = 'obj';
             sheet = dockDeck.dataset.sheet = name;
             nav.querySelectorAll('button').forEach((b, i) => b.classList.toggle('active', ['tl', 'obj', 'atk'][i] === name));
             if (name === 'tl') kfRenderTimeline();
@@ -5548,9 +5573,11 @@ Promise.all([
             ['Attack', () => show('atk')],
             ['◆ Add key', click('#kf-addkey')]
         ]);
-        const status = dockDeck.querySelector('#kf-status');
+        // one toast host for every view, so messages also show in the ATTACKS list
+        let status = dockDeck.querySelector('#kf-status');
+        if (!status) { status = document.createElement('div'); status.id = 'kf-status'; }
         dockDeck.append(top, stage, nav);
-        if (status) dockDeck.append(status);
+        dockDeck.append(status);
         if (!hintSeen) {
             const hint = makeBar('st-hint', [['Rotate your phone for a bigger battlefield  ✕', e => { hintSeen = true; e.target.parentNode.remove(); }]]);
             dockDeck.append(hint);
@@ -5601,190 +5628,35 @@ Promise.all([
             frames = [{ transform: `translateX(${dir * 40}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }];
         }
         viewAnim = dockDeck.animate(frames, opts);
-        viewAnim.onfinish = viewAnim.oncancel = () => { viewAnim = null; };
+        // Refit the stage monitor when the slide finishes: the ResizeObserver can run during the slide
+        // and would measure the stage while it is still translated, leaving the battlefield offset.
+        viewAnim.onfinish = viewAnim.oncancel = () => { viewAnim = null; fitStage(); };
     }
 
     function renderActiveTabDock() {
+        closeEdPop();
+        closeEnemyPop();
+        closePartyPop();
         const before = dockDeck.getBoundingClientRect();
-        if (studio()) phaseExpanded = true;
         renderTabDockBase();
         decorateStudio();
         animateView(before);
     }
 
-    // Fullscreen header bar (slides down from the top while the deck is raised)
-    const FULL_BAR_H = 44;
-    const fullBar = document.createElement('div');
-    fullBar.id = 'dtm-full-bar';
-    fullBar.title = 'Double-click to close';
-    fullBar.innerHTML = '<span class="ttl"></span><span class="hint">double-click this bar or press Esc to close</span>' +
-        '<button id="dtm-full-close" type="button">\u2715 CLOSE</button>';
-    ui.appendChild(fullBar);
-
-    function updateFullBar() {
-        const tab = PANEL_TABS[activePanelTab];
-        fullBar.style.setProperty('--tabc', tab.color);
-        fullBar.querySelector('.ttl').textContent = `TAB ${activePanelTab + 1} \u00b7 ${tab.label}`;
-        fullBar.querySelector('.hint').textContent = isMobileMaker()
-            ? 'tap CLOSE to go back' : 'double-click this bar or press Esc to close';
-        fullBar.classList.toggle('open', deckFull);
-        dockDeck.classList.toggle('full', deckFull);
-    }
-
-    function setDeckFull(on) {
-        on = Boolean(on);
-        if (on === deckFull) return;
-        if (on && !window.__makerMode) return;
-        deckFull = on;
-        // animate the slide (the stylesheet's short transition is restored afterwards)
-        const ease = '0.3s cubic-bezier(.2,.8,.2,1)';
-        dockDeck.style.transition = `top ${ease}, height ${ease}, left ${ease}, width ${ease}`;
-        clearTimeout(setDeckFull._t);
-        setDeckFull._t = setTimeout(() => { dockDeck.style.transition = ''; }, 360);
-        playSfx(on ? 'menu_select' : 'menu_back');
-        positionDockDeck();
-    }
-
-    fullBar.addEventListener('dblclick', () => setDeckFull(false));
-    fullBar.querySelector('#dtm-full-close').onclick = (e) => { e.stopPropagation(); setDeckFull(false); };
-    window.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && deckFull) {
-            e.preventDefault();
-            e.stopImmediatePropagation();
-            setDeckFull(false);
-        }
-    }, true);
-
-    // Automatically grows the bottom panel upward when the Phase Editor or Bullet Maker is expanded
-    function isDeckExpanded() {
-        return activePanelTab === 0 && (phaseExpanded || bm.open);
-    }
-
+    // The editor deck is always fullscreen while the maker is on; outside the maker it is hidden with #dtm-ui.
     function positionDockDeck() {
-        updateFullBar();
         dockDeck.classList.toggle('studio', studio());
         if (studio()) {
-            clearTimeout(positionDockDeck._hideT);
             Object.assign(dockDeck.style, { left: '0px', top: '0px', visibility: '', pointerEvents: '' });
             return;
         }
-        dockDeck.classList.remove('ed', 'menu');
         ui.classList.remove('in-studio');
         if (window.__stageRect) fitStage();
-        const hideDock = isMobileMaker() && !deckFull && !bm.open;
-        clearTimeout(positionDockDeck._hideT);
-        if (hideDock) {
-            // parked just below the screen so opening / closing slides smoothly like the fullscreen bar does
-            Object.assign(dockDeck.style, {
-                left: '0px', top: `${window.innerHeight}px`,
-                width: `${window.innerWidth}px`,
-                height: `${Math.max(112, window.innerHeight - FULL_BAR_H)}px`,
-                pointerEvents: 'none'
-            });
-            positionDockDeck._hideT = setTimeout(() => { dockDeck.style.visibility = 'hidden'; }, 380);
-            return;
-        }
-        dockDeck.style.visibility = '';
-        dockDeck.style.pointerEvents = '';
-        if (deckFull) {
-            Object.assign(dockDeck.style, {
-                left: '0px', top: `${FULL_BAR_H}px`,
-                width: `${window.innerWidth}px`,
-                height: `${Math.max(112, window.innerHeight - FULL_BAR_H)}px`
-            });
-            return;
-        }
-        const dpr = window.devicePixelRatio || 1;
-        const expanded = isDeckExpanded();
-        const vTop = expanded ? ((bm.open && bm.mode === 'keys') ? 285 : 255) : (PANEL_BOTTOM + 2);
-        const left = (offsetX + 2 * scale) / dpr;
-        const top = (offsetY + vTop * scale) / dpr;
-        const width = (636 * scale) / dpr;
-        const height = ((V_HEIGHT - vTop - 4) * scale) / dpr;
-        Object.assign(dockDeck.style, {
-            left: `${Math.round(left)}px`,
-            top: `${Math.round(top)}px`,
-            width: `${Math.round(width)}px`,
-            height: `${Math.max(112, Math.round(height))}px`
-        });
     }
     window.addEventListener('resize', positionDockDeck);
 
-    // --- Animated tab state: 0 = collapsed (half height), 1 = raised (full height) ---
-    const makerTabT = [0, 0, 0];
-    const TAB_GIF_KEYS = ['kris', 'susie', 'ralsei'];
-
-    function stepMakerTabs() {
-        PANEL_TABS.forEach((_, i) => {
-            const target = (window.__makerMode && i === activePanelTab) ? 1 : 0;
-            const t = makerTabT[i];
-            makerTabT[i] = Math.abs(target - t) < 0.01 ? target : t + (target - t) * PANEL_SNAP;
-        });
-    }
-
-    function makerTabRect(i) {
-        const h = PANEL_HALF_H + (PANEL_FULL_H - PANEL_HALF_H) * makerTabT[i];
-        return { x: 4 + i * 214, y: Math.round(tabsBottom() - h), w: 204, h };
-    }
-
-    // --- Render the 3 Party Panel Tabs Directly on the Canvas (bottom edge at y = 360) ---
-    // Desktop: called from drawPartyUI. Mobile: the bottom strip is later covered by the dialogue box, so the
-    // tabs are skipped there and drawn once more on top of everything (post = true) from the render hook.
-    window.__drawMakerPartyTabs = function (post) {
-        if (studio() || (isMobileMaker() && post !== true)) return;
-        stepMakerTabs();
-
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, tabsBottom() - PANEL_HALF_H, V_WIDTH, PANEL_HALF_H);
-
-        PANEL_TABS.forEach((tab, i) => {
-            const t = makerTabT[i];
-            const { x: pX, y: top, w, h } = makerTabRect(i);
-            const isActive = i === activePanelTab;
-
-            ctx.fillStyle = '#000000';
-            ctx.fillRect(pX, top, w, h);
-
-            ctx.fillStyle = isActive ? '#ffff00' : tab.color;
-            ctx.globalAlpha = 0.35 + 0.65 * t;
-            ctx.fillRect(pX, top, w, 2);
-            ctx.globalAlpha = 1;
-
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(pX, top, w, h);
-            ctx.clip();
-
-            ctx.fillStyle = isActive ? '#ffff00' : tab.color;
-            ctx.font = `bold 11px ${FONT_FAMILY}`;
-            ctx.fillText(`TAB ${i + 1}`, pX + 8, top + 15);
-
-            ctx.fillStyle = '#ffffff';
-            ctx.font = `bold 13px ${FONT_FAMILY}`;
-            ctx.fillText(tab.label, pX + 8, top + 31);
-
-            if (t > 0.05) {
-                ctx.globalAlpha = Math.min(1, t * 1.5);
-
-                const bgGif = activePanelGifs[TAB_GIF_KEYS[i]];
-                if (bgGif && bgGif.asset && bgGif.asset.frames.length > 0) {
-                    const frames = bgGif.asset.frames;
-                    const fc = frames[bgGif.frameIdx % frames.length].canvas;
-                    ctx.imageSmoothingEnabled = false;
-                    ctx.drawImage(fc, pX, top + PANEL_HALF_H, w, PANEL_HALF_H);
-                }
-
-                ctx.fillStyle = '#ffffff';
-                ctx.font = `10px ${FONT_FAMILY}`;
-                ctx.fillText(tab.sub, pX + 8, top + 52);
-
-                ctx.fillStyle = '#00ff21';
-                ctx.fillText(isMobileMaker() ? '▲ TAP TO OPEN' : '▼ ACTIVE · 2x CLICK = FULL', pX + 8, top + 70);
-            }
-
-            ctx.restore();
-        });
-    };
+    // The bottom party-panel tabs are gone: the editor is always a fullscreen, tab-less studio.
+    window.__drawMakerPartyTabs = function () { return; };
 
     // Mobile maker: the bottom of the screen belongs to the 3 tabs, so skip the game's flavor-text / menu box
     const _drawDialogueAreaGame = drawDialogueArea;
@@ -5796,43 +5668,47 @@ Promise.all([
     // --- Toggle Mode ---
     function setMakerMode(enabled) {
         window.__makerMode = enabled;
-        if (!enabled) positionDockDeck();
         ui.style.display = enabled ? 'block' : 'none';
         playSfx(enabled ? 'menu_select' : 'attack_start');
 
         if (enabled) {
-            makerTabT.fill(0);
-            ensureConfig();
+            ensureEditorEnemies(ensureConfig());
             syncRuntimeToConfig();
             positionDockDeck();
             renderActiveTabDock();
         } else {
-            setDeckFull(false);
             bm.open = false;
+            bm.playing = false;
             bm.previewPlaying = false;
+            closeEdPop();
+            closeEnemyPop();
+            closePartyPop();
+            closeFilesModal();
+            dockDeck.classList.remove('ed', 'editing', 'attacks', 'no-tl');
+            positionDockDeck();
         }
     }
 
     playBadge.onclick = () => setMakerMode(true);
+    // Lets the controller's BACK button close an open popup before it leaves the editor
+    window.__makerClosePopups = () => {
+        const a = closeEdPop(); const b = closeEnemyPop(); const c = closePartyPop(); const d = closeFilesModal();
+        return a || b || c || d;
+    };
     window.__dfmMaker = { setMakerMode, serializeIni, ensureConfig };
 
-    // Used by the controller layer (LB / RB): same behaviour as tapping a party-panel tab.
+    // Used by the controller layer (LB / RB): jump to the previous / next attack of this turn.
     window.__makerCycleTab = function (dir) {
-        activePanelTab = (activePanelTab + dir + PANEL_TABS.length) % PANEL_TABS.length;
-        if (activePanelTab !== 0 && bm.open) {
-            bm.open = false;
-            bm.previewPlaying = false;
-            ui.querySelector('#dtm-btn-bm').classList.remove('active');
-        }
-        studioOn = activePanelTab === 0;
-        playSfx('menu_move');
-        renderActiveTabDock();
-    };
-    ui.querySelector('#dtm-btn-play').onclick = () => setMakerMode(false);
-    ui.querySelector('#dtm-btn-grid').onclick = (e) => {
-        snapToGrid = !snapToGrid;
-        e.target.textContent = `GRID: ${snapToGrid ? 'ON' : 'OFF'}`;
-        playSfx('menu_move');
+        if (!window.__makerMode) return;
+        const cfg = ensureConfig();
+        const curPhase = cfg.phases[selectedPhaseIdx] || cfg.phases[0];
+        const pool = (curPhase.attacks.turns[selectedTurn] || []);
+        if (!pool.length) { playSfx('menu_denied'); return; }
+        const i = Math.max(0, pool.indexOf(selectedAttackFile));
+        selectedAttackFile = pool[(i + dir + pool.length) % pool.length];
+        bm.open = false;
+        bm.previewPlaying = false;
+        toggleBulletMaker(true);
     };
 
     window.addEventListener('keydown', (e) => {
@@ -5852,13 +5728,17 @@ Promise.all([
         snapArenaToTarget();
 
         if (party) {
-            party.forEach(m => {
+            party.forEach((m, i) => {
                 const over = cfg.party[m.id];
                 if (!over) return;
-                if (over.maxHp !== undefined) { m.maxHp = over.maxHp; m.hp = Math.min(m.hp, m.maxHp); }
-                if (over.power !== undefined) m.power = over.power;
-                if (over.def !== undefined) m.def = over.def;
-                if (over.magic !== undefined) m.magic = over.magic;
+                if (over.name) m.name = String(over.name);
+                if (over.maxHp !== undefined) { m.maxHp = Number(over.maxHp) || 0; m.hp = Math.min(m.hp, m.maxHp); }
+                if (over.power !== undefined) m.power = Number(over.power) || 0;
+                if (over.def !== undefined) m.def = Number(over.def) || 0;
+                if (over.magic !== undefined) m.magic = Number(over.magic) || 0;
+                const px = Number(over.x), py = Number(over.y);
+                m.x = over.x !== undefined && Number.isFinite(px) ? px : PARTY_X;
+                m.y = over.y !== undefined && Number.isFinite(py) ? py : PARTY_FEET_Y[i];
             });
         }
 
@@ -5887,8 +5767,6 @@ Promise.all([
         bm.open = typeof force === 'boolean' ? force : !bm.open;
         if (bm.open) {
             activePanelTab = 0;
-            studioOn = true;
-            if (deckFull) setDeckFull(false);
             if (bm.emitters.length === 0) {
                 bm.emitters.push({
                     x: Math.round(arena.w / 2), y: 20, pattern: 'radial',
@@ -5901,14 +5779,15 @@ Promise.all([
         } else {
             bm.previewPlaying = false;
             bm.playing = false;
+            bm._autoMode = null;
+            bm._trackSel = null;
+            closeEdPop();
+            closeEnemyPop();
         }
-        ui.querySelector('#dtm-btn-bm').classList.toggle('active', bm.open);
         playSfx(bm.open ? 'menu_select' : 'menu_back');
         positionDockDeck();
         renderActiveTabDock();
     }
-
-    ui.querySelector('#dtm-btn-bm').onclick = () => toggleBulletMaker();
 
     // ========================================================================
     // KEYFRAME STUDIO: objects + keyframes + timeline (replaces the frame painter)
@@ -5921,6 +5800,754 @@ Promise.all([
     const kfNum = (v, lo, hi, d) => { const n = Number(v); return (Number.isFinite(n) && v !== '') ? Math.max(lo, Math.min(hi, n)) : d; };
     const kfObj = () => (bm.kf && bm.kf.objects[bm.sel]) || null;
     const kfDeepCopy = x => JSON.parse(JSON.stringify(x));
+
+    // ---- Touch-first editor building blocks: cards, big steppers, pill buttons ----
+    let edStyleReady = false;
+    function edEnsureStyle() {
+        if (edStyleReady) return;
+        edStyleReady = true;
+        const st = document.createElement('style');
+        st.textContent = `
+            .ed-panel{display:flex;flex-direction:column;gap:8px;font-size:12px;color:#ddd;min-height:0}
+            .ed-hero{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:bold;font-size:13px}
+            .ed-card{border:2px solid #2a2a3a;border-radius:14px;padding:8px;background:linear-gradient(160deg,#14141f,#0a0a10);display:flex;flex-direction:column;gap:6px}
+            .ed-card.sel{border-color:#ffff00;box-shadow:0 0 14px rgba(255,255,0,.25)}
+            .ed-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;font-weight:bold}
+            .ed-steppers{display:flex;flex-wrap:wrap;gap:6px}
+            .ed-step{display:flex;align-items:center;gap:3px;background:#0a0a12;border:1px solid #232333;border-radius:11px;padding:2px 3px;flex:1 1 128px;min-width:0}
+            .ed-step label{font-size:10px;color:#99a;padding-left:4px;min-width:24px;letter-spacing:.5px}
+            .ed-step button{width:36px;height:36px;flex:none;border-radius:9px;border:1px solid #3a3a4c;background:#1c1c28;color:#fff;font-size:19px;font-weight:bold;line-height:1;touch-action:manipulation;cursor:pointer}
+            .ed-step button:active{background:#00ff21;color:#000;transform:scale(.94)}
+            .ed-step input{width:100%;min-width:0;flex:1;text-align:center;border:0;background:transparent;color:#fff;font-size:15px;font-weight:bold;-moz-appearance:textfield}
+            .ed-step input::-webkit-outer-spin-button,.ed-step input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+            .ed-pill{min-height:38px;padding:6px 13px;border-radius:999px;border:2px solid #3a3a4c;background:#15151f;color:#eee;font-size:12px;font-weight:bold;touch-action:manipulation;cursor:pointer;flex:none}
+            .ed-pill:active{transform:scale(.95)}
+            .ed-pill.on{background:#00ff21;color:#000;border-color:#00ff21}
+            .ed-pill.dark.on{background:#0000ff;color:#fff;border-color:#6c8cff;box-shadow:0 0 10px rgba(0,0,255,.65)}
+            .ed-pill.danger{border-color:#ff4040;color:#ff6060}
+            .ed-pill.big{min-height:46px;font-size:14px;padding:8px 18px}
+            .ed-big-add{min-height:54px;border:2px dashed #00ff21;border-radius:16px;background:transparent;color:#00ff21;font-weight:bold;font-size:14px;touch-action:manipulation;cursor:pointer}
+            .ed-big-add:active{background:#00ff21;color:#000}
+            .ed-hint{font-size:11px;color:#99a;line-height:1.4}
+            .ed-empty{font-size:12px;color:#889;text-align:center;padding:16px;border:1px dashed #333;border-radius:14px}
+            .ed-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+            .ch-cell{border-radius:6px;background:#111119;border:1px solid #2a2a3a;transition:background .1s, transform .1s, border-color .1s, box-shadow .1s}
+            .ch-cell.now{border:2px solid #ffff00;background:#2a2a10}
+            .ch-cell.on{background:#fff !important;box-shadow:0 0 10px rgba(255,255,255,.8)}
+            .ch-cell.on.now{box-shadow:0 0 14px #ffff00}
+            .ch-cell:active{transform:scale(1.25)}
+            .ch-arrow{font-size:12px;font-weight:bold;color:#0a0a12;display:flex;align-items:center;justify-content:center;width:100%;height:100%}
+            /* Mario-Maker-style left sidebar: SOUL MODE, BACKGROUND, editor tools */
+            .ed-sb-lbl{font-size:9px;letter-spacing:1px;color:#8a8aa0;font-weight:bold;text-align:center;margin-top:2px}
+            .ed-sb-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;width:100%;min-height:68px;border-radius:15px;border:2px solid #343446;background:#12121c;color:#fff;cursor:pointer;touch-action:manipulation;font-weight:bold;padding:4px}
+            .ed-sb-btn:active{transform:scale(.95)}
+            .ed-sb-btn .ico{position:relative;width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:#1c1c28;font-size:24px;line-height:1;flex:none;overflow:hidden}
+            .ed-sb-btn .ico img{position:absolute;inset:4px;width:30px;height:30px;object-fit:contain;image-rendering:pixelated}
+            .ed-sb-btn .ico.bgimg{background-size:cover;background-position:center;image-rendering:pixelated;font-size:0}
+            .ed-sb-btn .cap{font-size:10px;letter-spacing:.4px;color:#e6e6ee;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+            .ed-sb-btn.soul{border-color:var(--c,#666);box-shadow:0 0 12px -2px var(--c,#000)}
+            .ed-sb-btn.soul .ico{color:var(--c,#fff);text-shadow:0 0 10px var(--c,#fff)}
+            .ed-sb-btn.bg .ico{background-color:#1a1a26;color:#7a7a90;font-weight:bold;font-size:13px}
+            .ed-sb-tools{display:flex;flex-direction:column;gap:5px}
+            .ed-sb-tool{width:100%;min-height:42px;border-radius:12px;border:2px solid #343446;background:#12121c;color:#c8c8da;font-size:11px;font-weight:bold;letter-spacing:.3px;cursor:pointer;touch-action:manipulation;padding:4px 3px}
+            .ed-sb-tool.on{border-color:#ffff00;color:#ffff00;background:#1e1e00;box-shadow:0 0 10px rgba(255,255,0,.25)}
+            .ed-sb-tool:active{transform:scale(.95)}
+            .ed-sb-btn.dim{opacity:.5}
+            .ed-sb-btn.atk .ico{color:#ffcc00;text-shadow:0 0 8px #ffcc00}
+            .ed-sb-btn.atk.on{border-color:#ffcc00;box-shadow:0 0 12px -2px #ffcc00;background:#1c1705}
+            .ed-sb-btn.file .ico{color:#00ff21;text-shadow:0 0 8px #00ff21}
+            /* ATTACKS view: big tap cards for phases, turns and attacks */
+            .ed-atk-list{display:flex;flex-direction:column;gap:6px}
+            .ed-atk{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border-radius:14px;border:2px solid #2c2c40;background:linear-gradient(160deg,#161624,#0b0b12);color:#fff;cursor:pointer;text-align:left;touch-action:manipulation}
+            .ed-atk:hover{border-color:#ffff00}
+            .ed-atk:active{transform:scale(.98)}
+            .ed-atk-ico{flex:none;width:36px;height:36px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:#08080e;color:var(--c,#ffff00);font-size:20px;text-shadow:0 0 8px var(--c,#ffff00)}
+            .ed-atk-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+            .ed-atk-txt b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .ed-atk-txt small{font-size:10px;color:#99a;letter-spacing:.3px}
+            .ed-atk-go{flex:none;color:#ffff00;font-size:16px;padding:0 4px}
+            .ed-atk.add{border-style:dashed;border-color:#00ff21}
+            .ed-atk.add .ed-atk-ico{color:#00ff21;text-shadow:0 0 8px #00ff21}
+            .ed-details{border:2px solid #232335;border-radius:14px;padding:6px 8px;background:#0a0a12}
+            .ed-details summary{cursor:pointer;font-size:11px;font-weight:bold;letter-spacing:.5px;color:#9aa;padding:4px 2px;touch-action:manipulation}
+            .ed-details[open] summary{color:#ffff00;margin-bottom:4px}
+            .ed-details .dtm-field label{flex-basis:78px}
+            /* FILES modal */
+            .ed-files{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;padding:10px;pointer-events:auto}
+            .ed-files.open{display:flex}
+            .ed-files-card{width:min(860px,100%);max-height:100%;display:flex;flex-direction:column;gap:8px;background:#0b0b11;border:2px solid #00ff21;border-radius:18px;box-shadow:0 18px 60px rgba(0,0,0,.8);padding:12px}
+            .ed-files-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+            .ed-files-head b{color:#00ff21;font-size:13px;letter-spacing:.5px}
+            .ed-files-cols{display:flex;gap:10px;min-height:0;flex:1}
+            .ed-files-col{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:7px;overflow-y:auto;font-size:12px;color:#ddd}
+            .ed-file-row{display:flex;align-items:center;gap:8px}
+            .ed-file-row label{flex:0 0 86px;color:#bbb;font-size:12px}
+            .ed-file-row input{flex:1;min-width:0;background:#0d0d14;color:#fff;border:2px solid #555;border-radius:9px;padding:6px 8px;min-height:34px;font-size:12px;outline:none}
+            .ed-file-row input:focus{border-color:#ffff00}
+            .ed-file-row input[type=file]{color:#aaa;font-size:11px;padding:4px}
+            .ed-files-col textarea{flex:1;min-height:170px;width:100%;background:#08080c;color:#0f0;border:2px solid #444;border-radius:12px;font-size:11px;resize:none;padding:6px;outline:none}
+            @media (max-width:640px){.ed-files-cols{flex-direction:column;overflow-y:auto}.ed-files-col{overflow:visible;flex:none}}
+            /* top-bar object palette tiles */
+            .pal-sep{flex:none;width:2px;height:34px;background:#2c2c3c;border-radius:2px;margin:0 2px}
+            .pal-btn{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:60px;height:52px;border-radius:13px;border:2px solid #3a3a4c;background:linear-gradient(180deg,#1b1b28,#101018);color:#fff;cursor:pointer;touch-action:manipulation;padding:3px 7px}
+            .pal-btn .pal-ico{font-size:19px;line-height:1;color:var(--pc,#fff);text-shadow:0 0 9px var(--pc,#fff)}
+            .pal-btn .pal-lbl{font-size:9px;font-weight:bold;letter-spacing:.4px;color:#aab}
+            .pal-btn:hover{border-color:#ffff00}
+            .pal-btn:hover .pal-lbl{color:#ffff00}
+            .pal-btn:active{transform:scale(.93)}
+            /* on-screen popups: soul picker, background picker, enemy settings */
+            .ed-pop,.en-pop{position:fixed;left:0;top:0;display:none;z-index:40;pointer-events:auto;background:#0b0b11;border:2px solid #fff;border-radius:18px;box-shadow:0 0 0 2px #000,0 14px 44px rgba(0,0,0,.7);padding:12px;color:#fff;max-width:min(364px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto}
+            .ed-pop h3{margin:0 0 3px;font-size:13px;color:#ffff00;letter-spacing:.6px}
+            .ed-pop .sub{font-size:10px;color:#99a;line-height:1.4;margin-bottom:9px}
+            .ed-pop .sub b{color:#ddd}
+            .ed-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+            .ed-soul-opt{display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 4px;border-radius:14px;border:2px solid #2f2f40;background:#12121c;color:#fff;cursor:pointer;touch-action:manipulation}
+            .ed-soul-opt .glyph{position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;font-size:26px;line-height:1;color:var(--c,#fff);text-shadow:0 0 10px var(--c,#fff)}
+            .ed-soul-opt .glyph img{position:absolute;inset:1px;width:32px;height:32px;object-fit:contain;image-rendering:pixelated}
+            .ed-soul-opt .nm{font-size:11px;font-weight:bold;letter-spacing:.5px}
+            .ed-soul-opt .ds{font-size:9px;color:#99a;text-align:center;line-height:1.25}
+            .ed-soul-opt.on{border-color:var(--c,#ffff00);box-shadow:0 0 14px -2px var(--c,#ffff00);background:#1a1a28}
+            .ed-soul-opt:active{transform:scale(.95)}
+            .ed-bg-list{display:flex;flex-direction:column;gap:6px;max-height:min(280px,46vh);overflow-y:auto}
+            .ed-bg-opt{display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:5px 8px;border-radius:12px;border:2px solid #2f2f40;background:#12121c;color:#fff;font-size:12px;font-weight:bold;cursor:pointer;touch-action:manipulation;text-align:left}
+            .ed-bg-opt .thumb{flex:none;width:58px;height:34px;border-radius:8px;background:#1c1c28 center/cover no-repeat;image-rendering:pixelated;border:1px solid #333}
+            .ed-bg-opt .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+            .ed-bg-opt.on{border-color:#ffff00;color:#ffff00;background:#1e1e00}
+            .ed-bg-opt:active{transform:scale(.98)}
+            .ed-bg-manual{min-height:38px;border-radius:10px;border:2px solid #343446;background:#12121c;color:#fff;padding:5px 9px;font-size:12px;outline:none;user-select:text;-webkit-user-select:text}
+            .ed-bg-manual:focus{border-color:#ffff00}
+            .en-pop{width:min(288px,calc(100vw - 16px))}
+            .en-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+            .en-head b{font-size:13px;color:#ffff00;letter-spacing:.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+            .en-x{flex:none;width:34px;height:34px;border-radius:10px;border:2px solid #ff4040;background:#1a0d0d;color:#ff6060;font-weight:bold;font-size:14px;cursor:pointer;touch-action:manipulation}
+            .en-x:active{background:#ff4040;color:#000}
+            .ep-row{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:10px;font-weight:bold;letter-spacing:.4px;color:#99a}
+            .ep-row span{flex:none;min-width:38px}
+            .ep-row input{flex:1;min-width:0;min-height:36px;border-radius:10px;border:2px solid #343446;background:#12121c;color:#fff;padding:4px 8px;font-size:13px;font-weight:bold;outline:none;user-select:text;-webkit-user-select:text;-moz-appearance:textfield}
+            .ep-row input:focus{border-color:#ffff00}
+            .ep-row input[type=number]{max-width:92px}
+            .ep-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px}
+            #dtm-dock-deck.ed .dtm-btn,#dtm-dock-deck.menu .dtm-btn{min-height:38px;border-radius:10px}
+            #dtm-dock-deck.ed select,#dtm-dock-deck.menu select,#dtm-dock-deck.ed input[type=text],#dtm-dock-deck.menu input[type=text]{min-height:34px;border-radius:9px}
+            @media (pointer:coarse){
+                #dtm-dock-deck.ed .dtm-btn{min-height:44px}
+                .ed-step button{width:42px;height:42px}
+                .ed-pill{min-height:44px}
+                .pal-btn{height:56px;min-width:64px}
+                .en-x{width:42px;height:42px}
+                .ep-row input,.ed-bg-manual{min-height:42px;font-size:16px}
+            }
+        `;
+        document.head.appendChild(st);
+    }
+    // Big − [value] + control. Same data-* attributes as the old plain number input.
+    const edStep = (label, attrs, value, step = 1, lo = -9999, hi = 9999, title = '') => {
+        const a = Object.entries(attrs).map(([k, v]) => `${k}="${kfEsc(v)}"`).join(' ');
+        return `<div class="ed-step" ${title ? `title="${kfEsc(title)}"` : ''}><label>${label}</label>
+            <button type="button" data-nudge="-1" data-step="${step}" data-lo="${lo}" data-hi="${hi}" aria-label="${kfEsc(label)} minus">−</button>
+            <input type="number" ${a} value="${value}" step="${step}" min="${lo}" max="${hi}">
+            <button type="button" data-nudge="1" data-step="${step}" data-lo="${lo}" data-hi="${hi}" aria-label="${kfEsc(label)} plus">+</button></div>`;
+    };
+    // The + / − buttons type into their number input and fire input + change, so the panel's own handlers run.
+    const edWireNudges = root => root.querySelectorAll('.ed-step button[data-nudge]').forEach(btn => {
+        btn.onclick = () => {
+            const inp = btn.parentNode.querySelector('input');
+            if (!inp) return;
+            const lo = btn.dataset.lo !== undefined ? Number(btn.dataset.lo) : -Infinity;
+            const hi = btn.dataset.hi !== undefined ? Number(btn.dataset.hi) : Infinity;
+            const cur = Number(inp.value) || 0;
+            inp.value = Math.max(lo, Math.min(hi, cur + Number(btn.dataset.nudge) * (Number(btn.dataset.step) || 1)));
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+    });
+
+    // ---- Popups: soul picker, background picker (left sidebar) and enemy settings (right-click / long-press) ----
+    const kfBgUrlCache = new Map();
+    function kfBgUrl(name) {
+        if (!name) return DEFAULT_BG_PATH;
+        if (kfBgUrlCache.has(name)) return kfBgUrlCache.get(name);
+        let url = '';
+        const f = findModFile(name);
+        if (f && window.URL && URL.createObjectURL) {
+            try { url = URL.createObjectURL(f); } catch (_) { url = ''; }
+        }
+        if (!url) url = modUrlCandidates(name, 'bg')[0];
+        kfBgUrlCache.set(name, url);
+        return url;
+    }
+    const edPopOpen = () => edPop.style.display !== 'none';
+    function closeEdPop() {
+        const was = edPopOpen();
+        edPop.style.display = 'none'; edPop.innerHTML = ''; edPopFor = '';
+        return was;
+    }
+    const enemyPopOpen = () => enPopIdx >= 0 && enPop.style.display !== 'none';
+    let enemyHold = null;
+    function clearEnemyHold() { if (enemyHold) { clearTimeout(enemyHold.timer); enemyHold = null; } }
+    function closeEnemyPop() {
+        const was = enemyPopOpen();
+        enPopIdx = -1; enPop.style.display = 'none'; enPop.innerHTML = '';
+        clearEnemyHold();
+        return was;
+    }
+    function startEnemyHold(i) {
+        clearEnemyHold();
+        enemyHold = { idx: i, timer: setTimeout(() => {
+            enemyHold = null;
+            if (dragTarget && dragTarget.type === 'enemy' && dragTarget.idx === i && !dragTarget.moved) {
+                dragTarget = null;
+                openEnemyPop(i);
+            }
+        }, 480) };
+    }
+    function openEdPop(anchor, html, cls, forWhat) {
+        edEnsureStyle();
+        closeEnemyPop();
+        closePartyPop();
+        edPop.className = 'ed-pop' + (cls ? ' ' + cls : '');
+        edPop.innerHTML = html;
+        edPopFor = forWhat || '';
+        edPop.style.display = 'block';
+        edPop.style.visibility = 'hidden';
+        const r = anchor.getBoundingClientRect();
+        const w = edPop.offsetWidth, h = edPop.offsetHeight;
+        let left = r.right + 8;
+        if (left + w > window.innerWidth - 8) left = r.left - w - 8;
+        if (left < 8) left = Math.max(8, window.innerWidth - w - 8);
+        let top = r.top - 4;
+        if (top + h > window.innerHeight - 8) top = window.innerHeight - h - 8;
+        if (top < 8) top = 8;
+        edPop.style.left = Math.round(left) + 'px';
+        edPop.style.top = Math.round(top) + 'px';
+        edPop.style.visibility = '';
+    }
+
+    // SOUL MODE picker (left sidebar). Edits the selected attack only; an incompatible board is cleared.
+    const ED_SOUL_DESC = { red: 'Dodge bullets', blue: 'Jump on platforms', green: 'Shield vs notes', orange: 'Dash through walls', yellow: 'Shoot dark blue', purple: 'Slide on web lines' };
+    function edCurrentSoul() {
+        const cfg = ensureConfig();
+        if (!selectedAttackFile && SOUL_MODES.includes(bm._pendingSoul)) return bm._pendingSoul;
+        return soulModeOf(selectedAttackFile ? (cfg.attackMeta[selectedAttackFile.toLowerCase()] || {}) : {});
+    }
+    function kfBoardCounts(kf) {
+        const md = (kf && kf.modeData) || {};
+        return {
+            objects: kf && kf.objects ? kf.objects.length : 0,
+            platforms: md.blue && md.blue.platforms ? md.blue.platforms.length : 0,
+            notes: md.green && md.green.notes ? md.green.notes.length : 0,
+            rows: md.orange && md.orange.rows ? md.orange.rows.length : 0,
+            targets: md.yellow && md.yellow.targets ? md.yellow.targets.length : 0
+        };
+    }
+    // Can the board on the stage stay when the attack switches to this soul mode?
+    function kfSoulFits(soul, c) {
+        const only = keep => ['objects', 'platforms', 'notes', 'rows', 'targets'].every(k => k === keep || !c[k]);
+        if (soul === 'green') return only('notes');
+        if (soul === 'orange') return c.platforms === 0 && c.notes === 0 && c.targets === 0 && (c.rows > 0 || c.objects === 0);
+        if (soul === 'blue') return c.notes === 0 && c.rows === 0 && c.targets === 0;
+        if (soul === 'yellow') return c.platforms === 0 && c.notes === 0 && c.rows === 0;
+        return c.platforms === 0 && c.notes === 0 && c.rows === 0 && c.targets === 0;   // red / purple: keyframes only
+    }
+    function applySoulMode(m) {
+        if (!SOUL_MODES.includes(m)) return;
+        const cfg = ensureConfig();
+        const prev = edCurrentSoul();
+        if (m === prev) return;
+        const counts = kfBoardCounts(bm.kf);
+        const empty = !counts.objects && !counts.platforms && !counts.notes && !counts.rows && !counts.targets;
+        const clear = !empty && !kfSoulFits(m, counts);
+        if (clear) {
+            bm.kf = { v: 1, clip: !!(bm.kf && bm.kf.clip), objects: [], modeData: kfEmptyModeData() };
+            if (m === 'red' || m === 'purple' || m === 'blue') bm.kf.objects = [kfMakeObject('circle', 0, 1)];
+            bm.sel = 0;
+        }
+        if (selectedAttackFile) {
+            const key = selectedAttackFile.toLowerCase();
+            const meta = cfg.attackMeta[key] || (cfg.attackMeta[key] = { file: selectedAttackFile, damage: bm.damage, duration: bm.duration, boxW: Math.round(arena.w), boxH: Math.round(arena.h) });
+            meta.soulMode = m;
+            // Commit a cleared board right away, so leaving the editor without Save cannot bring the old board back
+            if (clear) meta.kfData = kfNormalize(kfPlain(bm.kf));
+        } else {
+            bm._pendingSoul = m;
+        }
+        bm._modeKey = '';          // start again in the default editor for the new soul
+        bm._autoMode = null;       // let the new editor start its own preview
+        bm.edSel = null; bm._trackSel = null; bm._chCol = null;
+        bm.green8Way = undefined;  // read again from the attack settings
+        bm.t = 0; bm.playing = false;
+        playSfx(clear ? 'menu_back' : 'menu_select');
+        renderActiveTabDock();
+        if (clear) kfToast(`BOARD CLEARED FOR ${m.toUpperCase()} SOUL`);
+    }
+    function openSoulPicker(anchor) {
+        const cur = edCurrentSoul();
+        openEdPop(anchor, `<h3>SOUL MODE</h3>
+            <div class="sub">For <b>${kfEsc(selectedAttackFile || 'this new attack')}</b> only. If the new soul cannot use what is on the board, the board is cleared.</div>
+            <div class="ed-grid">${SOUL_MODES.map(m => `
+                <button type="button" class="ed-soul-opt ${m === cur ? 'on' : ''}" data-soul="${m}" style="--c:${SOUL_COLORS[m]}">
+                    <span class="glyph">♥<img src="${SOUL_SPRITE_BASE}${m}.png" alt="" onerror="this.remove()"></span>
+                    <span class="nm">${m.toUpperCase()}</span><span class="ds">${ED_SOUL_DESC[m] || ''}</span>
+                </button>`).join('')}</div>`, 'soul-pop', 'soul');
+        edPop.querySelectorAll('[data-soul]').forEach(b => b.onclick = () => { closeEdPop(); applySoulMode(b.dataset.soul); });
+    }
+
+    // BACKGROUND picker (left sidebar): default, mod BG/ image files, or a typed file name
+    function applyBg(name) {
+        const cfg = ensureConfig();
+        cfg.background = String(name || '').trim();
+        delete cfg.bg;   // the short alias from the INI must not override the new pick
+        setBattleBackground(cfg.background || null);
+        playSfx('menu_select');
+        closeEdPop();
+        renderActiveTabDock();
+    }
+    function openBgPicker(anchor) {
+        const cfg = ensureConfig();
+        const curVal = cfg.background || cfg.bg || '';
+        const cur = curVal.toLowerCase();
+        const list = [{ value: '', label: 'Default background' }];
+        const seen = new Set(['']);
+        for (const k of modFiles.keys()) {
+            const n = k.replace(/\\/g, '/');
+            if (!/^bg\//.test(n) || !/\.(gif|png|jpe?g|webp|bmp)$/i.test(n) || seen.has(n)) continue;
+            seen.add(n); list.push({ value: n, label: n.slice(3) });
+        }
+        if (curVal && !seen.has(cur)) list.unshift({ value: curVal, label: curVal.replace(/^bg\//i, '') });
+        openEdPop(anchor, `<h3>BACKGROUND</h3><div class="sub">Battle background. Files come from the mod BG/ folder.</div>
+            <div class="ed-bg-list" id="ed-bg-list"></div>
+            <div class="ed-row" style="margin-top:8px; gap:6px;">
+                <input type="text" class="ed-bg-manual" id="ed-bg-manual" placeholder="or type a file, e.g. BG/glitch.gif" style="flex:1; min-width:0;">
+                <button type="button" class="ed-pill" id="ed-bg-apply">Set</button>
+            </div>`, 'bg-pop', 'bg');
+        const listEl = edPop.querySelector('#ed-bg-list');
+        list.forEach(b => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ed-bg-opt' + (cur === b.value.toLowerCase() ? ' on' : '');
+            const th = document.createElement('span'); th.className = 'thumb';
+            const url = kfBgUrl(b.value);
+            if (url) th.style.backgroundImage = `url("${String(url).replace(/["\\]/g, '\\$&')}")`;
+            const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = b.label;
+            btn.append(th, nm);
+            btn.onclick = () => applyBg(b.value);
+            listEl.appendChild(btn);
+        });
+        edPop.querySelector('#ed-bg-apply').onclick = () => applyBg(edPop.querySelector('#ed-bg-manual').value);
+        edPop.querySelector('#ed-bg-manual').onkeydown = e => { if (e.key === 'Enter') applyBg(e.target.value); };
+    }
+
+    // ENEMY settings popup: right-click an enemy or hold (long-press) it on the stage
+    function placeEnemyPop() {
+        if (!enemyPopOpen()) return;
+        const en = enemies[enPopIdx] || ensureConfig().enemies[enPopIdx];
+        if (!en) return;
+        const dpr = window.devicePixelRatio || 1;
+        const ew = en.asset ? en.asset.w * (en.scale || 2) : 44;
+        const eh = en.asset ? en.asset.h * (en.scale || 2) : 44;
+        const cx = ((en.x + ew / 2) * scale + offsetX) / dpr;
+        const cy = ((en.y + eh / 2) * scale + offsetY) / dpr;
+        const pw = enPop.offsetWidth, ph = enPop.offsetHeight;
+        let left = cx + 24;
+        if (left + pw > window.innerWidth - 8) left = cx - pw - 24;
+        left = Math.max(8, Math.min(window.innerWidth - pw - 8, left));
+        const top = Math.max(8, Math.min(window.innerHeight - ph - 8, cy - ph / 2));
+        enPop.style.left = Math.round(left) + 'px';
+        enPop.style.top = Math.round(top) + 'px';
+    }
+    function openEnemyPop(i) {
+        const cfg = ensureConfig();
+        if (!cfg.enemies[i]) return;
+        edEnsureStyle();
+        clearEnemyHold();
+        if (edPopOpen()) closeEdPop();
+        if (partyPopOpen()) closePartyPop();
+        enPopIdx = i;
+        selectedEnemyIdx = i;
+        renderEnemyPop();
+        enPop.style.display = 'block';
+        placeEnemyPop();
+        playSfx('menu_select');
+    }
+    function renderEnemyPop() {
+        const cfg = ensureConfig();
+        const en = cfg.enemies[enPopIdx];
+        if (!en) { closeEnemyPop(); return; }
+        const imgs = [...new Set([...modFiles.keys()].filter(k => /\.(png|gif)$/i.test(k)).map(k => k.split('/').pop()))].sort();
+        enPop.innerHTML = `
+            <div class="en-head"><b id="ep-ttl"></b><button type="button" class="en-x" id="ep-close" aria-label="Close">✕</button></div>
+            <div class="ep-row"><span>NAME</span><input type="text" id="ep-name" maxlength="24" value="${kfEsc(en.name)}"></div>
+            <div class="ep-row"><span>HP</span><input type="number" id="ep-hp" min="1" step="10" value="${en.hp ?? 100}"><span>DEF</span><input type="number" id="ep-def" min="0" step="1" value="${en.def ?? 0}"></div>
+            <div class="ep-row"><span>X</span><input type="number" id="ep-x" step="5" value="${Math.round(en.x ?? 0)}"><span>Y</span><input type="number" id="ep-y" step="5" value="${Math.round(en.y ?? 0)}"></div>
+            <div class="ep-row"><span>SPRITE</span><input type="text" id="ep-spr" list="ep-img-list" value="${kfEsc(en.sprite || '')}" placeholder="boss.gif"><datalist id="ep-img-list">${imgs.map(n => `<option value="${kfEsc(n)}">`).join('')}</datalist></div>
+            <div class="ep-row"><span>SCALE</span><input type="number" id="ep-scl" min="0.5" max="8" step="0.5" value="${en.scale || 2}"></div>
+            <div class="ep-row"><span>ACTs</span><input type="text" id="ep-acts" value="${kfEsc((en.acts || []).join(', '))}" placeholder="Check, Flatter"></div>
+            <div class="ep-foot">
+                <button type="button" class="ed-pill danger" id="ep-del"${cfg.enemies.length <= 1 ? ' disabled style="opacity:.35;"' : ''}>Remove enemy</button>
+                <button type="button" class="ed-pill on" id="ep-done">Done</button>
+            </div>`;
+        const q = id => enPop.querySelector(id);
+        const sync = () => syncRuntimeToConfig();
+        const setTtl = () => { q('#ep-ttl').textContent = `ENEMY ${enPopIdx + 1} · ${en.name.toUpperCase()}`; };
+        setTtl();
+        q('#ep-close').onclick = () => closeEnemyPop();
+        q('#ep-done').onclick = () => closeEnemyPop();
+        q('#ep-name').oninput = e => { en.name = e.target.value.slice(0, 24) || 'Enemy'; setTtl(); sync(); };
+        q('#ep-hp').oninput = e => { const v = Math.round(Number(e.target.value)); if (e.target.value !== '' && Number.isFinite(v) && v >= 1) { en.hp = v; sync(); } };
+        q('#ep-def').oninput = e => { const v = Math.round(Number(e.target.value)); if (e.target.value !== '' && Number.isFinite(v) && v >= 0) { en.def = v; sync(); } };
+        q('#ep-x').oninput = e => { const v = Number(e.target.value); if (e.target.value !== '' && Number.isFinite(v)) { en.x = Math.round(v); sync(); } };
+        q('#ep-y').oninput = e => { const v = Number(e.target.value); if (e.target.value !== '' && Number.isFinite(v)) { en.y = Math.round(v); sync(); } };
+        q('#ep-spr').onchange = e => { en.sprite = e.target.value.trim(); sync(); };
+        q('#ep-scl').oninput = e => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0.25 && v <= 8) { en.scale = v; sync(); } };
+        q('#ep-acts').oninput = e => {
+            en.acts = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
+            en.acts.forEach(a => { if (!cfg.acts[a.toLowerCase()]) cfg.acts[a.toLowerCase()] = { name: a, mercy: 50, tired: false, text: `* You used ${a}!` }; });
+            sync();
+        };
+        q('#ep-del').onclick = () => {
+            if (cfg.enemies.length <= 1) return;
+            cfg.enemies.splice(enPopIdx, 1);
+            closeEnemyPop();
+            selectedEnemyIdx = 0;
+            initBattle();
+            playSfx('menu_back');
+            renderActiveTabDock();
+        };
+    }
+    // Mods without [ENEMY] sections use the game's built-in enemies; copy them in so the editor can edit them.
+    function ensureEditorEnemies(cfg) {
+        if (cfg.enemies.length || !enemies || !enemies.length) return;
+        cfg.enemies = enemies.map(e => ({
+            name: e.name, hp: e.maxHp ?? e.hp ?? 100, def: e.def || 0, x: e.x, y: e.y, scale: e.scale || 2,
+            sprite: e.sprite || '', frameW: e.frameW || 0, frameH: e.frameH || 0, fps: e.fps || 8,
+            anims: e.anims || {}, flavor: Array.isArray(e.flavor) ? [...e.flavor] : ['* An enemy draws near!'],
+            acts: Array.isArray(e.acts) ? [...e.acts] : ['Check', 'Flatter'], canTire: e.canTire !== false
+        }));
+    }
+
+    // Shared left sidebar for every editor view: SOUL MODE, BACKGROUND, ATTACKS, FILES and the editor tools.
+    function edMountSidebar(cols, opts) {
+        const cfg = ensureConfig();
+        const editing = !!bm.open;
+        const bgName = cfg.background || cfg.bg || '';
+        const bgUrl = kfBgUrl(bgName);
+        const side = document.createElement('aside');
+        side.className = 'ed-side';
+        side.id = 'ed-side';
+        side.innerHTML = `
+            <div class="ed-sb-lbl">SOUL MODE</div>
+            <button type="button" class="ed-sb-btn soul ${editing ? '' : 'dim'}" id="ed-soul-btn" style="--c:${SOUL_COLORS[opts.soul]}" title="${editing ? 'Pick the soul mode for this attack' : 'Open an attack to change its soul'}">
+                <span class="ico">♥<img src="${SOUL_SPRITE_BASE}${opts.soul}.png" alt="" onerror="this.remove()"></span>
+                <span class="cap">${opts.soul.toUpperCase()}</span>
+            </button>
+            <div class="ed-sb-lbl">BACKGROUND</div>
+            <button type="button" class="ed-sb-btn bg" id="ed-bg-btn" title="Pick the battle background">
+                <span class="ico" id="ed-bg-ico">BG</span>
+                <span class="cap">${kfEsc(bgName ? bgName.split('/').pop() : 'DEFAULT')}</span>
+            </button>
+            <button type="button" class="ed-sb-btn atk ${editing ? '' : 'on'}" id="ed-attacks-btn" title="Pick a phase, turn and attack">
+                <span class="ico">⚔</span><span class="cap">ATTACKS</span>
+            </button>
+            <button type="button" class="ed-sb-btn file" id="ed-files-btn" title="Files, assets and encounter.ini">
+                <span class="ico">📁</span><span class="cap">FILES</span>
+            </button>
+            ${opts.tools && opts.tools.length ? `<div class="ed-sb-lbl">EDITOR</div>
+            <div class="ed-sb-tools">
+                ${opts.tools.map(([m, l]) => `<button type="button" class="ed-sb-tool ${opts.mode === m ? 'on' : ''}" id="bm-mode-${m}" data-edmode="${m}">${l}</button>`).join('')}
+            </div>` : ''}
+        `;
+        if (bgUrl) {
+            const ico = side.querySelector('#ed-bg-ico');
+            ico.classList.add('bgimg');
+            ico.textContent = '';
+            ico.style.backgroundImage = 'url("' + String(bgUrl).replace(/"/g, '%22') + '")';
+        }
+        cols.appendChild(side);
+        side.querySelector('#ed-soul-btn').onclick = e => {
+            if (!bm.open) {
+                // soul mode is picked inside the attack editor
+                if (!selectedAttackFile) { kfToast('PICK OR ADD AN ATTACK FIRST'); return; }
+                toggleBulletMaker(true);
+                return;
+            }
+            if (edPopFor === 'soul' && edPopOpen()) { closeEdPop(); return; }
+            openSoulPicker(e.currentTarget);
+        };
+        side.querySelector('#ed-bg-btn').onclick = e => { if (edPopFor === 'bg' && edPopOpen()) { closeEdPop(); return; } openBgPicker(e.currentTarget); };
+        side.querySelector('#ed-attacks-btn').onclick = () => { if (bm.open) toggleBulletMaker(false); };
+        side.querySelector('#ed-files-btn').onclick = () => { if (filesModal.classList.contains('open')) closeFilesModal(); else openFilesModal(); };
+        side.querySelectorAll('[data-edmode]').forEach(b => b.onclick = () => {
+            if (bm.mode === b.dataset.edmode) return;
+            bm.mode = b.dataset.edmode; bm.playing = false; bm.previewPlaying = false; bm.edSel = null; bm._chCol = null;
+            playSfx('menu_move'); positionDockDeck(); renderActiveTabDock();
+        });
+    }
+
+    // "New attack" card: adds an empty attack to the current turn and opens it in the editor
+    function edNewAttack(openNow = true) {
+        const cfg = ensureConfig();
+        const curPhase = cfg.phases[selectedPhaseIdx] || cfg.phases[0];
+        const phaseAttacks = curPhase.attacks;
+        const pool = (phaseAttacks.turns[selectedTurn] = phaseAttacks.turns[selectedTurn] || []);
+        let n = pool.length + 1;
+        let base = `attack_p${curPhase.num}_t${selectedTurn}_${n}.gif`;
+        while (pool.includes(base) || cfg.attackMeta[base.toLowerCase()]) { n++; base = `attack_p${curPhase.num}_t${selectedTurn}_${n}.gif`; }
+        pool.push(base);
+        phaseAttacks.maxTurn = Math.max(phaseAttacks.maxTurn || 1, selectedTurn);
+        cfg.attackMeta[base.toLowerCase()] = { file: base, damage: 18, duration: 480, boxW: cfg.arena.w || 180, boxH: cfg.arena.h || 150 };
+        selectedAttackFile = base;
+        if (openNow) toggleBulletMaker(true);
+        return base;
+    }
+
+    // FILES button: assets, background, music, export and the live encounter.ini in one popup
+    function closeFilesModal() {
+        const was = filesModal.classList.contains('open');
+        filesModal.classList.remove('open');
+        filesModal.innerHTML = '';
+        return was;
+    }
+    function openFilesModal() {
+        const cfg = ensureConfig();
+        edEnsureStyle();
+        closeEdPop(); closeEnemyPop(); closePartyPop();
+        filesModal.innerHTML = `
+            <div class="ed-files-card">
+                <div class="ed-files-head"><b>📁 FILES · ASSETS, EXPORT & ENCOUNTER.INI</b><button type="button" class="en-x" id="ef-close" aria-label="Close">✕</button></div>
+                <div class="ed-files-cols">
+                    <div class="ed-files-col">
+                        <div class="ed-file-row"><label>Load files</label><input type="file" id="t3-files" multiple></div>
+                        <div class="ed-file-row"><label>Background</label><input type="text" id="t3-bg" value="${kfEsc(cfg.background || '')}" placeholder="bg.gif"></div>
+                        <div class="ed-file-row"><label>Music</label><input type="text" id="t3-mus" value="${kfEsc(cfg.audio.music || '')}" placeholder="theme.ogg"></div>
+                        <div class="ed-row" style="gap:6px;">
+                            <button type="button" class="ed-pill" id="t3-zip">Level .zip</button>
+                            <button type="button" class="ed-pill" id="t3-analyze">Difficulty</button>
+                            <button type="button" class="ed-pill" id="t3-publish">Publish</button>
+                        </div>
+                        <div class="ed-row" style="gap:6px;">
+                            <button type="button" class="ed-pill on" id="t3-export">Download encounter.ini</button>
+                            <button type="button" class="ed-pill danger" id="t3-restart">Restart</button>
+                        </div>
+                        <div id="t3-diff" style="min-height:14px; color:#ffff00; font-size:11px;"></div>
+                    </div>
+                    <div class="ed-files-col">
+                        <span style="font-size:11px; color:#9a9; letter-spacing:.4px;">LIVE ENCOUNTER.INI (PASTE OR EDIT)</span>
+                        <textarea id="t3-ini" spellcheck="false"></textarea>
+                    </div>
+                </div>
+            </div>`;
+        filesModal.classList.add('open');
+        const q = s => filesModal.querySelector(s);
+        q('#ef-close').onclick = () => closeFilesModal();
+        q('#t3-files').onchange = ev => {
+            for (const f of ev.target.files) modFiles.set(normalizeModPath(f.name), f);
+            assetCache.clear(); audioCache.clear();
+            playSfx('spare');
+            renderActiveTabDock();
+        };
+        q('#t3-bg').onchange = e => {
+            cfg.background = e.target.value.trim();
+            delete cfg.bg;
+            setBattleBackground(cfg.background || null);
+            renderActiveTabDock();
+        };
+        q('#t3-mus').onchange = e => { cfg.audio.music = e.target.value.trim(); playMusic(cfg.audio.music, true); };
+        q('#t3-export').onclick = () => {
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([serializeIni(cfg)], { type: 'text/plain' }));
+            a.download = 'encounter.ini';
+            a.click();
+        };
+        q('#t3-restart').onclick = () => { initBattle(); renderActiveTabDock(); };
+        const msg = q('#t3-diff');
+        const say = m => { msg.textContent = m; };
+        const err = e => say('ERROR: ' + String(e && e.message || e).toUpperCase());
+        q('#t3-zip').onclick = async () => {
+            try { say('PACKING...'); const r = await DFM.downloadZip(); say(`SAVED level.zip (${r.files} FILES, ${Math.ceil(r.blob.size / 1024)} KB)`); } catch (e) { err(e); }
+        };
+        q('#t3-analyze').onclick = async () => {
+            try {
+                say('ANALYZING...');
+                const r = await DFM.analyze(cfg);
+                say(r.attacks.length ? `EST. DIFFICULTY: ${r.tier.label} (${r.score}/100, ${r.attacks.length} ATTACKS)` : r.note);
+            } catch (e) { err(e); }
+        };
+        q('#t3-publish').onclick = async () => {
+            try { const r = await DFM.publish(say); say('PUBLISHED' + (r && r.id ? ': ' + r.id : '!')); } catch (e) { err(e); }
+        };
+        const ta = q('#t3-ini');
+        ta.value = serializeIni(cfg);
+        ta.onchange = () => {
+            loadedModConfig = parseEncounterIni(ta.value);
+            bm.open = false; bm.playing = false; bm.previewPlaying = false;
+            selectedAttackFile = ''; selectedPhaseIdx = 0; selectedTurn = 1;
+            ensureEditorEnemies(loadedModConfig);
+            initBattle();
+            renderActiveTabDock();
+        };
+    }
+
+    // PARTY settings popup: click (tap), right-click or hold a party member on the stage
+    const PARTY_BASE = {
+        kris:   { name: 'KRIS',   maxHp: 90,  power: 35, def: 0, magic: 0,  color: '#00ffff' },
+        susie:  { name: 'SUSIE',  maxHp: 110, power: 50, def: 0, magic: 10, color: '#ff00ff' },
+        ralsei: { name: 'RALSEI', maxHp: 70,  power: 25, def: 0, magic: 20, color: '#00ff21' }
+    };
+    const partyPopOpen = () => paPopIdx >= 0 && paPop.style.display !== 'none';
+    let partyHold = null;
+    function clearPartyHold() { if (partyHold) { clearTimeout(partyHold.timer); partyHold = null; } }
+    function closePartyPop() {
+        const was = partyPopOpen();
+        paPopIdx = -1; paPop.style.display = 'none'; paPop.innerHTML = '';
+        clearPartyHold();
+        return was;
+    }
+    function startPartyHold(i) {
+        clearPartyHold();
+        partyHold = { idx: i, timer: setTimeout(() => {
+            partyHold = null;
+            if (dragTarget && dragTarget.type === 'party' && dragTarget.idx === i && !dragTarget.moved) {
+                dragTarget = null;
+                openPartyPop(i);
+            }
+        }, 480) };
+    }
+    function placePartyPop() {
+        if (!partyPopOpen()) return;
+        const m = party && party[paPopIdx];
+        if (!m) return;
+        const dpr = window.devicePixelRatio || 1;
+        const { x: px, y: fy } = partyPos(m, paPopIdx);
+        const cx = (px * scale + offsetX) / dpr;
+        const cy = ((fy - 40) * scale + offsetY) / dpr;
+        const pw = paPop.offsetWidth, ph = paPop.offsetHeight;
+        let left = cx + 40;
+        if (left + pw > window.innerWidth - 8) left = cx - pw - 40;
+        left = Math.max(8, Math.min(window.innerWidth - pw - 8, left));
+        const top = Math.max(8, Math.min(window.innerHeight - ph - 8, cy - ph / 2));
+        paPop.style.left = Math.round(left) + 'px';
+        paPop.style.top = Math.round(top) + 'px';
+    }
+    function openPartyPop(i) {
+        if (!party || !party[i]) return;
+        edEnsureStyle();
+        clearPartyHold();
+        if (edPopOpen()) closeEdPop();
+        if (enemyPopOpen()) closeEnemyPop();
+        paPopIdx = i;
+        selectedPartyId = party[i].id;
+        renderPartyPop();
+        paPop.style.display = 'block';
+        placePartyPop();
+        playSfx('menu_select');
+    }
+    function renderPartyPop() {
+        const m = party && party[paPopIdx];
+        if (!m) { closePartyPop(); return; }
+        const cfg = ensureConfig();
+        const id = m.id;
+        const base = PARTY_BASE[id] || {};
+        const p = cfg.party[id] = cfg.party[id] || {};
+        const val = (k, d) => p[k] !== undefined ? p[k] : d;
+        paPop.innerHTML = `
+            <div class="en-head"><b id="pp-ttl"></b><button type="button" class="en-x" id="pp-close" aria-label="Close">✕</button></div>
+            <div class="ep-row"><span>NAME</span><input type="text" id="pp-name" maxlength="16" value="${kfEsc(val('name', base.name || id.toUpperCase()))}"></div>
+            <div class="ep-row"><span>MAX HP</span><input type="number" id="pp-hp" min="1" step="5" value="${val('maxHp', base.maxHp)}"></div>
+            <div class="ep-row"><span>ATTACK</span><input type="number" id="pp-atk" min="0" step="1" value="${val('power', base.power)}"><span>DEF</span><input type="number" id="pp-def" min="0" step="1" value="${val('def', base.def)}"></div>
+            <div class="ep-row"><span>MAGIC</span><input type="number" id="pp-mag" min="0" step="1" value="${val('magic', base.magic)}"></div>
+            <div class="ep-row"><span>X</span><input type="number" id="pp-x" step="5" value="${Math.round(val('x', PARTY_X))}"><span>Y</span><input type="number" id="pp-y" step="5" value="${Math.round(val('y', PARTY_FEET_Y[paPopIdx]))}"></div>
+            <div class="ep-foot">
+                <span style="font-size:10px; color:#889;">Drag the sprite to move it.</span>
+                <button type="button" class="ed-pill on" id="pp-done">Done</button>
+            </div>`;
+        const q = s => paPop.querySelector(s);
+        const head = () => { q('#pp-ttl').textContent = `PARTY · ${String(p.name || base.name || id).toUpperCase()}`; };
+        head();
+        const sync = () => syncRuntimeToConfig();
+        q('#pp-close').onclick = () => closePartyPop();
+        q('#pp-done').onclick = () => closePartyPop();
+        q('#pp-name').oninput = e => { p.name = e.target.value.slice(0, 16) || base.name || id.toUpperCase(); head(); sync(); };
+        q('#pp-hp').oninput = e => { const v = Math.round(Number(e.target.value)); if (e.target.value !== '' && Number.isFinite(v) && v >= 1) { p.maxHp = v; sync(); } };
+        q('#pp-atk').oninput = e => { const v = Math.round(Number(e.target.value)); if (e.target.value !== '' && Number.isFinite(v) && v >= 0) { p.power = v; sync(); } };
+        q('#pp-def').oninput = e => { const v = Math.round(Number(e.target.value)); if (e.target.value !== '' && Number.isFinite(v) && v >= 0) { p.def = v; sync(); } };
+        q('#pp-mag').oninput = e => { const v = Math.round(Number(e.target.value)); if (e.target.value !== '' && Number.isFinite(v) && v >= 0) { p.magic = v; sync(); } };
+        q('#pp-x').oninput = e => { const v = Number(e.target.value); if (e.target.value !== '' && Number.isFinite(v)) { p.x = Math.max(8, Math.min(632, Math.round(v))); sync(); } };
+        q('#pp-y').oninput = e => { const v = Number(e.target.value); if (e.target.value !== '' && Number.isFinite(v)) { p.y = Math.max(24, Math.min(352, Math.round(v))); sync(); } };
+    }
+
+    // "Enemy" palette button: put a new enemy on the stage and open its settings popup
+    function edAddEnemy() {
+        const cfg = ensureConfig();
+        if (cfg.enemies.length >= 16) { kfToast('MAX 16 ENEMIES'); return; }
+        cfg.enemies.push({
+            name: 'Enemy ' + (cfg.enemies.length + 1), hp: 120, def: 0,
+            x: 470, y: 40 + ((cfg.enemies.length * 56) % 220), scale: 2,
+            sprite: '', frameW: 0, frameH: 0, fps: 8, anims: {},
+            flavor: ['* A new foe draws near!'], acts: ['Check', 'Flatter'], canTire: true
+        });
+        selectedEnemyIdx = cfg.enemies.length - 1;
+        initBattle();
+        playSfx('menu_select');
+        renderActiveTabDock();
+        openEnemyPop(selectedEnemyIdx);
+    }
+    // Top-bar palette: "buttons to add objects" that work in every editor view
+    function edPaletteAction(kind) {
+        if (!window.__makerMode) return;
+        if (kind === 'enemy') { edAddEnemy(); return; }
+        if (!bm.open) {
+            // picker view: open the right attack first, then add the object there
+            if (!selectedAttackFile) edNewAttack(true);
+            else toggleBulletMaker(true);
+        }
+        if (!bm.open) return;
+        if (kind === 'bullet') { kfAddObject('circle'); return; }
+        if (kind === 'rect') { kfAddObject('rect'); return; }
+        if (kind === 'sprite') { kfAddObject('sprite'); return; }
+        const sel = { platform: '#pl-add', projectile: '#tg-add', track: '#wl-add', spawner: '#bm-add-em' }[kind];
+        const el = sel && dockDeck.querySelector(sel);
+        if (el) el.click();
+    }
+    function edPalette() {
+        const mode = bm.open ? bm.mode : kfDefaultModeForSoul(edCurrentSoul());
+        const act = kind => () => edPaletteAction(kind);
+        const list = [];
+        if (mode === 'keys') {
+            list.push(['●', 'BULLET', '#ffffff', act('bullet')]);
+            list.push(['■', 'RECT', '#ff8c00', act('rect')]);
+            list.push(['▣', 'SPRITE', '#00f0ff', act('sprite')]);
+        } else if (mode === 'platforms') list.push(['▬', 'PLATFORM', '#6c8cff', act('platform')]);
+        else if (mode === 'targets') list.push(['●', 'PROJECTILE', '#4d6dff', act('projectile')]);
+        else if (mode === 'track') list.push(['▬', 'TRACK', '#ff9900', act('track')]);
+        else if (mode === 'math') list.push(['✦', 'SPAWNER', '#00ff21', act('spawner')]);
+        list.push(['♥', 'ENEMY', '#00ff77', act('enemy')]);
+        return list;
+    }
+    document.addEventListener('pointerdown', e => {
+        const t = e.target;
+        const cl = t && t.closest ? t : null;
+        if (enemyPopOpen() && !(cl && cl.closest('#en-pop'))) closeEnemyPop();
+        if (partyPopOpen() && !(cl && cl.closest('#pa-pop'))) closePartyPop();
+        if (filesModal.classList.contains('open') && !(cl && (cl.closest('.ed-files-card') || cl.closest('#ed-files-btn')))) closeFilesModal();
+        if (!edPopOpen()) return;
+        if (cl && (cl.closest('#ed-pop') || cl.closest('#ed-soul-btn') || cl.closest('#ed-bg-btn'))) return;
+        closeEdPop();
+    }, true);
+    window.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        if (edPopOpen() || enemyPopOpen() || partyPopOpen() || filesModal.classList.contains('open')) {
+            e.preventDefault(); e.stopImmediatePropagation();
+            closeEdPop(); closeEnemyPop(); closePartyPop(); closeFilesModal();
+            return;
+        }
+        if (!window.__makerMode) return;
+        const tg = (e.target && e.target.tagName) || '';
+        if (tg === 'INPUT' || tg === 'TEXTAREA' || tg === 'SELECT') return;
+        // same as the controller BACK button: attack editor -> attack list -> leave the editor
+        if (bm.open) { e.preventDefault(); e.stopImmediatePropagation(); toggleBulletMaker(false); }
+        else if (studio()) { e.preventDefault(); e.stopImmediatePropagation(); setMakerMode(false); }
+    }, true);
+    window.addEventListener('resize', () => { closeEdPop(); if (enemyPopOpen()) placeEnemyPop(); if (partyPopOpen()) placePartyPop(); });
 
     function kfMakeObject(shape, t, n) {
         const mid = Math.round(arena.w / 2);
@@ -5947,6 +6574,7 @@ Promise.all([
         bm.sprites = bm.sprites || {};
         if (selectedAttackFile && selectedAttackFile !== bm._loadedFor) {
             bm._loadedFor = selectedAttackFile;
+            bm._pendingSoul = null;
             const meta = cfg.attackMeta[selectedAttackFile.toLowerCase()] || null;
             bm.green8Way = green8WayOf(meta);
             bm.kf = null;
@@ -5965,6 +6593,17 @@ Promise.all([
                 if (['green', 'orange', 'yellow'].includes(soulModeOf(meta || {}))) bm.kf.objects = [];
             }
             if (meta) { bm.duration = meta.duration ?? bm.duration; bm.damage = meta.damage ?? bm.damage; }
+            bm.sel = 0; bm.t = 0; bm.playing = false;
+        } else if (!selectedAttackFile && bm._loadedFor) {
+            // Opened from an empty turn: start a new attack instead of reusing the last attack's board and name
+            bm._loadedFor = '';
+            bm._pendingSoul = null;
+            bm._saveName = '';
+            bm._modeKey = '';
+            bm.kf = kfSeed();
+            bm.duration = 360; bm.damage = 18;
+            bm.green8Way = undefined;
+            bm.edSel = null; bm._trackSel = null; bm._chCol = null;
             bm.sel = 0; bm.t = 0; bm.playing = false;
         } else if (!bm.kf) {
             bm.kf = kfSeed();
@@ -6072,6 +6711,22 @@ Promise.all([
             const x = KF_LBL_W + bm.t * bm.zoom;
             if (x > sc.scrollLeft + sc.clientWidth - 24 || x < sc.scrollLeft + KF_LBL_W) sc.scrollLeft = Math.max(0, x - KF_LBL_W - 40);
         }
+        // Green chart: move the yellow playhead column with the music and keep it in view
+        if (bm.mode === 'chart') {
+            const col = Math.floor(bm.t / 10);
+            if (bm._chCol !== col) {
+                bm._chCol = col;
+                const grid = dockDeck.querySelector('#ch-grid');
+                if (grid) {
+                    grid.querySelectorAll('.ch-cell').forEach(c => c.classList.toggle('now', Math.floor(+c.dataset.t / 10) === col));
+                    const cur = grid.querySelector('.ch-cell.now');
+                    if (cur) {
+                        const gr = grid.getBoundingClientRect(), cr = cur.getBoundingClientRect();
+                        if (cr.left < gr.left + 74 || cr.right > gr.right - 8) grid.scrollLeft += (cr.left - gr.left) - 100;
+                    }
+                }
+            }
+        }
     }
     function kfSyncPlayBtn() {
         const b = dockDeck.querySelector('#kf-play');
@@ -6087,7 +6742,7 @@ Promise.all([
     function kfSelect(i) {
         if (i === bm.sel) return;
         bm.sel = i;
-        kfMarkSelection();
+        kfRenderTimeline();   // the timeline popup shows only the selected object
         kfRenderInspector();
         kfSetTime(bm.t);
     }
@@ -6118,20 +6773,25 @@ Promise.all([
         const step = zoom >= 4 ? 15 : zoom >= 2 ? 30 : 60;
         let ticks = '';
         for (let t = 0; t <= bm.duration; t += step) ticks += `<div class="kf-tick" style="left:${t * zoom}px"><span>${t % 60 ? t + 'f' : (t / 60) + 's'}</span></div>`;
-        const rows = bm.kf.objects.map((o, i) => {
+        // Only the tapped / selected bullet gets a timeline row, so the popup stays small
+        const selO = bm.kf.objects[bm.sel];
+        const rows = selO ? (() => {
+            const i = bm.sel, o = selO;
             const first = o.keys[0].t, last = o.keys[o.keys.length - 1].t;
             const keys = o.keys.map((k, ki) =>
                 `<div class="kf-key" data-o="${i}" data-k="${ki}" style="left:${k.t * zoom}px" title="frame ${k.t} · ease ${k.e}"></div>`).join('');
             const rep = o.rep > 1 ? ` ×${o.rep}` : '';
-            return `<div class="kf-row ${i === bm.sel ? 'sel' : ''}" data-o="${i}">
+            return `<div class="kf-row sel" data-o="${i}">
                 <div class="kf-lbl" data-o="${i}" title="${kfEsc(o.name)}"><i style="background:${KF_COLORS[o.color]}"></i>${kfEsc(o.name)}${rep}</div>
                 <div class="kf-lane" data-o="${i}" style="width:${W}px">
                     <div class="kf-life" style="left:${first * zoom}px; width:${Math.max(2, (last - first) * zoom)}px; background:${KF_COLORS[o.color]};"></div>${keys}
                 </div></div>`;
-        }).join('');
+        })() : '';
+        const emptyHint = bm.kf.objects.length ? 'Tap a bullet on the stage to show its timeline here.' : 'No bullets yet. Tap BULLET, RECT or SPRITE in the top bar.';
+        // (the timeline popup shows one row: the selected object only)
         scroll.innerHTML = `<div class="kf-content" style="width:${KF_LBL_W + W}px">
             <div class="kf-row kf-ruler-row"><div class="kf-lbl" style="cursor:default;">TIME</div><div class="kf-lane kf-ruler" style="width:${W}px">${ticks}</div></div>
-            ${rows || '<div style="padding:10px; font-size:11px; color:#888;">No objects yet. Use + CIRCLE / + RECT / + SPRITE on the left.</div>'}
+            ${rows || `<div style="padding:10px; font-size:11px; color:#888;">${emptyHint}</div>`}
             <div class="kf-head" id="kf-head" style="left:${KF_LBL_W + bm.t * zoom}px"></div></div>`;
         scroll.scrollLeft = sx; scroll.scrollTop = sy;
 
@@ -6188,11 +6848,15 @@ Promise.all([
         content.onpointerup = endDrag;
         content.onpointercancel = endDrag;
         content.ondblclick = e => {
-            const laneEl = e.target.closest('.kf-lane');
-            if (!laneEl || laneEl.classList.contains('kf-ruler') || e.target.closest('.kf-key') || laneEl.dataset.o === undefined) return;
-            const o = bm.kf.objects[+laneEl.dataset.o];
+            // pointer capture on .kf-content can make the dblclick target the content itself, so use the row position
+            if (e.target.closest('.kf-key') || e.target.closest('.kf-ruler') || e.target.closest('.kf-lbl')) return;
+            const rowEl = content.querySelector('.kf-row[data-o]');
+            if (!rowEl) return;
+            const rr = rowEl.getBoundingClientRect();
+            if (e.clientY < rr.top || e.clientY > rr.bottom) return;
+            const o = bm.kf.objects[+rowEl.dataset.o];
             if (!o) return;
-            bm.sel = +laneEl.dataset.o;
+            bm.sel = +rowEl.dataset.o;
             const t = timeAt(e);
             kfEnsureKey(o, t);
             bm.t = t;
@@ -6205,24 +6869,12 @@ Promise.all([
     function kfRenderInspector() {
         const col = bm._insp;
         if (!col || !bm.kf) return;
+        edEnsureStyle();
         const o = kfObj();
         const imgs = [...new Set([...modFiles.keys()].filter(k => /\.(png|gif)$/i.test(k)).map(k => k.split('/').pop()))].sort();
-        const head = `
-            <div class="dtm-sec-title"><span>OBJECT</span>
-                <div style="display:flex; gap:4px; flex-wrap:wrap;">
-                    <button class="dtm-btn" id="kf-add-c">+ CIRCLE</button>
-                    <button class="dtm-btn" id="kf-add-r">+ RECT</button>
-                    <button class="dtm-btn" id="kf-add-s">+ SPRITE</button>
-                </div>
-            </div>`;
-        const wireAdd = () => {
-            col.querySelector('#kf-add-c').onclick = () => kfAddObject('circle');
-            col.querySelector('#kf-add-r').onclick = () => kfAddObject('rect');
-            col.querySelector('#kf-add-s').onclick = () => kfAddObject('sprite');
-        };
+        const head = `<div class="dtm-sec-title"><span>OBJECT</span></div>`;
         if (!o) {
-            col.innerHTML = head + '<div style="font-size:11px; color:#888;">Add an object to start animating.</div>';
-            wireAdd();
+            col.innerHTML = head + '<div class="ed-empty">No object yet. Tap BULLET, RECT or SPRITE in the top bar to add one.</div>';
             return;
         }
         const nf = (id, label, val, extra = '') => `<div class="dtm-field"><label>${label}</label><input type="number" id="${id}" value="${val}" ${extra}></div>`;
@@ -6252,11 +6904,12 @@ Promise.all([
                 <input type="number" id="ko-repdt" value="${o.repDt}" min="0" max="3600" title="Frames between copies"></div>
             <div class="dtm-field"><label>Curved path</label>
                 <button class="dtm-btn ${o.smooth ? 'active' : ''}" id="ko-smooth" style="flex:1;">${o.smooth ? 'SMOOTH CURVE' : 'STRAIGHT LINES'}</button></div>
-            ${bm._soulMode === 'purple' ? `<div class="dtm-field"><label>Purple line</label>
-                <select id="ko-track" title="Slide this object along a purple web line">
-                    <option value="-1" ${!(o.track >= 0) ? 'selected' : ''}>None (free move)</option>
-                    ${Array.from({ length: Math.max(1, bm._webLines || 3) }, (_, i) => `<option value="${i}" ${o.track === i ? 'selected' : ''}>Line ${i + 1}</option>`).join('')}
-                </select></div>` : ''}
+            ${bm._soulMode === 'purple' ? `<div class="dtm-field" style="flex-direction:column; align-items:stretch; gap:6px; flex:none;"><label style="flex:none;">Purple line</label>
+                <div class="ed-row" id="ko-track-pills">
+                    <button type="button" class="ed-pill ${!(o.track >= 0) ? 'on' : ''}" data-track="-1">Free</button>
+                    ${Array.from({ length: Math.max(1, bm._webLines || 3) }, (_, i) => `<button type="button" class="ed-pill ${o.track === i ? 'on' : ''}" data-track="${i}">Line ${i + 1}</button>`).join('')}
+                </div>
+                <span class="ed-hint">Tap a line. The object then slides only along that purple web line.</span></div>` : ''}
             <div class="dtm-sec-title" style="margin-top:4px;"><span>AT PLAYHEAD</span><span id="kp-state" style="font-size:10px;"></span></div>
             <div class="dtm-field"><label>X / Y</label><input type="number" id="kp-x" step="1"><input type="number" id="kp-y" step="1"></div>
             <div class="dtm-field"><label>Rot° / Alpha</label><input type="number" id="kp-rot" step="5"><input type="number" id="kp-a" step="0.1" min="0" max="1"></div>
@@ -6269,7 +6922,6 @@ Promise.all([
                 <button class="dtm-btn" id="ko-dup" style="flex:1;">⧉ COPY +F</button>
                 <button class="dtm-btn danger" id="ko-del">DELETE</button></div>
         `;
-        wireAdd();
         const rt = () => kfRenderTimeline();
         col.querySelector('#ko-name').oninput = e => { o.name = e.target.value.slice(0, 24) || 'Object'; rt(); };
         col.querySelector('#ko-shape').onchange = e => { o.shape = e.target.value; kfRenderInspector(); kfSetTime(bm.t); };
@@ -6285,8 +6937,12 @@ Promise.all([
         col.querySelector('#ko-rep').oninput = e => { o.rep = kfInt(e.target.value, 1, 60, 1); rt(); };
         col.querySelector('#ko-repdt').oninput = e => { o.repDt = kfInt(e.target.value, 0, 3600, 0); };
         col.querySelector('#ko-smooth').onclick = () => { o.smooth = !o.smooth; kfRenderInspector(); kfSetTime(bm.t); };
-        const trackSel = col.querySelector('#ko-track');
-        if (trackSel) trackSel.onchange = e => { o.track = kfInt(e.target.value, -1, 8, -1); kfSetTime(bm.t); };
+        col.querySelectorAll('[data-track]').forEach(b => b.onclick = () => {
+            const val = Number(b.dataset.track);
+            o.track = Number.isFinite(val) ? Math.max(-1, Math.min(8, val)) : -1;
+            playSfx('menu_move');
+            kfRenderInspector(); kfSetTime(bm.t);
+        });
 
         const setPose = (prop, val) => {
             const k = kfEnsureKey(o, Math.round(bm.t));
@@ -6419,8 +7075,11 @@ Promise.all([
         const saveDefault = bm._saveName || (selectedAttackFile ? selectedAttackFile.replace(/\.(gif|png|kf)$/i, '') : 'custom_atk_1');
         if (!bm.kf) kfLoadForSelection();
         if (!bm.kf.modeData) bm.kf.modeData = kfEmptyModeData();
+        if (selectedAttackFile && !cfg.attackMeta[selectedAttackFile.toLowerCase()]) {
+            cfg.attackMeta[selectedAttackFile.toLowerCase()] = { file: selectedAttackFile, damage: 18, duration: 480, boxW: cfg.arena.w || 180, boxH: cfg.arena.h || 150 };
+        }
         const selMeta = selectedAttackFile ? (cfg.attackMeta[selectedAttackFile.toLowerCase()] || {}) : {};
-        const soulMode = soulModeOf(selMeta);
+        const soulMode = (!selectedAttackFile && SOUL_MODES.includes(bm._pendingSoul)) ? bm._pendingSoul : soulModeOf(selMeta);
         bm._soulMode = soulMode;
         bm._webLines = webLinesOf(selMeta);
         const allowedModes = kfAllowedModesForSoul(soulMode);
@@ -6431,32 +7090,36 @@ Promise.all([
             bm.mode = kfDefaultModeForSoul(soulMode);
         }
 
+        edEnsureStyle();
+        // Visual editors start their preview by themselves, so the stage is always alive
+        const AUTO_MODES = ['platforms', 'chart', 'track', 'targets'];
+        if (bm._autoMode !== bm.mode) {
+            const leftAuto = AUTO_MODES.includes(bm._autoMode);
+            bm._autoMode = bm.mode;
+            if (AUTO_MODES.includes(bm.mode)) kfPlay(true);
+            else if (leftAuto) bm.playing = false;
+        }
         const modeTitle = soulMode === 'green' ? 'CHART STUDIO' : soulMode === 'orange' ? 'SLIDING TRACK STUDIO' : soulMode === 'yellow' ? 'DESTRUCTIBLE PROJECTILE STUDIO' : soulMode === 'blue' ? 'PLATFORM & KEYFRAME STUDIO' : soulMode === 'purple' ? 'TRACK KEYFRAME STUDIO' : 'KEYFRAME STUDIO';
-        const modeBtns = [];
-        if (allowedModes.includes('keys')) modeBtns.push(`<button class="dtm-btn ${bm.mode==='keys'?'active':''}" id="bm-mode-keys">KEYFRAMES</button>`);
-        if (allowedModes.includes('platforms')) modeBtns.push(`<button class="dtm-btn ${bm.mode==='platforms'?'active':''}" id="bm-mode-platforms">PLATFORMS</button>`);
-        if (allowedModes.includes('chart')) modeBtns.push(`<button class="dtm-btn active" id="bm-mode-chart">CHART</button>`);
-        if (allowedModes.includes('track')) modeBtns.push(`<button class="dtm-btn active" id="bm-mode-track">SLIDING TRACK</button>`);
-        if (allowedModes.includes('targets')) modeBtns.push(`<button class="dtm-btn ${bm.mode==='targets'?'active':''}" id="bm-mode-targets">PROJECTILES</button>`);
-        if (allowedModes.includes('math')) modeBtns.push(`<button class="dtm-btn ${bm.mode==='math'?'active':''}" id="bm-mode-math">MATH SPAWNER</button>`);
+        dockDeck.classList.add('ed', 'editing');
+        dockDeck.classList.remove('attacks');
+        dockDeck.classList.toggle('no-tl', bm.mode !== 'keys');
         dockDeck.innerHTML = `
             <div class="dtm-sec-title" style="margin-bottom:0;">
-                <span style="color:#00ff21;">★ ${modeTitle} — P${curPhase.num} : TURN ${selectedTurn} · SOUL: ${soulMode.toUpperCase()}</span>
-                <div style="display:flex; gap:6px;">
-                    ${modeBtns.join('')}
-                    <button class="dtm-btn danger" id="bm-close-panel">◀ BACK TO TIMELINE</button>
-                </div>
+                <span style="color:#00ff21;">✎ ${kfEsc(selectedAttackFile || 'NEW ATTACK')} · ${modeTitle}</span>
+                <button class="dtm-btn" id="bm-close-panel">◀ ATTACKS</button>
             </div>
             <div class="dtm-deck-cols" id="bm-panel-cols"></div>
         `;
 
-        const setMode = m => { bm.mode = m; bm.playing = false; bm.previewPlaying = false; playSfx('menu_move'); positionDockDeck(); renderActiveTabDock(); };
-        const wm = (id, m) => { const el = dockDeck.querySelector(id); if (el) el.onclick = () => setMode(m); };
-        wm('#bm-mode-keys', 'keys'); wm('#bm-mode-platforms', 'platforms'); wm('#bm-mode-targets', 'targets'); wm('#bm-mode-math', 'math');
         dockDeck.querySelector('#bm-close-panel').onclick = () => toggleBulletMaker(false);
 
         const cols = dockDeck.querySelector('#bm-panel-cols');
         bm._insp = null; bm._tl = null;
+
+        // Left sidebar (same in every view): SOUL MODE, BACKGROUND, ATTACKS, FILES, then the editor tools
+        const toolNames = [['keys', 'KEYFRAMES'], ['platforms', 'PLATFORMS'], ['chart', 'CHART'], ['track', 'TRACK'], ['targets', 'PROJECTILES'], ['math', 'SPAWNER']]
+            .filter(([m]) => allowedModes.includes(m));
+        edMountSidebar(cols, { soul: soulMode, tools: toolNames, mode: bm.mode });
 
         if (bm.mode === 'keys') {
             const colInsp = document.createElement('div');
@@ -6477,7 +7140,7 @@ Promise.all([
                     <button class="dtm-btn" id="kf-zout">−</button><button class="dtm-btn" id="kf-zin">+</button>
                 </div>
                 <div class="kf-scroll" id="kf-scroll"></div>
-                <div style="font-size:10px; color:#777;">Click the ruler or a lane to move the playhead · drag ◆ to retime · double-click a lane to add a key · drag objects and ◆ dots on the stage</div>
+                <div style="font-size:10px; color:#777; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Only the tapped bullet is shown. Drag ◆ to retime a key · double-tap the lane to add one.</div>
             `;
             bm._insp = colInsp; bm._tl = colTl;
             cols.appendChild(colInsp);
@@ -6570,24 +7233,36 @@ Promise.all([
             const colLeft = document.createElement('div');
             colLeft.className = 'dtm-col';
             const plats = bm.kf.modeData.blue.platforms;
+            if (bm.edSel === undefined || bm.edSel === null || bm.edSel >= plats.length) bm.edSel = null;
             const cards = plats.map((p, i) => `
-                <div style="border:1px solid #335; padding:4px; margin-bottom:4px;">
-                    <div class="dtm-field"><label>Platform ${i + 1}</label>
-                        <button class="dtm-btn danger" data-pdel="${i}">DELETE</button></div>
-                    <div class="dtm-field"><label>X / Y</label>
-                        <input type="number" data-pf="x" data-p="${i}" value="${p.x}"><input type="number" data-pf="y" data-p="${i}" value="${p.y}"></div>
-                    <div class="dtm-field"><label>Width / Height</label>
-                        <input type="number" data-pf="w" data-p="${i}" value="${p.w}" min="4" max="600"><input type="number" data-pf="h" data-p="${i}" value="${p.h}" min="2" max="245"></div>
+                <div class="ed-card ${bm.edSel === i ? 'sel' : ''}" data-pcard="${i}">
+                    <div class="ed-card-head"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#6c8cff;margin-right:6px;"></i>Platform ${i + 1}</span>
+                        <button type="button" class="ed-pill danger" data-pdel="${i}">Remove</button></div>
+                    <div class="ed-steppers">
+                        ${edStep('X', { 'data-pf': 'x', 'data-p': i }, p.x, 5, -600, 1200)}
+                        ${edStep('Y', { 'data-pf': 'y', 'data-p': i }, p.y, 5, -600, 1200)}
+                    </div>
+                    <div class="ed-steppers">
+                        ${edStep('W', { 'data-pf': 'w', 'data-p': i }, p.w, 5, 4, 600)}
+                        ${edStep('H', { 'data-pf': 'h', 'data-p': i }, p.h, 2, 2, 245)}
+                    </div>
                 </div>`).join('');
             colLeft.innerHTML = `
-                <div class="dtm-sec-title"><span>BLUE SOUL PLATFORMS</span>
-                    <button class="dtm-btn" id="pl-add">+ PLATFORM</button></div>
-                <div style="font-size:10px; color:#888;">Solid floors. The blue soul lands on them and can jump from them (gravity down or up). Use KEYFRAMES for bullets. Coordinates are relative to the box (0,0 = top-left).</div>
-                <div style="overflow:auto;">${cards || '<div style="padding:8px;font-size:11px;color:#888;">No platforms yet.</div>'}</div>
+                <div class="ed-panel">
+                    <div class="ed-hero" style="color:#8fb2ff;">BLUE SOUL · PLATFORMS</div>
+                    <div class="ed-row">
+                        <button type="button" class="ed-pill big ${bm.playing ? 'on' : ''}" id="pl-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
+                    </div>
+                    <div class="ed-hint">Drag a platform right on the stage to move it. Tap + / − to resize. The soul lands on platforms and jumps from them.</div>
+                    <div style="overflow:auto; display:flex; flex-direction:column; gap:6px;">${cards || '<div class="ed-empty">No platforms yet. Tap the big button below, then drag the new platform on the stage.</div>'}</div>
+                    <button type="button" class="ed-big-add" id="pl-add">+ ADD PLATFORM</button>
+                </div>
             `;
+            colLeft.querySelector('#pl-play').onclick = () => { kfPlay(!bm.playing); renderActiveTabDock(); };
             colLeft.querySelector('#pl-add').onclick = () => {
                 const n = plats.length;
-                plats.push({ x: 30, y: Math.min(arena.h - 30, 70 + n * 18), w: 70, h: 10 });
+                plats.push({ x: Math.round(arena.w / 2 - 35), y: Math.min(arena.h - 24, 70 + n * 18), w: 70, h: 10 });
+                bm.edSel = plats.length - 1;
                 playSfx('menu_select'); renderActiveTabDock();
             };
             colLeft.querySelectorAll('[data-pf]').forEach(inp => inp.oninput = e => {
@@ -6595,7 +7270,9 @@ Promise.all([
                 const f = e.target.dataset.pf;
                 p[f] = f === 'h' ? kfInt(e.target.value, 2, 245, p.h) : f === 'w' ? kfInt(e.target.value, 4, 600, p.w) : kfInt(e.target.value, -600, 1200, p[f]);
             });
-            colLeft.querySelectorAll('[data-pdel]').forEach(b => b.onclick = () => { plats.splice(+b.dataset.pdel, 1); playSfx('menu_back'); renderActiveTabDock(); });
+            colLeft.querySelectorAll('[data-pdel]').forEach(b => b.onclick = () => { plats.splice(+b.dataset.pdel, 1); bm.edSel = null; playSfx('menu_back'); renderActiveTabDock(); });
+            colLeft.querySelectorAll('[data-pcard]').forEach(c => c.onpointerdown = () => { bm.edSel = +c.dataset.pcard; colLeft.querySelectorAll('[data-pcard]').forEach(x => x.classList.toggle('sel', x === c)); });
+            edWireNudges(colLeft);
             cols.appendChild(colLeft);
         } else if (bm.mode === 'chart') {
             const colLeft = document.createElement('div');
@@ -6607,30 +7284,40 @@ Promise.all([
             const step = 10, nCols = Math.max(1, Math.floor(bm.duration / step));
             const noteSet = new Set(g.notes.map(n => n.t + '|' + n.dir));
             const arrow = d => SHIELD_DIR_ARROWS[d] || d;
+            const CELL = 28, GAP = 3, CW = CELL + GAP;
             let cells = '';
             for (const dir of dirs) {
-                cells += `<div style="display:flex; align-items:center; height:18px;"><div style="width:76px; font-size:10px; color:#ccc;">${arrow(dir)} ${dir.toUpperCase()}</div>`;
+                cells += `<div style="display:flex; align-items:center; height:${CELL}px; margin-bottom:${GAP}px;"><div style="width:70px; flex:none; font-size:11px; font-weight:bold; color:#ddd;">${arrow(dir)} ${dir.toUpperCase()}</div>`;
                 for (let c = 0; c < nCols; c++) {
                     const t = c * step, on = noteSet.has(t + '|' + dir), now = Math.round(bm.t) >= t && Math.round(bm.t) < t + step;
-                    cells += `<div class="ch-cell" data-dir="${dir}" data-t="${t}" title="${dir} @ frame ${t}" style="width:13px; height:14px; margin-right:1px; border:1px solid ${now ? '#ffff00' : '#333'}; background:${on ? '#ffffff' : '#111'}; cursor:pointer; box-sizing:border-box;"></div>`;
+                    cells += `<div class="ch-cell${on ? ' on' : ''}${now ? ' now' : ''}" data-dir="${dir}" data-t="${t}" title="${dir} @ frame ${t}" style="width:${CELL}px; height:${CELL}px; flex:none; margin-right:${GAP}px; box-sizing:border-box; cursor:pointer; display:flex; align-items:center; justify-content:center;"><span class="ch-arrow">${on ? arrow(dir) : ''}</span></div>`;
                 }
                 cells += '</div>';
             }
             colLeft.innerHTML = `
-                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                    <span style="font-size:11px; color:#00ff21;">GREEN SOUL CHART</span>
-                    <button class="dtm-btn ${bm.playing ? 'active' : ''}" id="ch-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
-                    <label style="font-size:11px; color:#aaa;">Speed <input type="number" id="ch-speed" value="${g.speed}" min="10" max="300" step="5" style="width:56px;" title="Frames a note takes to cross the box"></label>
-                    <label style="font-size:11px; color:#aaa;"><input type="checkbox" id="ch-g8" ${bm.green8Way ? 'checked' : ''}> 8-way (diagonals)</label>
-                    <span style="font-size:10px; color:#888;">Click a cell to add or remove a note. The note reaches the soul at its frame; face the shield toward the arrow to block it.</span>
-                </div>
-                <div id="ch-grid" style="overflow:auto; margin-top:4px; user-select:none;">
-                    <div style="display:flex;"><div style="width:76px;"></div>${Array.from({ length: nCols }, (_, c) => c * step % 30 === 0 ? `<div style="width:14px; font-size:9px; color:#777;">${c * step}</div>` : '<div style="width:14px;"></div>').join('')}</div>
-                    ${cells}
+                <div class="ed-panel">
+                    <div class="ed-hero" style="color:#00ff21;">GREEN SOUL · CHART</div>
+                    <div class="ed-row">
+                        <button type="button" class="ed-pill big ${bm.playing ? 'on' : ''}" id="ch-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
+                        <label class="ed-pill ${bm.green8Way ? 'on' : ''}" style="display:flex; align-items:center; gap:6px;"><input type="checkbox" id="ch-g8" ${bm.green8Way ? 'checked' : ''} style="width:18px; height:18px;"> 8-way</label>
+                        <button type="button" class="ed-pill danger" id="ch-clear">CLEAR</button>
+                    </div>
+                    <div class="ed-steppers" style="max-width:240px;">
+                        ${edStep('SPD', { id: 'ch-speed' }, g.speed, 5, 10, 300, 'Frames a note takes to cross the box')}
+                    </div>
+                    <div class="ed-hint">Tap a cell to add or remove a note. Notes slide to the centre. Face the shield toward the arrow when the note arrives to block it.</div>
+                    <div id="ch-grid" style="overflow:auto; margin-top:2px; user-select:none; touch-action:pan-x pan-y;">
+                        <div style="display:flex; height:16px;"><div style="width:70px; flex:none;"></div>${Array.from({ length: nCols }, (_, c) => c * step % 30 === 0 ? `<div style="width:${CW}px; flex:none; font-size:9px; color:#888; text-align:center;">${c * step}</div>` : `<div style="width:${CW}px; flex:none;"></div>`).join('')}</div>
+                        ${cells}
+                    </div>
                 </div>
             `;
+            bm._chCol = Math.floor(bm.t / 10);
             colLeft.querySelector('#ch-play').onclick = () => { kfPlay(!bm.playing); renderActiveTabDock(); };
-            colLeft.querySelector('#ch-speed').onchange = e => { g.speed = kfInt(e.target.value, 5, 300, 45); e.target.value = g.speed; };
+            colLeft.querySelector('#ch-clear').onclick = () => { g.notes = []; playSfx('menu_back'); renderActiveTabDock(); };
+            colLeft.querySelector('#ch-speed').oninput = e => { g.speed = kfInt(e.target.value, 10, 300, g.speed); };
+            colLeft.querySelector('#ch-speed').onchange = e => { g.speed = kfInt(e.target.value, 10, 300, g.speed); e.target.value = g.speed; };
+            edWireNudges(colLeft);
             colLeft.querySelector('#ch-g8').onchange = e => { bm.green8Way = e.target.checked; playSfx('menu_move'); renderActiveTabDock(); };
             colLeft.querySelector('#ch-grid').addEventListener('click', e => {
                 const cell = e.target.closest('.ch-cell');
@@ -6654,31 +7341,40 @@ Promise.all([
             }
             kfTrackBake();
             const rowHtml = ow.rows.map((row, r) => `
-                <div style="border:1px solid #553; padding:4px; margin-bottom:5px;">
-                    <div class="dtm-field"><label>Row ${r + 1}</label>
-                        <button class="dtm-btn" data-waddle="${r}">+ SEGMENT</button>
-                        <button class="dtm-btn danger" data-wdel="${r}">DELETE ROW</button></div>
-                    <div class="dtm-field"><label>Y / H</label>
-                        <input type="number" data-wf="y" data-r="${r}" value="${row.y}">
-                        <input type="number" data-wf="h" data-r="${r}" value="${row.h}" min="4" max="245"></div>
-                    <div class="dtm-field"><label>Speed px/f</label>
-                        <input type="number" data-wf="speed" data-r="${r}" value="${row.speed}" step="0.25" title="Negative = moves left, positive = moves right"></div>
+                <div class="ed-card">
+                    <div class="ed-card-head"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#ff9900;margin-right:6px;"></i>Track ${r + 1}</span>
+                        <span class="ed-row">
+                            <button type="button" class="ed-pill" data-waddle="${r}">+ WALL</button>
+                            <button type="button" class="ed-pill danger" data-wdel="${r}">Remove track</button>
+                        </span></div>
+                    <div class="ed-steppers">
+                        ${edStep('Y', { 'data-wf': 'y', 'data-r': r }, row.y, 5, -600, 1200)}
+                        ${edStep('H', { 'data-wf': 'h', 'data-r': r }, row.h, 2, 4, 245)}
+                        ${edStep('SPD', { 'data-wf': 'speed', 'data-r': r }, row.speed, 0.25, -30, 30, 'Walls per frame. Negative slides left, positive slides right')}
+                    </div>
                     ${row.segments.map((s, si) => `
-                        <div class="dtm-field" style="margin-left:8px;"><label>Seg ${r + 1}.${si + 1}</label>
-                            <input type="number" data-wsf="x" data-r="${r}" data-s="${si}" value="${s.x}" title="Left x at frame 0">
-                            <input type="number" data-wsf="w" data-r="${r}" data-s="${si}" value="${s.w}" min="4" max="600" title="Width">
-                            <button class="dtm-btn ${s.blue ? 'active' : ''}" data-wblue="${r}:${si}" title="Dark blue (#0000FF) segments can be smashed by the orange dash">${s.blue ? 'DARK BLUE' : 'WHITE'}</button>
-                            <button class="dtm-btn danger" data-wsdel="${r}:${si}">✕</button>
+                        <div class="ed-card" style="padding:6px; border-color:${s.blue ? '#3550ff' : '#444'}; background:${s.blue ? 'linear-gradient(160deg,#0b1030,#060818)' : '#0c0c14'};">
+                            <div class="ed-card-head"><span>Wall ${r + 1}.${si + 1}</span>
+                                <span class="ed-row">
+                                    <button type="button" class="ed-pill ${s.blue ? 'dark on' : ''}" data-wblue="${r}:${si}" title="Dark blue walls can be smashed by the orange dash">${s.blue ? 'DARK BLUE' : 'WHITE'}</button>
+                                    <button type="button" class="ed-pill danger" data-wsdel="${r}:${si}" aria-label="Remove wall">✕</button>
+                                </span></div>
+                            <div class="ed-steppers">
+                                ${edStep('X', { 'data-wsf': 'x', 'data-r': r, 'data-s': si }, s.x, 5, -1200, 2400, 'Left edge at frame 0')}
+                                ${edStep('W', { 'data-wsf': 'w', 'data-r': r, 'data-s': si }, s.w, 5, 4, 600)}
+                            </div>
                         </div>`).join('')}
                 </div>`).join('');
             colLeft.innerHTML = `
-                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                    <span style="font-size:11px; color:#ff9900;">ORANGE SOUL SLIDING TRACK</span>
-                    <button class="dtm-btn ${bm.playing ? 'active' : ''}" id="wl-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
-                    <button class="dtm-btn" id="wl-add">+ TRACK ROW</button>
-                    <span style="font-size:10px; color:#888;">Walls slide along each track. WHITE hurts the soul; DARK BLUE (#0000FF) hurts too, but the orange dash smashes it.</span>
+                <div class="ed-panel">
+                    <div class="ed-hero" style="color:#ff9900;">ORANGE SOUL · SLIDING TRACK</div>
+                    <div class="ed-row">
+                        <button type="button" class="ed-pill big ${bm.playing ? 'on' : ''}" id="wl-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
+                        <button type="button" class="ed-pill big" id="wl-add">+ TRACK</button>
+                    </div>
+                    <div class="ed-hint">Drag a wall on the stage: sideways moves the wall, up and down moves its whole track. WHITE hurts the soul. DARK BLUE also hurts, but the orange dash smashes it.</div>
+                    <div style="overflow:auto; display:flex; flex-direction:column; gap:8px;">${rowHtml}</div>
                 </div>
-                <div style="overflow:auto; margin-top:4px;">${rowHtml}</div>
             `;
             colLeft.querySelector('#wl-play').onclick = () => { kfTrackBake(); kfPlay(!bm.playing); renderActiveTabDock(); };
             colLeft.querySelector('#wl-add').onclick = () => { ow.rows.push({ y: Math.min(arena.h - 10, 20 + ow.rows.length * 24), h: 16, speed: -2, segments: [{ x: Math.round(arena.w * 0.6), w: 48, blue: false }] }); playSfx('menu_select'); renderActiveTabDock(); };
@@ -6698,6 +7394,7 @@ Promise.all([
             });
             colLeft.querySelectorAll('[data-wblue]').forEach(b => b.onclick = () => { const [r, si] = b.dataset.wblue.split(':').map(Number); const s = ow.rows[r] && ow.rows[r].segments[si]; if (s) s.blue = !s.blue; kfTrackBake(); renderActiveTabDock(); });
             colLeft.querySelectorAll('[data-wsdel]').forEach(b => b.onclick = () => { const [r, si] = b.dataset.wsdel.split(':').map(Number); if (ow.rows[r]) ow.rows[r].segments.splice(si, 1); kfTrackBake(); renderActiveTabDock(); });
+            edWireNudges(colLeft);
             cols.appendChild(colLeft);
         } else if (bm.mode === 'targets') {
             const colLeft = document.createElement('div');
@@ -6706,39 +7403,46 @@ Promise.all([
             const tg = bm.kf.modeData.yellow.targets;
             if (!tg.length) tg.push({ shape: 'circle', x: Math.round(arena.w * 0.65), y: Math.round(arena.h * 0.35), r: 8, w: 20, h: 20, vx: -1.5, vy: 0 });
             kfTargetsBake();
+            if (bm.edSel === undefined || bm.edSel === null || bm.edSel >= tg.length) bm.edSel = null;
             const cards = tg.map((t, i) => `
-                <div style="border:1px solid #335; padding:4px; margin-bottom:4px;">
-                    <div class="dtm-field"><label>Projectile ${i + 1}</label>
-                        <select data-tf="shape" data-i="${i}">
-                            <option value="circle" ${t.shape === 'circle' ? 'selected' : ''}>Circle</option>
-                            <option value="rect" ${t.shape === 'rect' ? 'selected' : ''}>Rectangle</option>
-                        </select>
-                        <button class="dtm-btn danger" data-tdel="${i}">DELETE</button></div>
-                    <div class="dtm-field"><label>X / Y</label>
-                        <input type="number" data-tf="x" data-i="${i}" value="${t.x}"><input type="number" data-tf="y" data-i="${i}" value="${t.y}"></div>
+                <div class="ed-card ${bm.edSel === i ? 'sel' : ''}" data-tcard="${i}">
+                    <div class="ed-card-head"><span><i style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#3350ff;margin-right:6px;"></i>Projectile ${i + 1}</span>
+                        <button type="button" class="ed-pill danger" data-tdel="${i}">Remove</button></div>
+                    <div class="ed-row">
+                        <button type="button" class="ed-pill ${t.shape === 'circle' ? 'on' : ''}" data-tshape="circle" data-i="${i}">● Circle</button>
+                        <button type="button" class="ed-pill ${t.shape === 'rect' ? 'on' : ''}" data-tshape="rect" data-i="${i}">■ Rectangle</button>
+                    </div>
+                    <div class="ed-steppers">
+                        ${edStep('X', { 'data-tf': 'x', 'data-i': i }, t.x, 5, -600, 1200)}
+                        ${edStep('Y', { 'data-tf': 'y', 'data-i': i }, t.y, 5, -600, 1200)}
+                    </div>
                     ${t.shape === 'circle'
-                        ? `<div class="dtm-field"><label>Radius</label><input type="number" data-tf="r" data-i="${i}" value="${t.r}" min="1" max="300"></div>`
-                        : `<div class="dtm-field"><label>Width / Height</label><input type="number" data-tf="w" data-i="${i}" value="${t.w}" min="4" max="600"><input type="number" data-tf="h" data-i="${i}" value="${t.h}" min="4" max="600"></div>`}
-                    <div class="dtm-field"><label>VX / VY px/f</label>
-                        <input type="number" data-tf="vx" data-i="${i}" value="${t.vx}" step="0.25"><input type="number" data-tf="vy" data-i="${i}" value="${t.vy}" step="0.25"></div>
+                        ? `<div class="ed-steppers">${edStep('R', { 'data-tf': 'r', 'data-i': i }, t.r, 1, 1, 300)}</div>`
+                        : `<div class="ed-steppers">${edStep('W', { 'data-tf': 'w', 'data-i': i }, t.w, 2, 4, 600)}${edStep('H', { 'data-tf': 'h', 'data-i': i }, t.h, 2, 4, 600)}</div>`}
+                    <div class="ed-steppers">
+                        ${edStep('VX', { 'data-tf': 'vx', 'data-i': i }, t.vx, 0.25, -30, 30, 'Horizontal speed per frame')}
+                        ${edStep('VY', { 'data-tf': 'vy', 'data-i': i }, t.vy, 0.25, -30, 30, 'Vertical speed per frame')}
+                    </div>
                 </div>`).join('');
             colLeft.innerHTML = `
-                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                    <span style="font-size:11px; color:#ffff00;">YELLOW SOUL DESTRUCTIBLE PROJECTILES</span>
-                    <button class="dtm-btn ${bm.playing ? 'active' : ''}" id="tg-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
-                    <button class="dtm-btn" id="tg-add">+ PROJECTILE</button>
-                    <span style="font-size:10px; color:#888;">Dark blue (#0000FF) projectiles hurt the soul, but a yellow shot destroys them. Use KEYFRAMES for other bullets.</span>
+                <div class="ed-panel">
+                    <div class="ed-hero" style="color:#ffff00;">YELLOW SOUL · DESTRUCTIBLE PROJECTILES</div>
+                    <div class="ed-row">
+                        <button type="button" class="ed-pill big ${bm.playing ? 'on' : ''}" id="tg-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
+                        <button type="button" class="ed-pill big" id="tg-add">+ PROJECTILE</button>
+                    </div>
+                    <div class="ed-hint">Drag a dark-blue projectile on the stage to move it. It hurts the soul, but a yellow shot destroys it. Use KEYFRAMES for other bullets.</div>
+                    <div style="overflow:auto; display:flex; flex-direction:column; gap:6px;">${cards}</div>
                 </div>
-                <div style="overflow:auto; margin-top:4px;">${cards}</div>
             `;
             colLeft.querySelector('#tg-play').onclick = () => { kfTargetsBake(); kfPlay(!bm.playing); renderActiveTabDock(); };
-            colLeft.querySelector('#tg-add').onclick = () => { const n = tg.length; tg.push({ shape: 'circle', x: Math.min(arena.w - 10, 40 + n * 18), y: Math.min(arena.h - 10, 30 + n * 20), r: 8, w: 20, h: 20, vx: -1.5, vy: 0 }); playSfx('menu_select'); renderActiveTabDock(); };
-            colLeft.querySelectorAll('[data-tdel]').forEach(b => b.onclick = () => { tg.splice(+b.dataset.tdel, 1); kfTargetsBake(); playSfx('menu_back'); renderActiveTabDock(); });
+            colLeft.querySelector('#tg-add').onclick = () => { const n = tg.length; tg.push({ shape: 'circle', x: Math.min(arena.w - 10, 40 + n * 18), y: Math.min(arena.h - 10, 30 + n * 20), r: 8, w: 20, h: 20, vx: -1.5, vy: 0 }); bm.edSel = tg.length - 1; playSfx('menu_select'); renderActiveTabDock(); };
+            colLeft.querySelectorAll('[data-tdel]').forEach(b => b.onclick = () => { tg.splice(+b.dataset.tdel, 1); bm.edSel = null; kfTargetsBake(); playSfx('menu_back'); renderActiveTabDock(); });
+            colLeft.querySelectorAll('[data-tshape]').forEach(b => b.onclick = () => { const t = tg[+b.dataset.i]; if (!t) return; t.shape = b.dataset.tshape === 'rect' ? 'rect' : 'circle'; kfTargetsBake(); playSfx('menu_move'); renderActiveTabDock(); });
             colLeft.querySelectorAll('[data-tf]').forEach(inp => {
                 const handler = e => {
                     const t = tg[+e.target.dataset.i]; if (!t) return;
                     const f = e.target.dataset.tf;
-                    if (f === 'shape') { t.shape = e.target.value === 'rect' ? 'rect' : 'circle'; kfTargetsBake(); renderActiveTabDock(); return; }
                     const lim = f === 'r' ? [1, 300, t.r] : (f === 'w' || f === 'h') ? [4, 600, t[f]] : (f === 'vx' || f === 'vy') ? [-30, 30, t[f]] : [-600, 1200, t[f]];
                     t[f] = (f === 'vx' || f === 'vy') ? kfNum(e.target.value, lim[0], lim[1], lim[2]) : kfInt(e.target.value, lim[0], lim[1], lim[2]);
                     kfTargetsBake();
@@ -6746,6 +7450,8 @@ Promise.all([
                 inp.oninput = handler;
                 inp.onchange = handler;
             });
+            colLeft.querySelectorAll('[data-tcard]').forEach(c => c.onpointerdown = () => { bm.edSel = +c.dataset.tcard; colLeft.querySelectorAll('[data-tcard]').forEach(x => x.classList.toggle('sel', x === c)); });
+            edWireNudges(colLeft);
             cols.appendChild(colLeft);
         }
 
@@ -6762,8 +7468,12 @@ Promise.all([
                 <input type="number" id="bm-bh" value="${Math.round(arena.h)}" min="48" max="245" step="5"></div>
             ${bm.mode !== 'math' ? `<div class="dtm-field"><label>Outside box</label>
                 <button class="dtm-btn ${bm.kf.clip ? '' : 'active'}" id="bm-clip" style="flex:1;">${bm.kf.clip ? 'HIDDEN (CLIPPED)' : 'VISIBLE'}</button></div>` : ''}
+            <div class="dtm-field"><label>Dialogue</label><input type="text" id="bm-dlg" value="${kfEsc(selMeta.dialogue || '')}" placeholder="Optional line before this attack"></div>
+            ${soulMode === 'blue' ? `<div class="dtm-field"><label>Gravity</label><select id="bm-grav" title="Gravity direction">${Object.keys(GRAVITY_DIRS).map(g => `<option value="${g}" ${gravityOf(selMeta) === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div>` : ''}
+            ${soulMode === 'purple' ? `<div class="dtm-field"><label>Web Lines</label><input type="number" id="bm-web" min="1" max="9" step="1" value="${webLinesOf(selMeta)}" title="Horizontal web lines"></div>` : ''}
+            ${selectedAttackFile ? `<button class="dtm-btn danger" id="bm-remove-atk">✕ REMOVE THIS ATTACK</button>` : ''}
             <div id="kf-status" style="font-size:11px; color:#ff8c00; min-height:14px;"></div>
-            <div style="display:flex; gap:6px; margin-top:auto;">
+            <div style="display:flex; gap:6px; margin-top:auto; position:sticky; bottom:0; background:#0b0b11; padding:4px 0 2px;">
                 <button class="dtm-btn" id="bm-save-only" style="flex:1;">SAVE TO T${selectedTurn}</button>
                 <button class="dtm-btn play" id="bm-bake-test" style="flex:1;">▶ SAVE & PLAYTEST</button>
             </div>
@@ -6787,6 +7497,22 @@ Promise.all([
             bm.kf.clip = !bm.kf.clip;
             clipBtn.textContent = bm.kf.clip ? 'HIDDEN (CLIPPED)' : 'VISIBLE';
             clipBtn.classList.toggle('active', !bm.kf.clip);
+        };
+        colRight.querySelector('#bm-dlg').oninput = e => { selMeta.dialogue = e.target.value; };
+        const gravSel = colRight.querySelector('#bm-grav');
+        if (gravSel) gravSel.onchange = e => { selMeta.gravity = e.target.value; };
+        const webInp = colRight.querySelector('#bm-web');
+        if (webInp) webInp.oninput = e => { selMeta.webLines = webLinesOf({ webLines: e.target.value }); };
+        const rmAtkBtn = colRight.querySelector('#bm-remove-atk');
+        if (rmAtkBtn) rmAtkBtn.onclick = () => {
+            const curP = cfg.phases[selectedPhaseIdx] || cfg.phases[0];
+            const list = (curP.attacks.turns[selectedTurn] = curP.attacks.turns[selectedTurn] || []);
+            const idx = list.indexOf(selectedAttackFile);
+            if (idx !== -1) list.splice(idx, 1);
+            selectedAttackFile = list[0] || '';
+            bm.open = false; bm.playing = false; bm.previewPlaying = false;
+            playSfx('menu_back');
+            renderActiveTabDock();
         };
 
         const bakeAttack = async (andPlaytest) => {
@@ -6841,7 +7567,6 @@ Promise.all([
             }
             selectedAttackFile = fileName;
             bm._loadedFor = fileName;
-            phaseExpanded = true;
 
             if (andPlaytest) {
                 playtestSingleAttack(fileName);
@@ -6856,6 +7581,65 @@ Promise.all([
 
         cols.appendChild(colRight);
         if (bm.mode === 'keys') kfSetTime(bm.t);
+    }
+
+    // Stage: pick up and drag pieces of the visual editors (platforms, projectiles, track walls)
+    function edStageDown(pt) {
+        if (!bm.kf || !bm.kf.modeData) return false;
+        const relX = pt.x - arena.x, relY = pt.y - arena.y;
+        const grab = isMobileMaker() ? 16 : 8;
+        if (bm.mode === 'platforms') {
+            const plats = bm.kf.modeData.blue.platforms;
+            for (let i = plats.length - 1; i >= 0; i--) {
+                const p = plats[i];
+                if (relX >= p.x - grab && relX <= p.x + p.w + grab && relY >= p.y - grab && relY <= p.y + p.h + grab) {
+                    bm.edSel = i;
+                    dragTarget = { type: 'ed-platform', idx: i, dx: relX - p.x, dy: relY - p.y };
+                    playSfx('menu_select');
+                    renderActiveTabDock();
+                    return true;
+                }
+            }
+        } else if (bm.mode === 'targets') {
+            const tg = bm.kf.modeData.yellow.targets;
+            for (let i = tg.length - 1; i >= 0; i--) {
+                const t = tg[i];
+                // hit-test where the projectile is right now in the preview, not only at frame 0
+                const ob = bm.kf.objects.find(ob => ob.id === 'target' + i);
+                const st = ob && kfSample(ob, bm.t);
+                const px = st ? st.x : t.x, py = st ? st.y : t.y;
+                const rad = t.shape === 'rect' ? Math.max(t.w, t.h) / 2 : t.r;
+                if (Math.hypot(relX - px, relY - py) <= Math.max(grab, rad + 4)) {
+                    if (bm.playing) kfPlay(false);
+                    bm.edSel = i;
+                    dragTarget = { type: 'ed-target', idx: i, dx: relX - px, dy: relY - py, baseX: t.x, baseY: t.y, poseX: px, poseY: py };
+                    playSfx('menu_select');
+                    renderActiveTabDock();
+                    return true;
+                }
+            }
+        } else if (bm.mode === 'track') {
+            const ow = bm.kf.modeData.orange;
+            for (let r = ow.rows.length - 1; r >= 0; r--) {
+                const row = ow.rows[r];
+                for (let si = row.segments.length - 1; si >= 0; si--) {
+                    const s = row.segments[si];
+                    const ob = bm.kf.objects.find(ob => ob.id === 'wall' + r + '_' + si);
+                    const st = ob && kfSample(ob, bm.t);
+                    const cx = st ? st.x : s.x + s.w / 2, cy = st ? st.y : row.y;
+                    if (Math.abs(relY - cy) > row.h / 2 + grab) continue;
+                    if (relX >= cx - s.w / 2 - grab && relX <= cx + s.w / 2 + grab) {
+                        if (bm.playing) kfPlay(false);
+                        bm._trackSel = { r, si };
+                        dragTarget = { type: 'ed-track', r, si, dx: relX - cx, dy: relY - cy, baseX: s.x, baseY: row.y, poseX: cx, poseY: cy };
+                        playSfx('menu_select');
+                        renderActiveTabDock();
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     // Stage: pick up and drag objects / path dots directly on the battlefield
@@ -6917,7 +7701,41 @@ Promise.all([
         kfDrawScene(ctx, bm.kf, t, { editor: true, sprites: bm.sprites, boxW: arena.w, boxH: arena.h, purple: bm._soulMode === 'purple', webLines: bm._webLines || 3 });
         ctx.restore();
 
-        if (!o) return;
+        // Visual editors: pulsing grab ring around the selected piece, so direct touch drag is easy to find
+        if (bm.open && (bm.mode === 'platforms' || bm.mode === 'targets' || bm.mode === 'track')) {
+            const pulse = 0.45 + 0.45 * Math.sin(performance.now() / 160);
+            ctx.save();
+            ctx.translate(arena.x, arena.y);
+            ctx.lineWidth = 2;
+            ctx.setLineDash([6, 4]);
+            ctx.strokeStyle = `rgba(255,255,0,${pulse})`;
+            if (bm.mode === 'platforms') {
+                const p = bm.kf.modeData.blue.platforms[bm.edSel];
+                if (p) ctx.strokeRect(p.x - 4, p.y - 4, p.w + 8, p.h + 8);
+            } else if (bm.mode === 'targets') {
+                const tg = bm.kf.modeData.yellow.targets[bm.edSel];
+                if (tg) {
+                    const ob = bm.kf.objects.find(ob => ob.id === 'target' + bm.edSel);
+                    const st = ob && kfSample(ob, bm.t);
+                    const cx = st ? st.x : tg.x, cy = st ? st.y : tg.y;
+                    const rad = (tg.shape === 'rect' ? Math.max(tg.w, tg.h) / 2 : tg.r) + 5;
+                    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
+                }
+            } else if (bm.mode === 'track' && bm._trackSel) {
+                const { r, si } = bm._trackSel;
+                const row = bm.kf.modeData.orange.rows[r], s = row && row.segments[si];
+                if (s) {
+                    const ob = bm.kf.objects.find(ob => ob.id === 'wall' + r + '_' + si);
+                    const st = ob && kfSample(ob, bm.t);
+                    const cx = st ? st.x : s.x + s.w / 2;
+                    ctx.strokeRect(cx - s.w / 2 - 4, row.y - row.h / 2 - 4, s.w + 8, row.h + 8);
+                }
+            }
+            ctx.restore();
+        }
+
+        // The visual editors show only the scene; trajectories and key dots belong to KEYFRAMES mode
+        if (!o || bm.mode !== 'keys') return;
         ctx.save();
         ctx.translate(arena.x, arena.y);
         // trajectory
@@ -6965,536 +7783,168 @@ Promise.all([
     function renderTabDockBase() {
         const cfg = ensureConfig();
         positionDockDeck();
-
-        if (activePanelTab === 0 && bm.open) {
+        if (bm.open) {
             renderBulletMakerInPanel();
             return;
         }
+        renderAttacksPanel();
+    }
 
-        dockDeck.innerHTML = '';
+    // ATTACKS view: phases, turns and attacks on the left; the battlefield stays on the right
+    function renderAttacksPanel() {
+        const cfg = ensureConfig();
+        if (selectedPhaseIdx >= cfg.phases.length) selectedPhaseIdx = Math.max(0, cfg.phases.length - 1);
+        const curPhase = cfg.phases[selectedPhaseIdx];
+        const phaseAttacks = curPhase.attacks;
+        const turns = Object.keys(phaseAttacks.turns).map(Number).sort((a, b) => a - b);
+        if (!turns.includes(selectedTurn)) selectedTurn = turns[0] || 1;
+        const pool = phaseAttacks.turns[selectedTurn] || [];
+        if (pool.length > 0 && !pool.includes(selectedAttackFile)) selectedAttackFile = pool[0];
+        else if (pool.length === 0) selectedAttackFile = '';
+        pool.forEach(f => {
+            const k = String(f).toLowerCase();
+            if (!cfg.attackMeta[k]) cfg.attackMeta[k] = { file: f, damage: 18, duration: 480, boxW: cfg.arena.w || 180, boxH: cfg.arena.h || 150 };
+        });
+        const selSoul = edCurrentSoul();
 
-        // --------------------------------------------------------------------
-        // TAB 1: PHASE TIMELINE -> EXPANDABLE PHASE & ATTACK TIMELINE STUDIO
-        // --------------------------------------------------------------------
-        if (activePanelTab === 0) {
-            if (selectedPhaseIdx >= cfg.phases.length) selectedPhaseIdx = Math.max(0, cfg.phases.length - 1);
-            const curPhase = cfg.phases[selectedPhaseIdx];
-            const phaseAttacks = curPhase.attacks;
-            const turns = Object.keys(phaseAttacks.turns).map(Number).sort((a, b) => a - b);
-            if (!turns.includes(selectedTurn)) selectedTurn = turns[0] || 1;
-            const pool = phaseAttacks.turns[selectedTurn] || [];
+        edEnsureStyle();
+        dockDeck.classList.add('ed', 'attacks');
+        dockDeck.classList.remove('editing', 'no-tl');
+        sheet = dockDeck.dataset.sheet = 'obj';
+        dockDeck.innerHTML = `
+            <div class="dtm-sec-title" style="margin-bottom:0;">
+                <span style="color:#ffcc00;">⚔ ATTACKS · PHASE ${curPhase.num} · TURN ${selectedTurn}</span>
+                <button class="dtm-btn danger" id="bm-close-panel">✕ CLOSE EDITOR</button>
+            </div>
+            <div class="dtm-deck-cols" id="bm-panel-cols"></div>
+        `;
+        dockDeck.querySelector('#bm-close-panel').onclick = () => setMakerMode(false);
+        const cols = dockDeck.querySelector('#bm-panel-cols');
+        edMountSidebar(cols, { soul: selSoul, tools: [], mode: 'attacks' });
 
-            if (pool.length > 0 && !pool.includes(selectedAttackFile)) {
-                selectedAttackFile = pool[0];
-            } else if (pool.length === 0) {
-                selectedAttackFile = '';
-            }
-
-            // VIEW A: LARGE HORIZONTAL PHASE TIMELINE
-            if (!phaseExpanded) {
-                dockDeck.innerHTML = `
-                    <div class="dtm-sec-title" style="margin-bottom:0;">
-                        <span>PHASE TIMELINE — TAP A PHASE TO EXPAND & EDIT</span>
-                        <button class="dtm-btn play" id="t1-add-ph">+ NEW PHASE</button>
-                    </div>
-                    <div class="dtm-timeline" id="t1-phase-strip">
-                        ${cfg.phases.map((p, idx) => {
-                            const tCount = Object.keys(p.attacks?.turns || {}).length;
-                            const trigLabel = idx === 0 ? 'START OF BATTLE' : (p.trigger || 'NO TRIGGER');
-                            return `
-                                <div class="dtm-phase-card ${idx === selectedPhaseIdx ? 'active' : ''}" data-ph="${idx}">
-                                    <div>
-                                        <div class="ph-title">PHASE ${p.num}${idx === 0 ? ' (BASE)' : ''}</div>
-                                        <div class="ph-meta">${trigLabel}</div>
-                                        <div class="ph-meta">${tCount} TURN${tCount === 1 ? '' : 'S'}${p.dialogue ? ' • DIALOGUE' : ''}</div>
-                                    </div>
-                                    <div class="ph-cta">TAP TO EXPAND ▶</div>
-                                </div>
-                            `;
-                        }).join('')}
-                    </div>
-                `;
-
-                dockDeck.querySelectorAll('[data-ph]').forEach(card => {
-                    card.onclick = () => {
-                        selectedPhaseIdx = Number(card.dataset.ph);
-                        selectedTurn = 1;
-                        phaseExpanded = true;
-                        playSfx('menu_select');
-                        renderActiveTabDock();
-                    };
-                });
-
-                dockDeck.querySelector('#t1-add-ph').onclick = () => {
-                    const num = cfg.phases.length + 1;
-                    cfg.phases.push({
-                        num, trigger: 'hp_below:50%', dialogue: '', music: '',
-                        boss_anim: '', flavor: [],
-                        attacks: { turns: { 1: [] }, loop: 'last', maxTurn: 1 }
-                    });
-                    selectedPhaseIdx = cfg.phases.length - 1;
-                    selectedTurn = 1;
-                    phaseExpanded = true;
-                    playSfx('menu_select');
-                    renderActiveTabDock();
-                };
-                return;
-            }
-
-            // VIEW B: EXPANDED PHASE EDITOR + ATTACK TIMELINE + ATTACK CONFIGURATOR
-            const metaKey = selectedAttackFile.toLowerCase();
-            if (selectedAttackFile && !cfg.attackMeta[metaKey]) {
-                cfg.attackMeta[metaKey] = {
-                    file: selectedAttackFile, damage: 18, duration: 480,
-                    boxW: cfg.arena.w || 180, boxH: cfg.arena.h || 150
-                };
-            }
-            const curMeta = selectedAttackFile ? cfg.attackMeta[metaKey] : null;
-
-            dockDeck.innerHTML = `
-                <div class="dtm-sec-title" style="margin-bottom:0;">
-                    <div style="display:flex; align-items:center; gap:8px;">
-                        <button class="dtm-btn" id="t1-back-phases">◀ PHASES</button>
-                        <span style="color:#ffff00; font-size:13px;">PHASE ${curPhase.num}${selectedPhaseIdx === 0 ? ' (BASE)' : ''}</span>
-                    </div>
-                    <div style="display:flex; gap:6px;">
-                        <button class="dtm-btn play" id="t1-test-turn">▶ TEST P${curPhase.num}:T${selectedTurn}</button>
-                        ${cfg.phases.length > 1 ? `<button class="dtm-btn danger" id="t1-del-ph">DEL PHASE</button>` : ''}
-                    </div>
+        const col = document.createElement('div');
+        col.className = 'dtm-col kf-c-insp';
+        col.innerHTML = `
+            <div class="ed-panel">
+                <div class="ed-row">
+                    <button type="button" class="ed-pill big" id="t1-test-turn" style="flex:1;">▶ TEST TURN ${selectedTurn}</button>
                 </div>
-                <div class="dtm-deck-cols" id="t1-exp-cols"></div>
-            `;
-
-            dockDeck.querySelector('#t1-back-phases').onclick = () => {
-                phaseExpanded = false;
-                playSfx('menu_back');
-                renderActiveTabDock();
-            };
-            dockDeck.querySelector('#t1-test-turn').onclick = () => {
-                playtestSingleAttack(selectedAttackFile || pool[0] || null);
-            };
-            const delPhBtn = dockDeck.querySelector('#t1-del-ph');
-            if (delPhBtn) {
-                delPhBtn.onclick = () => {
-                    if (cfg.phases.length <= 1) return;
-                    cfg.phases.splice(selectedPhaseIdx, 1);
-                    cfg.phases.forEach((p, idx) => p.num = idx + 1);
-                    cfg.attacks = cfg.phases[0].attacks;
-                    selectedPhaseIdx = Math.max(0, selectedPhaseIdx - 1);
-                    selectedTurn = 1;
-                    phaseExpanded = false;
-                    playSfx('menu_back');
-                    renderActiveTabDock();
-                };
-            }
-
-            const expCols = dockDeck.querySelector('#t1-exp-cols');
-
-            // Left Column: All Phase Features
-            const colPhase = document.createElement('div');
-            colPhase.className = 'dtm-col';
-            colPhase.style.flex = '0 0 42%';
-            colPhase.innerHTML = `
-                <div class="dtm-sec-title"><span>PHASE ${curPhase.num} FEATURES</span></div>
-                <div class="dtm-field">
-                    <label>Trigger</label>
-                    <input type="text" id="ph-trig" value="${curPhase.trigger || ''}"
-                        placeholder="${selectedPhaseIdx === 0 ? 'Auto-starts (Base)' : 'hp_below:50% / turn:3'}"
-                        ${selectedPhaseIdx === 0 ? 'disabled style="opacity:0.55;"' : ''}>
+                <div class="dtm-sec-title"><span>PHASE</span></div>
+                <div class="ed-row">
+                    ${cfg.phases.map((p, i) => `<button type="button" class="ed-pill ${i === selectedPhaseIdx ? 'on' : ''}" data-ph="${i}" title="${kfEsc(p.trigger || 'Start of battle')}">Phase ${p.num}</button>`).join('')}
+                    <button type="button" class="ed-pill" id="t1-add-ph" title="Add a phase">＋ Phase</button>
                 </div>
-                <div class="dtm-field">
-                    <label>Dialogue</label>
-                    <input type="text" id="ph-dlg" value="${curPhase.dialogue || ''}" placeholder="Boss speech on phase start...">
+                <div class="dtm-sec-title"><span>TURN ${selectedTurn}</span></div>
+                <div class="ed-row">
+                    ${turns.map(t => `<button type="button" class="ed-pill ${t === selectedTurn ? 'on' : ''}" data-turn="${t}">Turn ${t}</button>`).join('')}
+                    <button type="button" class="ed-pill" id="t1-add-turn">＋ Turn</button>
+                    ${turns.length > 1 ? `<button type="button" class="ed-pill danger" id="t1-del-turn">Remove turn</button>` : ''}
                 </div>
-                <div class="dtm-field">
-                    <label>Music / Loop</label>
-                    <input type="text" id="ph-mus" value="${curPhase.music || ''}" placeholder="phase${curPhase.num}.ogg">
-                    <input type="text" id="ph-loop" value="${phaseAttacks.loop ?? 'last'}" style="max-width:62px;" title="Turn loop ('last' or turn #)">
-                </div>
-                <div class="dtm-field">
-                    <label>Boss Anim</label>
-                    <input type="text" id="ph-anim" value="${curPhase.boss_anim || ''}" placeholder="optional anim name">
-                </div>
-            `;
-
-            colPhase.querySelector('#ph-trig').oninput = e => { curPhase.trigger = e.target.value; };
-            colPhase.querySelector('#ph-dlg').oninput = e => { curPhase.dialogue = e.target.value; };
-            colPhase.querySelector('#ph-mus').oninput = e => {
-                curPhase.music = e.target.value;
-                if (selectedPhaseIdx === 0) cfg.audio.music = e.target.value;
-            };
-            colPhase.querySelector('#ph-loop').oninput = e => {
-                const v = e.target.value.trim();
-                phaseAttacks.loop = (v === 'last' || isNaN(Number(v))) ? 'last' : Number(v);
-            };
-            colPhase.querySelector('#ph-anim').oninput = e => { curPhase.boss_anim = e.target.value; };
-
-            // Right Column: Turn Selector + Attack Timeline + Selected Attack Configurator
-            const colAttacks = document.createElement('div');
-            colAttacks.className = 'dtm-col';
-            colAttacks.innerHTML = `
-                <div class="dtm-sec-title">
-                    <span>TURN & ATTACK TIMELINE</span>
-                    <div style="display:flex; gap:4px;">
-                        <button class="dtm-btn" id="t1-add-turn">+ TURN</button>
-                        ${turns.length > 1 ? `<button class="dtm-btn danger" id="t1-del-turn">DEL T${selectedTurn}</button>` : ''}
-                    </div>
-                </div>
-                <div class="dtm-chip-row">
-                    ${turns.map(t => `<button class="dtm-chip ${t === selectedTurn ? 'active' : ''}" data-turn="${t}">TURN ${t}</button>`).join('')}
-                </div>
-                <div class="dtm-timeline" id="t1-atk-strip">
+                <div class="dtm-sec-title"><span>ATTACKS · TAP ONE TO EDIT IT</span></div>
+                <div class="ed-atk-list" id="ed-atk-list">
                     ${pool.map((fname, idx) => {
                         const m = cfg.attackMeta[fname.toLowerCase()] || {};
-                        const isSel = fname === selectedAttackFile;
-                        return `
-                            <div class="dtm-atk-card ${isSel ? 'active' : ''}" data-atk="${fname}">
-                                <div class="atk-name">#${idx + 1} ${fname}</div>
-                                <div class="atk-sub">DMG ${m.damage ?? 18} • ${m.duration ?? 480}t</div>
-                                <div class="atk-sub" style="color:${isSel ? '#ffff00' : '#00ff21'};">${isSel ? '▼ EDITING' : 'TAP TO CONFIG'}</div>
-                            </div>
-                        `;
+                        const sm = soulModeOf(m);
+                        return `<button type="button" class="ed-atk" data-atk="${kfEsc(fname)}">
+                            <span class="ed-atk-ico" style="--c:${SOUL_COLORS[sm]}">♥</span>
+                            <span class="ed-atk-txt"><b>${idx + 1}. ${kfEsc(fname)}</b><small>${sm.toUpperCase()} SOUL · DMG ${m.damage ?? 18} · ${m.duration ?? 480} TICKS</small></span>
+                            <span class="ed-atk-go">✎</span>
+                        </button>`;
                     }).join('')}
-                    <div class="dtm-atk-card" id="t1-add-atk-card" style="border-style:dashed; border-color:#00ff21; align-items:center; justify-content:center;">
-                        <div class="atk-name" style="color:#00ff21;">+ ADD ATTACK</div>
-                        <div class="atk-sub">GIF or Bullet Maker</div>
+                    <button type="button" class="ed-atk add" id="t1-add-atk-card">
+                        <span class="ed-atk-ico">＋</span>
+                        <span class="ed-atk-txt"><b>New attack</b><small>TAP TO OPEN THE ATTACK EDITOR</small></span>
+                    </button>
+                </div>
+                <details class="ed-details">
+                    <summary>PHASE ${curPhase.num} SETTINGS</summary>
+                    <div class="dtm-field">
+                        <label>Trigger</label>
+                        <input type="text" id="ph-trig" value="${kfEsc(curPhase.trigger || '')}" placeholder="${selectedPhaseIdx === 0 ? 'Auto-starts (Base)' : 'hp_below:50% / turn:3'}" ${selectedPhaseIdx === 0 ? 'disabled style="opacity:0.55;"' : ''}>
                     </div>
-                </div>
-                ${curMeta ? `
-                    <div style="background:#08080e; border:1px solid #444; padding:6px 8px; display:flex; flex-direction:column; gap:6px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center;">
-                            <span style="font-size:11px; color:#ffff00;">CONFIG: ${selectedAttackFile}</span>
-                            <div style="display:flex; gap:6px;">
-                                <button class="dtm-btn play" id="atk-open-bm">★ BULLET MAKER</button>
-                                <button class="dtm-btn danger" id="atk-remove">REMOVE</button>
-                            </div>
-                        </div>
-                        <div class="dtm-field">
-                            <label>File / Name</label>
-                            <input type="text" id="atk-fname" value="${selectedAttackFile}">
-                        </div>
-                        <div class="dtm-field">
-                            <label>Dmg / Ticks</label>
-                            <input type="number" id="atk-dmg" value="${curMeta.damage ?? 18}" title="Damage">
-                            <input type="number" id="atk-dur" value="${curMeta.duration ?? 480}" step="30" title="Duration in frames">
-                        </div>
-                        <div class="dtm-field">
-                            <label>Box W × H</label>
-                            <input type="number" id="atk-bw" value="${curMeta.boxW ?? cfg.arena.w}">
-                            <input type="number" id="atk-bh" value="${curMeta.boxH ?? cfg.arena.h}">
-                        </div>
-                        <div class="dtm-field">
-                            <label>Dialogue</label>
-                            <input type="text" id="atk-dlg" value="${curMeta.dialogue || ''}" placeholder="Optional pre-attack line...">
-                        </div>
-                        <div class="dtm-field">
-                            <label>Soul / Gravity</label>
-                            <select id="atk-soul" title="Soul mode for this attack">${SOUL_MODES.map(m => `<option value="${m}" ${soulModeOf(curMeta) === m ? 'selected' : ''}>${m.toUpperCase()}</option>`).join('')}</select>
-                            <select id="atk-grav" title="Gravity direction (blue soul only)">${Object.keys(GRAVITY_DIRS).map(g => `<option value="${g}" ${gravityOf(curMeta) === g ? 'selected' : ''}>${g}</option>`).join('')}</select>
-                        </div>
-                        ${soulModeOf(curMeta) === 'purple' ? `<div class="dtm-field">
-                            <label>Web Lines</label>
-                            <input type="number" id="atk-web" min="1" max="9" step="1" value="${webLinesOf(curMeta)}" title="Horizontal web lines (purple soul)">
-                        </div>` : ''}
+                    <div class="dtm-field"><label>Dialogue</label><input type="text" id="ph-dlg" value="${kfEsc(curPhase.dialogue || '')}" placeholder="Boss speech on phase start..."></div>
+                    <div class="dtm-field">
+                        <label>Music / Loop</label>
+                        <input type="text" id="ph-mus" value="${kfEsc(curPhase.music || '')}" placeholder="phase${curPhase.num}.ogg">
+                        <input type="text" id="ph-loop" value="${kfEsc(phaseAttacks.loop ?? 'last')}" style="max-width:62px;" title="Turn loop ('last' or turn #)">
                     </div>
-                ` : `
-                    <div style="display:flex; gap:8px; align-items:center; padding:6px; border:1px dashed #444;">
-                        <span style="font-size:11px; color:#aaa; flex:1;">No attacks in Turn ${selectedTurn} yet.</span>
-                        <button class="dtm-btn play" id="empty-open-bm">★ OPEN BULLET MAKER</button>
-                    </div>
-                `}
-            `;
+                    <div class="dtm-field"><label>Boss Anim</label><input type="text" id="ph-anim" value="${kfEsc(curPhase.boss_anim || '')}" placeholder="optional anim name"></div>
+                    ${cfg.phases.length > 1 ? `<button type="button" class="ed-pill danger" id="t1-del-ph">Remove phase</button>` : ''}
+                </details>
+            </div>
+        `;
+        cols.appendChild(col);
 
-            colAttacks.querySelectorAll('[data-turn]').forEach(b => {
-                b.onclick = () => {
-                    selectedTurn = Number(b.dataset.turn);
-                    selectedAttackFile = '';
-                    playSfx('menu_move');
-                    renderActiveTabDock();
-                };
-            });
-
-            colAttacks.querySelector('#t1-add-turn').onclick = () => {
-                const next = turns.length + 1;
-                phaseAttacks.turns[next] = [];
-                phaseAttacks.maxTurn = next;
-                selectedTurn = next;
-                selectedAttackFile = '';
-                playSfx('menu_select');
-                renderActiveTabDock();
-            };
-
-            const delTurnBtn = colAttacks.querySelector('#t1-del-turn');
-            if (delTurnBtn) {
-                delTurnBtn.onclick = () => {
-                    if (turns.length <= 1) return;
-                    const remaining = turns.filter(t => t !== selectedTurn);
-                    const reindexed = {};
-                    remaining.forEach((oldT, idx) => { reindexed[idx + 1] = phaseAttacks.turns[oldT] || []; });
-                    phaseAttacks.turns = reindexed;
-                    phaseAttacks.maxTurn = remaining.length;
-                    selectedTurn = Math.min(selectedTurn, remaining.length);
-                    selectedAttackFile = '';
-                    playSfx('menu_back');
-                    renderActiveTabDock();
-                };
-            }
-
-            colAttacks.querySelectorAll('[data-atk]').forEach(card => {
-                card.onclick = () => {
-                    selectedAttackFile = card.dataset.atk;
-                    playSfx('menu_move');
-                    renderActiveTabDock();
-                };
-            });
-
-            colAttacks.querySelector('#t1-add-atk-card').onclick = () => {
-                const base = `attack_p${curPhase.num}_t${selectedTurn}_${pool.length + 1}.gif`;
-                phaseAttacks.turns[selectedTurn] = phaseAttacks.turns[selectedTurn] || [];
-                phaseAttacks.turns[selectedTurn].push(base);
-                phaseAttacks.maxTurn = Math.max(phaseAttacks.maxTurn, selectedTurn);
-                cfg.attackMeta[base.toLowerCase()] = {
-                    file: base, damage: 18, duration: 480,
-                    boxW: cfg.arena.w || 180, boxH: cfg.arena.h || 150
-                };
-                selectedAttackFile = base;
-                playSfx('menu_select');
-                renderActiveTabDock();
-            };
-
-            if (curMeta) {
-                colAttacks.querySelector('#atk-open-bm').onclick = () => toggleBulletMaker(true);
-                colAttacks.querySelector('#atk-remove').onclick = () => {
-                    const list = phaseAttacks.turns[selectedTurn] || [];
-                    const idx = list.indexOf(selectedAttackFile);
-                    if (idx !== -1) list.splice(idx, 1);
-                    selectedAttackFile = list[0] || '';
-                    playSfx('menu_back');
-                    renderActiveTabDock();
-                };
-                colAttacks.querySelector('#atk-fname').onchange = e => {
-                    const nextName = e.target.value.trim();
-                    if (!nextName || nextName === selectedAttackFile) return;
-                    const list = phaseAttacks.turns[selectedTurn] || [];
-                    const idx = list.indexOf(selectedAttackFile);
-                    if (idx !== -1) list[idx] = nextName;
-                    cfg.attackMeta[nextName.toLowerCase()] = { ...curMeta, file: nextName };
-                    selectedAttackFile = nextName;
-                    renderActiveTabDock();
-                };
-                colAttacks.querySelector('#atk-dmg').oninput = e => { curMeta.damage = Number(e.target.value) || 18; };
-                colAttacks.querySelector('#atk-dur').oninput = e => { curMeta.duration = Number(e.target.value) || 480; };
-                colAttacks.querySelector('#atk-bw').oninput = e => {
-                    curMeta.boxW = Number(e.target.value) || 180;
-                    cfg.arena.w = curMeta.boxW;
-                    syncRuntimeToConfig();
-                };
-                colAttacks.querySelector('#atk-bh').oninput = e => {
-                    curMeta.boxH = Number(e.target.value) || 150;
-                    cfg.arena.h = curMeta.boxH;
-                    syncRuntimeToConfig();
-                };
-                colAttacks.querySelector('#atk-dlg').oninput = e => { curMeta.dialogue = e.target.value; };
-                colAttacks.querySelector('#atk-soul').onchange = e => {
-                    const wasPurple = soulModeOf(curMeta) === 'purple';
-                    curMeta.soulMode = e.target.value;
-                    if (wasPurple !== (e.target.value === 'purple')) renderTabDockBase();   // show / hide Web Lines
-                };
-                const webInput = colAttacks.querySelector('#atk-web');
-                if (webInput) webInput.oninput = e => { curMeta.webLines = webLinesOf({ webLines: e.target.value }); };
-                colAttacks.querySelector('#atk-grav').onchange = e => { curMeta.gravity = e.target.value; };
-            } else {
-                colAttacks.querySelector('#empty-open-bm').onclick = () => toggleBulletMaker(true);
-            }
-
-            expCols.appendChild(colPhase);
-            expCols.appendChild(colAttacks);
-        }
-
-        // --------------------------------------------------------------------
-        // TAB 2: PARTY & ENEMIES
-        // --------------------------------------------------------------------
-        else if (activePanelTab === 1) {
-            const cols = document.createElement('div');
-            cols.className = 'dtm-deck-cols';
-
-            cfg.party[selectedPartyId] = cfg.party[selectedPartyId] || {};
-            const p = cfg.party[selectedPartyId];
-
-            const col1 = document.createElement('div');
-            col1.className = 'dtm-col';
-            col1.innerHTML = `
-                <div class="dtm-sec-title"><span>PARTY STATS</span></div>
-                <div class="dtm-chip-row">
-                    ${['kris', 'susie', 'ralsei'].map(id => `<button class="dtm-chip ${id===selectedPartyId?'active':''}" data-pid="${id}">${id.toUpperCase()}</button>`).join('')}
-                </div>
-                <div class="dtm-field"><label>Max HP</label><input type="number" id="p-hp" value="${p.maxHp ?? 90}"></div>
-                <div class="dtm-field"><label>Attack</label><input type="number" id="p-atk" value="${p.power ?? 35}"></div>
-                <div class="dtm-field"><label>Def / Mag</label>
-                    <input type="number" id="p-def" value="${p.def ?? 0}" title="Defense">
-                    <input type="number" id="p-mag" value="${p.magic ?? 10}" title="Magic">
-                </div>
-            `;
-            col1.querySelectorAll('[data-pid]').forEach(b => b.onclick = () => { selectedPartyId = b.dataset.pid; renderActiveTabDock(); });
-            col1.querySelector('#p-hp').oninput = e => { p.maxHp = Number(e.target.value); syncRuntimeToConfig(); };
-            col1.querySelector('#p-atk').oninput = e => { p.power = Number(e.target.value); syncRuntimeToConfig(); };
-            col1.querySelector('#p-def').oninput = e => { p.def = Number(e.target.value); syncRuntimeToConfig(); };
-            col1.querySelector('#p-mag').oninput = e => { p.magic = Number(e.target.value); syncRuntimeToConfig(); };
-
-            if (selectedEnemyIdx >= cfg.enemies.length) selectedEnemyIdx = 0;
-            const en = cfg.enemies[selectedEnemyIdx];
-            const col2 = document.createElement('div');
-            col2.className = 'dtm-col';
-            col2.innerHTML = `
-                <div class="dtm-sec-title">
-                    <span>ENEMIES (DRAG ON STAGE)</span>
-                    <button class="dtm-btn" id="t2-add-en">+ ENEMY</button>
-                </div>
-                <div class="dtm-chip-row">
-                    ${cfg.enemies.map((e, idx) => `<button class="dtm-chip ${idx===selectedEnemyIdx?'active':''}" data-eidx="${idx}">${e.name}</button>`).join('')}
-                    ${cfg.enemies.length > 1 ? `<button class="dtm-btn danger" id="t2-del-en">DEL</button>` : ''}
-                </div>
-                ${en ? `
-                    <div class="dtm-field"><label>Name / HP</label>
-                        <input type="text" id="en-name" value="${en.name}">
-                        <input type="number" id="en-hp" value="${en.hp}" style="max-width:74px;">
-                    </div>
-                    <div class="dtm-field"><label>Sprite</label>
-                        <input type="text" id="en-spr" value="${en.sprite || ''}" placeholder="boss.gif / sheet.png">
-                        <input type="number" step="0.5" id="en-scl" value="${en.scale || 2}" style="max-width:56px;" title="Scale">
-                    </div>
-                    <div class="dtm-field"><label>ACTs</label>
-                        <input type="text" id="en-acts" value="${(en.acts || []).join(', ')}" placeholder="Check, Flatter">
-                    </div>
-                ` : ''}
-            `;
-            col2.querySelectorAll('[data-eidx]').forEach(b => b.onclick = () => { selectedEnemyIdx = Number(b.dataset.eidx); renderActiveTabDock(); });
-            col2.querySelector('#t2-add-en').onclick = () => {
-                cfg.enemies.push({
-                    name: 'Enemy ' + (cfg.enemies.length + 1), hp: 120, def: 0,
-                    x: 460, y: 50 + cfg.enemies.length * 60, scale: 2,
-                    sprite: '', frameW: 0, frameH: 0, fps: 8, anims: {},
-                    flavor: ['* A new foe draws near!'], acts: ['Check', 'Flatter'], canTire: true
-                });
-                selectedEnemyIdx = cfg.enemies.length - 1;
-                initBattle();
-                renderActiveTabDock();
-            };
-            if (col2.querySelector('#t2-del-en')) {
-                col2.querySelector('#t2-del-en').onclick = () => {
-                    cfg.enemies.splice(selectedEnemyIdx, 1);
-                    selectedEnemyIdx = 0;
-                    initBattle();
-                    renderActiveTabDock();
-                };
-            }
-            if (en) {
-                col2.querySelector('#en-name').oninput = e => { en.name = e.target.value; syncRuntimeToConfig(); };
-                col2.querySelector('#en-hp').oninput = e => { en.hp = Number(e.target.value); syncRuntimeToConfig(); };
-                col2.querySelector('#en-spr').onchange = e => { en.sprite = e.target.value.trim(); syncRuntimeToConfig(); };
-                col2.querySelector('#en-scl').oninput = e => { en.scale = Number(e.target.value) || 2; syncRuntimeToConfig(); };
-                col2.querySelector('#en-acts').oninput = e => {
-                    en.acts = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
-                    en.acts.forEach(a => {
-                        if (!cfg.acts[a.toLowerCase()]) cfg.acts[a.toLowerCase()] = { name: a, mercy: 50, tired: false, text: `* You used ${a}!` };
-                    });
-                    syncRuntimeToConfig();
-                };
-            }
-
-            cols.appendChild(col1);
-            cols.appendChild(col2);
-            dockDeck.appendChild(cols);
-        }
-
-        // --------------------------------------------------------------------
-        // TAB 3: FILE MANAGEMENT
-        // --------------------------------------------------------------------
-        else if (activePanelTab === 2) {
-            const cols = document.createElement('div');
-            cols.className = 'dtm-deck-cols';
-
-            const col1 = document.createElement('div');
-            col1.className = 'dtm-col';
-            col1.innerHTML = `
-                <div class="dtm-sec-title"><span>MOD ASSETS & STAGE</span></div>
-                <div class="dtm-field">
-                    <label>Load Files</label>
-                    <input type="file" id="t3-files" multiple>
-                </div>
-                <div class="dtm-field">
-                    <label>Background</label>
-                    <input type="text" id="t3-bg" value="${cfg.background || ''}" placeholder="bg.gif">
-                </div>
-                <div class="dtm-field">
-                    <label>Music</label>
-                    <input type="text" id="t3-mus" value="${cfg.audio.music || ''}" placeholder="theme.ogg">
-                </div>
-                <div style="margin-top:auto; display:flex; flex-direction:column; gap:6px;">
-                    <div id="t3-diff" style="min-height:14px; color:#ffff00; font-size:11px;"></div>
-                    <div style="display:flex; gap:6px;">
-                        <button class="dtm-btn" id="t3-zip" style="flex:1;">LEVEL .ZIP</button>
-                        <button class="dtm-btn" id="t3-analyze" style="flex:1;">DIFFICULTY</button>
-                        <button class="dtm-btn" id="t3-publish" style="flex:1;">PUBLISH</button>
-                    </div>
-                    <div style="display:flex; gap:6px;">
-                        <button class="dtm-btn play" id="t3-export" style="flex:1;">DOWNLOAD encounter.ini</button>
-                        <button class="dtm-btn" id="t3-restart">RESTART</button>
-                    </div>
-                </div>
-            `;
-            col1.querySelector('#t3-files').onchange = (ev) => {
-                for (const f of ev.target.files) modFiles.set(normalizeModPath(f.name), f);
-                assetCache.clear();
-                audioCache.clear();
-                playSfx('spare');
-                renderActiveTabDock();
-            };
-            col1.querySelector('#t3-bg').onchange = e => { cfg.background = e.target.value.trim(); setBattleBackground(cfg.background); };
-            col1.querySelector('#t3-mus').onchange = e => { cfg.audio.music = e.target.value.trim(); playMusic(cfg.audio.music, true); };
-            col1.querySelector('#t3-export').onclick = () => {
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(new Blob([serializeIni(cfg)], { type: 'text/plain' }));
-                a.download = 'encounter.ini';
-                a.click();
-            };
-            col1.querySelector('#t3-restart').onclick = () => { initBattle(); renderActiveTabDock(); };
-            const t3msg = col1.querySelector('#t3-diff');
-            const t3say = m => { t3msg.textContent = m; };
-            const t3err = err => t3say('ERROR: ' + String(err && err.message || err).toUpperCase());
-            col1.querySelector('#t3-zip').onclick = async () => {
-                try { t3say('PACKING...'); const r = await DFM.downloadZip(); t3say(`SAVED level.zip (${r.files} FILES, ${Math.ceil(r.blob.size / 1024)} KB)`); } catch (e) { t3err(e); }
-            };
-            col1.querySelector('#t3-analyze').onclick = async () => {
-                try {
-                    t3say('ANALYZING...');
-                    const r = await DFM.analyze(cfg);
-                    t3say(r.attacks.length ? `EST. DIFFICULTY: ${r.tier.label} (${r.score}/100, ${r.attacks.length} ATTACKS)` : r.note);
-                } catch (e) { t3err(e); }
-            };
-            col1.querySelector('#t3-publish').onclick = async () => {
-                try { const r = await DFM.publish(t3say); t3say('PUBLISHED' + (r && r.id ? ': ' + r.id : '!')); } catch (e) { t3err(e); }
-            };
-
-            const col2 = document.createElement('div');
-            col2.className = 'dtm-col';
-            col2.innerHTML = `
-                <div class="dtm-sec-title"><span>LIVE ENCOUNTER.INI (PASTE OR EDIT)</span></div>
-                <textarea id="t3-ini" style="flex:1; width:100%; background:#08080c; color:#0f0; border:2px solid #444; font-size:11px; resize:none;"></textarea>
-            `;
-            const ta = col2.querySelector('#t3-ini');
-            ta.value = serializeIni(cfg);
-            ta.onchange = () => {
-                loadedModConfig = parseEncounterIni(ta.value);
-                initBattle();
-                renderActiveTabDock();
-            };
-
-            cols.appendChild(col1);
-            cols.appendChild(col2);
-            dockDeck.appendChild(cols);
-        }
+        col.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => {
+            selectedPhaseIdx = Number(b.dataset.ph);
+            selectedTurn = 1; selectedAttackFile = '';
+            playSfx('menu_select'); renderActiveTabDock();
+        });
+        col.querySelector('#t1-add-ph').onclick = () => {
+            cfg.phases.push({ num: cfg.phases.length + 1, trigger: 'hp_below:50%', dialogue: '', music: '',
+                boss_anim: '', flavor: [], attacks: { turns: { 1: [] }, loop: 'last', maxTurn: 1 } });
+            selectedPhaseIdx = cfg.phases.length - 1;
+            selectedTurn = 1; selectedAttackFile = '';
+            playSfx('menu_select'); renderActiveTabDock();
+        };
+        col.querySelectorAll('[data-turn]').forEach(b => b.onclick = () => {
+            selectedTurn = Number(b.dataset.turn);
+            selectedAttackFile = '';
+            renderActiveTabDock();
+        });
+        col.querySelector('#t1-add-turn').onclick = () => {
+            const next = turns.length + 1;
+            phaseAttacks.turns[next] = [];
+            phaseAttacks.maxTurn = next;
+            selectedTurn = next; selectedAttackFile = '';
+            playSfx('menu_select'); renderActiveTabDock();
+        };
+        const delTurnBtn = col.querySelector('#t1-del-turn');
+        if (delTurnBtn) delTurnBtn.onclick = () => {
+            if (turns.length <= 1) return;
+            const remaining = turns.filter(t => t !== selectedTurn);
+            const reindexed = {};
+            remaining.forEach((oldT, idx) => { reindexed[idx + 1] = phaseAttacks.turns[oldT] || []; });
+            phaseAttacks.turns = reindexed;
+            phaseAttacks.maxTurn = remaining.length;
+            selectedTurn = Math.min(selectedTurn, remaining.length);
+            selectedAttackFile = '';
+            playSfx('menu_back'); renderActiveTabDock();
+        };
+        col.querySelectorAll('[data-atk]').forEach(card => card.onclick = () => {
+            selectedAttackFile = card.dataset.atk;
+            playSfx('menu_select');
+            toggleBulletMaker(true);
+        });
+        col.querySelector('#t1-add-atk-card').onclick = () => { edNewAttack(); };
+        col.querySelector('#t1-test-turn').onclick = () => {
+            const atk = selectedAttackFile || pool[0];
+            if (!atk) { kfToast('ADD AN ATTACK FIRST'); return; }
+            playtestSingleAttack(atk);
+        };
+        col.querySelector('#ph-trig').oninput = e => { curPhase.trigger = e.target.value; };
+        col.querySelector('#ph-dlg').oninput = e => { curPhase.dialogue = e.target.value; };
+        col.querySelector('#ph-mus').oninput = e => {
+            curPhase.music = e.target.value;
+            if (selectedPhaseIdx === 0) cfg.audio.music = e.target.value;
+        };
+        col.querySelector('#ph-loop').oninput = e => {
+            const v = e.target.value.trim();
+            phaseAttacks.loop = (v === 'last' || isNaN(Number(v))) ? 'last' : Number(v);
+        };
+        col.querySelector('#ph-anim').oninput = e => { curPhase.boss_anim = e.target.value; };
+        const delPh = col.querySelector('#t1-del-ph');
+        if (delPh) delPh.onclick = () => {
+            if (cfg.phases.length <= 1) return;
+            cfg.phases.splice(selectedPhaseIdx, 1);
+            cfg.phases.forEach((p, idx) => p.num = idx + 1);
+            cfg.attacks = cfg.phases[0].attacks;
+            selectedPhaseIdx = Math.max(0, selectedPhaseIdx - 1);
+            selectedTurn = 1; selectedAttackFile = '';
+            playSfx('menu_back'); renderActiveTabDock();
+        };
     }
+
 
     // --- Coordinate Helpers ---
     function screenToVirtual(clientX, clientY) {
@@ -7509,7 +7959,9 @@ Promise.all([
 
     // --- Canvas Pointer Interactions (Switch Party Panel Tabs / Paint / Drag Enemies) ---
     canvas.addEventListener('pointerdown', (e) => {
-        if (!window.__makerMode || e.button !== 0) return;
+        if (!window.__makerMode) return;
+        if (enemyPopOpen() && e.button !== 2) closeEnemyPop();
+        if (e.button !== 0) return;
         const pt = screenToVirtual(e.clientX, e.clientY);
 
         // 1. Arena bottom-right resize handle (larger 18px touch radius)
@@ -7522,6 +7974,8 @@ Promise.all([
 
         // 2. Keyframe stage: grab objects and path dots anywhere on screen, not only inside the box
         if (bm.open && bm.mode === 'keys' && kfStageDown(pt)) return;
+        // 2a. Visual editors: grab a platform, projectile or track wall straight on the stage
+        if (bm.open && (bm.mode === 'platforms' || bm.mode === 'targets' || bm.mode === 'track') && edStageDown(pt)) return;
 
         // 2b. Inside the bullet maker arena
         if (bm.open && pointInRect(pt.x, pt.y, arena.x, arena.y, arena.w, arena.h)) {
@@ -7535,44 +7989,17 @@ Promise.all([
             }
         }
 
-        // 3. The 3 party panel tabs
-        for (let i = 0; !studio() && i < PANEL_TABS.length; i++) {
-            const r = makerTabRect(i);
-            // on touch screens the whole raised tab height is the hit area, even while it is collapsed
-            const hit = isMobileMaker() ? { x: r.x, y: tabsBottom() - PANEL_FULL_H, w: r.w, h: PANEL_FULL_H } : r;
-            if (pointInRect(pt.x, pt.y, hit.x, hit.y, hit.w, hit.h)) {
-                if (i === 0) {          // Phases & Turns opens the studio
-                    if (deckFull) setDeckFull(false);
-                    playSfx('menu_select');
-                    openPanel(0);
-                    return;
-                }
-                if (i !== activePanelTab) {
-                    activePanelTab = i;
-                    if (i !== 0 && bm.open) {
-                        bm.open = false;
-                        bm.previewPlaying = false;
-                        ui.querySelector('#dtm-btn-bm').classList.remove('active');
-                    }
-                    playSfx('menu_move');
-                    renderActiveTabDock();
-                }
-                // Mobile: a single tap opens that tab's editor fullscreen
-                if (isMobileMaker()) {
-                    lastTabTap = { i: -1, t: 0 };
-                    renderActiveTabDock();
-                    setDeckFull(true);
-                    return;
-                }
-                // Double-click / double-tap the same tab header: raise its editor to fullscreen
-                const nowT = performance.now();
-                const isDouble = lastTabTap.i === i && nowT - lastTabTap.t < 350;
-                lastTabTap = { i, t: isDouble ? 0 : nowT };
-                if (isDouble) setDeckFull(true);
+        // 3. Party members on stage: click / tap = edit, drag = move
+        for (let i = party.length - 1; i >= 0; i--) {
+            const m = party[i];
+            const { x: px, y: fy } = partyPos(m, i);
+            if (pointInRect(pt.x, pt.y, px - 38, fy - 84, 76, 90)) {
+                dragTarget = { type: 'party', idx: i, id: m.id, startX: pt.x, startY: pt.y, origX: px, origY: fy, moved: false, downT: performance.now() };
+                startPartyHold(i);
+                playSfx('menu_select');
                 return;
             }
         }
-        lastTabTap = { i: -1, t: 0 };
 
         // 4. Drag Enemies on Stage
         for (let i = enemies.length - 1; i >= 0; i--) {
@@ -7581,13 +8008,34 @@ Promise.all([
             const w = en.asset ? en.asset.w * (en.scale || 2) : 44;
             const h = en.asset ? en.asset.h * (en.scale || 2) : 44;
             if (pointInRect(pt.x, pt.y, en.x - 6, en.y - 6, w + 12, h + 12)) {
-                dragTarget = { type: 'enemy', idx: i, startX: pt.x, startY: pt.y, origX: en.x, origY: en.y };
+                dragTarget = { type: 'enemy', idx: i, startX: pt.x, startY: pt.y, origX: en.x, origY: en.y, moved: false };
                 selectedEnemyIdx = i;
-                if (activePanelTab === 1) renderActiveTabDock();
+                startEnemyHold(i);
                 playSfx('menu_select');
                 return;
             }
         }
+    });
+
+    // Right-click an enemy on the stage: open its settings popup
+    canvas.addEventListener('contextmenu', (e) => {
+        if (!window.__makerMode) return;
+        e.preventDefault();
+        const pt = screenToVirtual(e.clientX, e.clientY);
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            const en = enemies[i];
+            if (en.spared) continue;
+            const w = en.asset ? en.asset.w * (en.scale || 2) : 44;
+            const h = en.asset ? en.asset.h * (en.scale || 2) : 44;
+            if (pointInRect(pt.x, pt.y, en.x - 6, en.y - 6, w + 12, h + 12)) { openEnemyPop(i); return; }
+        }
+        for (let i = party.length - 1; i >= 0; i--) {
+            const m = party[i];
+            const { x: px, y: fy } = partyPos(m, i);
+            if (pointInRect(pt.x, pt.y, px - 38, fy - 84, 76, 90)) { openPartyPop(i); return; }
+        }
+        closeEnemyPop();
+        closePartyPop();
     });
 
     window.addEventListener('pointermove', (e) => {
@@ -7596,17 +8044,57 @@ Promise.all([
         const cfg = ensureConfig();
         if (!dragTarget) return;
         if (dragTarget.type === 'kf-obj' || dragTarget.type === 'kf-key') { kfStageMove(pt); return; }
+        if (dragTarget.type === 'ed-platform' || dragTarget.type === 'ed-target' || dragTarget.type === 'ed-track') {
+            const relX = pt.x - arena.x, relY = pt.y - arena.y, d = dragTarget;
+            if (d.type === 'ed-platform') {
+                const p = bm.kf.modeData.blue.platforms[d.idx];
+                if (p) { p.x = Math.max(-600, Math.min(1200, Math.round(snapVal(relX - d.dx)))); p.y = Math.max(-600, Math.min(1200, Math.round(snapVal(relY - d.dy)))); }
+            } else if (d.type === 'ed-target') {
+                const t = bm.kf.modeData.yellow.targets[d.idx];
+                if (t) {
+                    // drag from the current pose; the change is applied to the frame-0 base position
+                    t.x = Math.max(-600, Math.min(1200, Math.round(snapVal(d.baseX + (relX - d.dx) - d.poseX))));
+                    t.y = Math.max(-600, Math.min(1200, Math.round(snapVal(d.baseY + (relY - d.dy) - d.poseY))));
+                    kfTargetsBake();
+                }
+            } else if (d.type === 'ed-track') {
+                const row = bm.kf.modeData.orange.rows[d.r], s = row && row.segments[d.si];
+                if (s) {
+                    s.x = Math.max(-1200, Math.min(2400, Math.round(snapVal(d.baseX + (relX - d.dx) - d.poseX))));
+                    row.y = Math.max(-600, Math.min(1200, Math.round(snapVal(d.baseY + (relY - d.dy) - d.poseY))));
+                    kfTrackBake();
+                }
+            }
+            return;
+        }
 
         if (dragTarget.type === 'emitter') {
             const em = bm.emitters[dragTarget.idx];
             em.x = Math.max(4, Math.min(arena.w - 4, snapVal(pt.x - arena.x)));
             em.y = Math.max(4, Math.min(arena.h - 4, snapVal(pt.y - arena.y)));
         } else if (dragTarget.type === 'enemy') {
+            if (!dragTarget.moved) {
+                if (Math.hypot(pt.x - dragTarget.startX, pt.y - dragTarget.startY) <= 4) return;
+                dragTarget.moved = true;
+                clearEnemyHold();
+            }
             const nx = snapVal(dragTarget.origX + (pt.x - dragTarget.startX));
             const ny = snapVal(dragTarget.origY + (pt.y - dragTarget.startY));
             enemies[dragTarget.idx].x = nx;
             enemies[dragTarget.idx].y = ny;
             if (cfg.enemies[dragTarget.idx]) { cfg.enemies[dragTarget.idx].x = nx; cfg.enemies[dragTarget.idx].y = ny; }
+        } else if (dragTarget.type === 'party') {
+            if (!dragTarget.moved) {
+                if (Math.hypot(pt.x - dragTarget.startX, pt.y - dragTarget.startY) <= 4) return;
+                dragTarget.moved = true;
+                clearPartyHold();
+            }
+            const nx = Math.max(8, Math.min(632, snapVal(dragTarget.origX + (pt.x - dragTarget.startX))));
+            const ny = Math.max(24, Math.min(352, snapVal(dragTarget.origY + (pt.y - dragTarget.startY))));
+            const m = party[dragTarget.idx];
+            if (m) { m.x = nx; m.y = ny; }
+            const pp = (cfg.party[dragTarget.id] = cfg.party[dragTarget.id] || {});
+            pp.x = nx; pp.y = ny;
         } else if (dragTarget.type === 'arena-br') {
             const dx = (pt.x - dragTarget.startX) * 2;
             const dy = (pt.y - dragTarget.startY) * 2;
@@ -7615,15 +8103,23 @@ Promise.all([
             targetArena.w = cfg.arena.w;
             targetArena.h = cfg.arena.h;
             snapArenaToTarget();
-            if (activePanelTab === 0 && !bm.open) renderActiveTabDock();
+            if (!bm.open) renderActiveTabDock();
         }
     });
 
     window.addEventListener('pointerup', () => {
-        const wasKf = dragTarget && String(dragTarget.type).startsWith('kf-');
+        clearEnemyHold();
+        clearPartyHold();
+        const d = dragTarget;
         dragTarget = null;
+        // a quick click / tap on a party member (no drag) opens its settings popup
+        if (d && d.type === 'party' && !d.moved && performance.now() - d.downT < 450) openPartyPop(d.idx);
+        const wasKf = d && String(d.type).startsWith('kf-');
+        const wasEd = d && String(d.type).startsWith('ed-');
         if (wasKf) { kfRenderTimeline(); kfRenderInspector(); }
+        if (wasEd) renderActiveTabDock();
     });
+    window.addEventListener('pointercancel', () => { clearEnemyHold(); clearPartyHold(); dragTarget = null; });
     window.addEventListener('keydown', (e) => {
         if (!window.__makerMode || !bm.open || bm.mode !== 'keys') return;
         const tag = (e.target && e.target.tagName) || '';
@@ -7691,7 +8187,7 @@ Promise.all([
             ctx.restore();
         }
 
-        if (bm.open && bm.mode === 'keys') drawKfStage();
+        if (bm.open && bm.mode !== 'math') drawKfStage();
 
         // Larger corner resize handle on the bullet box
         const hx = arena.x + arena.w, hy = arena.y + arena.h;
@@ -7701,14 +8197,24 @@ Promise.all([
         ctx.lineWidth = 1.5;
         ctx.strokeRect(hx - 7, hy - 7, 14, 14);
 
-        // Dashed outlines around draggable enemies
+        // Dashed outlines around draggable party members and enemies
+        party.forEach((m, i) => {
+            const { x: px, y: fy } = partyPos(m, i);
+            const picked = partyPopOpen() && paPopIdx === i;
+            ctx.strokeStyle = picked ? '#ffff00' : 'rgba(0, 255, 255, 0.45)';
+            ctx.setLineDash([3, 3]);
+            ctx.lineWidth = picked ? 3 : 1.5;
+            ctx.strokeRect(px - 36, fy - 82, 72, 86);
+            ctx.setLineDash([]);
+        });
         enemies.forEach((en, idx) => {
             if (en.spared) return;
             const w = en.asset ? en.asset.w * (en.scale || 2) : 40;
             const h = en.asset ? en.asset.h * (en.scale || 2) : 40;
-            ctx.strokeStyle = (activePanelTab === 1 && idx === selectedEnemyIdx) ? '#ffff00' : 'rgba(255, 255, 0, 0.45)';
+            const picked = enemyPopOpen() && enPopIdx === idx;
+            ctx.strokeStyle = picked ? '#ffff00' : 'rgba(255, 255, 0, 0.45)';
             ctx.setLineDash([3, 3]);
-            ctx.lineWidth = 1.5;
+            ctx.lineWidth = picked ? 3 : 1.5;
             ctx.strokeRect(en.x - 2, en.y - 2, w + 4, h + 4);
             ctx.setLineDash([]);
         });
@@ -7773,11 +8279,10 @@ Promise.all([
         ['kris', 'susie', 'ralsei'].forEach(id => {
             const p = cfg.party[id];
             if (!p) return;
+            const keys = ['name', 'maxHp', 'power', 'def', 'magic', 'x', 'y'];
+            if (!keys.some(k => p[k] !== undefined)) return;
             out.push(`\n[PARTY_${id.toUpperCase()}]`);
-            if (p.maxHp !== undefined) out.push(`maxHp = ${p.maxHp}`);
-            if (p.power !== undefined) out.push(`power = ${p.power}`);
-            if (p.def !== undefined) out.push(`def = ${p.def}`);
-            if (p.magic !== undefined) out.push(`magic = ${p.magic}`);
+            keys.forEach(k => { if (p[k] !== undefined) out.push(`${k} = ${p[k]}`); });
         });
         cfg.enemies.forEach(en => {
             out.push(`\n[ENEMY]\nname = ${en.name}\nhp = ${en.hp}\ndef = ${en.def || 0}\nx = ${en.x}\ny = ${en.y}\nscale = ${en.scale || 2}`);
@@ -8060,7 +8565,8 @@ Promise.all([
 
     function back() {
         if (editing) { stopEdit(); playSfx('menu_back'); return; }
-        const close = $q('#bm-close-panel') || $q('#t1-back-phases');   // leave the bullet maker / phase editor
+        if (window.__makerClosePopups && window.__makerClosePopups()) { playSfx('menu_back'); return; }   // close a popup first
+        const close = $q('#bm-close-panel');   // go back to the attack list / leave the editor
         if (close && close.getClientRects().length) { close.click(); return; }
         const ae = document.activeElement;
         if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) { ae.blur(); lastPos = center(ae.getBoundingClientRect()); }
