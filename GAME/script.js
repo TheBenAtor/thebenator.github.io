@@ -1871,7 +1871,7 @@ function loadSoulFxFile(file) {
     return rec;
 }
 const SOUL_FX = {};
-[['shine', 'shine_', 12], ['grazeRed', 'graze_red_', 4], ['grazeYellow', 'graze_yellow_', 4],
+[['grazeRed', 'graze_red_', 4], ['grazeYellow', 'graze_yellow_', 4],
  ['shotBig', 'shot_big_', 3], ['hit0', 'hit_0_', 4], ['hit1', 'hit_1_', 3], ['hit2', 'hit_2_', 4],
  ['dash', 'dash_', 3], ['trail', 'trail_', 4], ['shield', 'shield_', 4], ['shatter', 'shatter_', 7]
 ].forEach(([key, prefix, count]) => {
@@ -1895,7 +1895,7 @@ const sm = {
     webLines: 3, line: -1, pvx: 0, upPrev: false, downPrev: false,      // purple
     band: undefined,                                                    // fallback-bullet spawn clock
     shatterShards: [],                                                  // flying debris pieces from shattered blue objects
-    grazeT: 0, shine: 0, blockT: 0, hitFx: [], soulShatter: []          // sheet effect clocks and animations
+    grazeT: 0, blockT: 0, hitFx: [], soulShatter: []                   // sheet effect clocks and animations
 };
 
 function soulModeOf(meta) {
@@ -1957,7 +1957,7 @@ function resetSoulMode() {
     sm.line = -1; sm.pvx = 0; sm.upPrev = false; sm.downPrev = false;
     sm.band = undefined;
     sm.shatterShards = [];
-    sm.grazeT = 0; sm.shine = 0; sm.blockT = 0; sm.hitFx = []; sm.soulShatter = [];
+    sm.grazeT = 0; sm.blockT = 0; sm.hitFx = []; sm.soulShatter = [];
 }
 
 
@@ -3774,14 +3774,13 @@ function updateEnemyTurn() {
     // Grazing shortens the turn - but not while invulnerable or in the last 10 frames
     if (soulInvuln > 0 || enemyTurnTimer <= 10) grazing = false;
     if (grazing) {
-        if (!soulGrazing) { playSfx('graze'); enemyTurnTimer -= 1; if (sm.mode === 'red') sm.shine = 24; }
+        if (!soulGrazing) { playSfx('graze'); enemyTurnTimer -= 1; }
         else enemyTurnTimer -= 0.5;
         addTP(0.125);
-        sm.grazeT++;
-    } else {
-        sm.grazeT = 0;
+        sm.grazeT = 24;                                   // brightest graze frame while grazing
+    } else if (sm.grazeT > 0) {
+        sm.grazeT--;                                      // fade out after the graze ends
     }
-    if (sm.shine > 0) sm.shine--;
     soulGrazing = grazing;
 
     if (enemyTurnTimer <= 0) endEnemyTurn();
@@ -4521,7 +4520,7 @@ function drawDialogueArea() {
         const opts = menuOptions();
         opts.forEach((opt, i) => {
             const rowY = y + 32 + i * 24;
-            if (i === menu.index) drawHeart(34, rowY - 6, 5, '#ff0000');
+            if (i === menu.index) drawSoulIcon(34, rowY - 6, 13);
             ctx.fillStyle = opt.enabled === false ? '#666666'
                           : opt.enemy ? enemyNameColor(opt.enemy) : '#ffffff';
             ctx.fillText(`* ${opt.label}`, 48, rowY);
@@ -4711,6 +4710,19 @@ function drawSoulSprite(mode, x, y, angle) {
     ctx.restore();
 }
 
+// Red soul sprite used as a menu pointer / cursor icon (fallback: a drawn heart)
+function drawSoulIcon(x, y, size) {
+    const rec = soulSprites.red;
+    if (rec && rec.ok) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(rec.img, Math.round(x - size / 2), Math.round(y - size / 2), size, size);
+        ctx.restore();
+        return;
+    }
+    drawHeart(x, y + 1, size * 0.36, '#ff0000');
+}
+
 // Paints the destroyed pixels black again, but only those of the erasure's own colour (blue / green),
 // so a hole never hides a bullet that still hurts.
 function drawSoulErasures() {
@@ -4851,7 +4863,7 @@ function drawShatterShards() {
 function drawSoul() {
     drawSoulErasures();
     drawShatterShards();
-    if (soulGrazing && sm.mode !== 'green') {
+    if (sm.grazeT > 0 && sm.mode !== 'green') {
         const grazeFrames = sm.mode === 'red' ? SOUL_FX.grazeRed : sm.mode === 'yellow' ? SOUL_FX.grazeYellow : null;
         if (!(grazeFrames && drawSoulFx(grazeFrames[Math.min(3, Math.floor(sm.grazeT / 6))], soul.x, soul.y))) {
             ctx.strokeStyle = '#ffffff';
@@ -4914,10 +4926,6 @@ function drawSoul() {
             chargeRec = sm.charge >= SOUL_CHARGE_FRAMES ? SOUL_FX.charge_white : SOUL_FX.charge_dark;
         }
         if (!(chargeRec && drawSoulFx(chargeRec, soul.x, soul.y))) drawSoulSprite(sm.mode, soul.x, soul.y, soulSpriteAngle());
-    }
-    if (sm.mode === 'red' && sm.shine > 0) {
-        const idx = Math.min(11, Math.floor((24 - sm.shine) / 2));
-        drawSoulFx(SOUL_FX.shine[idx], soul.x, soul.y);
     }
     if (sm.mode === 'green') drawSoulShield();
 }
@@ -5514,7 +5522,7 @@ Promise.all([
     const playBadge = document.createElement('button');
     playBadge.className = 'dtm-btn play';
     Object.assign(playBadge.style, { position: 'fixed', top: '8px', left: '8px', zIndex: '2600' });
-    playBadge.innerHTML = '♥ EDIT [TAB]';
+    playBadge.innerHTML = `<img src="${SOUL_SPRITE_BASE}red.png" alt="" style="width:15px;height:15px;margin-right:4px;vertical-align:-3px;image-rendering:pixelated">EDIT [TAB]`;
     // (corner badge removed: EDIT MODE now lives in the pause menu; Tab / F2 still work)
 
     // Main UI Container
@@ -6181,7 +6189,7 @@ Promise.all([
             <div class="sub">For <b>${kfEsc(selectedAttackFile || 'this new attack')}</b> only. If the new soul cannot use what is on the board, the board is cleared.</div>
             <div class="ed-grid">${SOUL_MODES.map(m => `
                 <button type="button" class="ed-soul-opt ${m === cur ? 'on' : ''}" data-soul="${m}" style="--c:${SOUL_COLORS[m]}">
-                    <span class="glyph">♥<img src="${SOUL_SPRITE_BASE}${m}.png" alt="" onerror="this.remove()"></span>
+                    <span class="glyph"><img src="${SOUL_SPRITE_BASE}${m}.png" alt=""></span>
                     <span class="nm">${m.toUpperCase()}</span><span class="ds">${ED_SOUL_DESC[m] || ''}</span>
                 </button>`).join('')}</div>`, 'soul-pop', 'soul');
         edPop.querySelectorAll('[data-soul]').forEach(b => b.onclick = () => { closeEdPop(); applySoulMode(b.dataset.soul); });
@@ -6335,7 +6343,7 @@ Promise.all([
         side.innerHTML = `
             <div class="ed-sb-lbl">SOUL MODE</div>
             <button type="button" class="ed-sb-btn soul ${editing ? '' : 'dim'}" id="ed-soul-btn" style="--c:${SOUL_COLORS[opts.soul]}" title="${editing ? 'Pick the soul mode for this attack' : 'Open an attack to change its soul'}">
-                <span class="ico">♥<img src="${SOUL_SPRITE_BASE}${opts.soul}.png" alt="" onerror="this.remove()"></span>
+                <span class="ico"><img src="${SOUL_SPRITE_BASE}${opts.soul}.png" alt=""></span>
                 <span class="cap">${opts.soul.toUpperCase()}</span>
             </button>
             <div class="ed-sb-lbl">BACKGROUND</div>
@@ -6619,7 +6627,7 @@ Promise.all([
         else if (mode === 'targets') list.push(['●', 'PROJECTILE', '#4d6dff', act('projectile')]);
         else if (mode === 'track') list.push(['▬', 'TRACK', '#ff9900', act('track')]);
         else if (mode === 'math') list.push(['✦', 'SPAWNER', '#00ff21', act('spawner')]);
-        list.push(['♥', 'ENEMY', '#00ff77', act('enemy')]);
+        list.push([`<img src="${SOUL_SPRITE_BASE}red.png" alt="" style="width:16px;height:16px;vertical-align:-3px;image-rendering:pixelated">`, 'ENEMY', '#00ff77', act('enemy')]);
         return list;
     }
 
@@ -8040,7 +8048,7 @@ Promise.all([
                         const m = cfg.attackMeta[fname.toLowerCase()] || {};
                         const sm = soulModeOf(m);
                         return `<button type="button" class="ed-atk" data-atk="${kfEsc(fname)}">
-                            <span class="ed-atk-ico" style="--c:${SOUL_COLORS[sm]}">♥<img src="${SOUL_SPRITE_BASE}${sm}.png" alt="" onerror="this.remove()"></span>
+                            <span class="ed-atk-ico" style="--c:${SOUL_COLORS[sm]}"><img src="${SOUL_SPRITE_BASE}${sm}.png" alt=""></span>
                             <span class="ed-atk-txt"><b>${idx + 1}. ${kfEsc(fname)}</b><small>${sm.toUpperCase()} SOUL · DMG ${m.damage ?? 18} · ${m.duration ?? 480} TICKS</small></span>
                             <span class="ed-atk-go">✎</span>
                         </button>`;
@@ -8602,8 +8610,9 @@ Promise.all([
     const css = document.createElement('style');
     css.textContent = `
         #pad-cursor { position: fixed; left: 0; top: 0; z-index: 3000; pointer-events: none; display: none;
-            font: 34px/1 sans-serif; color: #ff0000; text-shadow: 0 0 2px #fff, 0 0 7px #000;
-            transform: translate(-50%, -50%); }
+            width: 28px; height: 28px; transform: translate(-50%, -50%);
+            filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 4px #000); }
+        #pad-cursor img { width: 28px; height: 28px; display: block; image-rendering: pixelated; }
         body.pad-cursor-on, body.pad-cursor-on * { cursor: none !important; }
         body.padnav #dtm-ui :focus { outline: 3px solid #ffff00 !important; outline-offset: 2px; }
         body.padnav #dtm-ui .pad-edit:focus { outline-color: #00ff21 !important; }
@@ -8671,7 +8680,7 @@ Promise.all([
     const cur = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
     const heart = document.createElement('div');
     heart.id = 'pad-cursor';
-    heart.textContent = '♥';
+    heart.innerHTML = `<img src="${SOUL_SPRITE_BASE}red.png" alt="">`;
     document.body.appendChild(heart);
 
     let navMode = 'mouse';            // 'cursor' (stick) | 'focus' (d-pad) | 'mouse'
@@ -9013,7 +9022,7 @@ Promise.all([
             ctx.strokeStyle = sel ? '#ffff00' : '#5a3000';
             ctx.lineWidth = 2;
             ctx.strokeRect(13, ry + 1, 514, rowH - 6);
-            if (sel) drawHeart(30, ry + 17, 7, '#ff0000');
+            if (sel) drawSoulIcon(30, ry + 17, 15);
             ctx.font = `bold 22px ${FONT_FAMILY}`;
             ctx.fillStyle = off ? '#666666' : (opt.enemy ? enemyNameColor(opt.enemy) : '#ffffff');
             ctx.fillText(opt.label, 48, ry + 26);
@@ -9797,7 +9806,7 @@ const DFM = (function () {
         ctx.strokeStyle = o.disabled ? '#333' : sel ? '#ffff00' : (o.border || '#d16000');
         ctx.lineWidth = 3; ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
         text(label, x + w / 2, y + h / 2 + size * 0.35, size, o.disabled ? '#555' : sel ? '#ffff00' : (o.color || '#ff9900'), 'center');
-        if (sel) drawHeart(x - 16, y + h / 2, 6, '#ff0000');
+        if (sel) drawSoulIcon(x - 16, y + h / 2, 14);
     }
     function bouncyText(str, cx, y, size, fill, shadow, amp, phaseStep, bounce) {
         setFont(size);
@@ -9915,7 +9924,7 @@ const DFM = (function () {
         reg(x, y, w, h, r.onTap, i);
         ctx.fillStyle = sel ? '#1a1000' : '#080808'; ctx.fillRect(x, y, w, h);
         ctx.strokeStyle = sel ? '#ffff00' : '#2a2a2a'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
-        if (sel) drawHeart(x + 14, y + h / 2, 5, '#ff0000');
+        if (sel) drawSoulIcon(x + 14, y + h / 2, 12);
         const tx = x + 30, right = x + w - 12;
         if (r.level) {
             const lv = r.level, tierW = 84, tierX = right - 62 - tierW;
