@@ -2056,7 +2056,7 @@ function initBattle() {
         { name: 'Revive Mint', heal: 90, count: 1 }
     ];
 
-    tensionPoints = 16;
+    tensionPoints = 0;
     tpApparent = tpCurrent = tensionPoints;
     tpChangeTimer = 15;
     tpSelect = 0; tpSelectTimer = 0;
