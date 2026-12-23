@@ -1830,6 +1830,8 @@ const SOUL_SHIELD_DIST = 13, SOUL_SHIELD_HALF = 15, SOUL_SHIELD_REACH = 20;
 const SOUL_SHOT_SPEED = 5, SOUL_SHOT_COOLDOWN = 10, SOUL_ERASE_R = 11, SOUL_ERASE_LIFE = 24;
 const SOUL_CHARGE_FRAMES = 35, SOUL_BIG_ERASE_R = 20, SOUL_MAX_SHOTS = 3;     // yellow: hold >= 35 frames for a Big Shot
 const SOUL_DASH_FRAMES = 12, SOUL_DASH_CD = 28, SOUL_DASH_SPEED = 8, SOUL_DASH_REACH = 12, SOUL_DASH_HOME = 0.4;   // orange
+const SOUL_DASH_WALL_SPEED = 2.5;  // px per tick the attack walls (and dash ghosts) move at normal speed
+const SOUL_GHOST_EVERY = 3, SOUL_GHOST_LIFE = 18;      // orange dash ghost trail: spawn every N ticks, fade over N ticks
 const SOUL_PARRY_TP = 4, SOUL_PARRY_INVULN = 20;
 const SOUL_ORANGE_CHARGE_FRAMES = 30;                                           // orange: hold >= 30 frames for charged dash
 const GREEN_BULLET_HEAL = 10;                                                  // green bullet pixels heal this much
@@ -1883,7 +1885,7 @@ function loadSoulFxFile(file) {
 const SOUL_FX = {};
 [['grazeRed', 'graze_red_', 4], ['grazeYellow', 'graze_yellow_', 4],
  ['shotBig', 'shot_big_', 3], ['hit0', 'hit_0_', 4], ['hit1', 'hit_1_', 3], ['hit2', 'hit_2_', 4],
- ['dash', 'dash_', 3], ['trail', 'trail_', 4], ['shield', 'shield_', 4], ['shatter', 'shatter_', 7]
+ ['trail', 'trail_', 4], ['shield', 'shield_', 4], ['shatter', 'shatter_', 7]
 ].forEach(([key, prefix, count]) => {
     SOUL_FX[key] = Array.from({ length: count }, (_, i) => loadSoulFxFile(prefix + i));
 });
@@ -1902,6 +1904,7 @@ const sm = {
     green8Way: false,                                                   // green: 8-way shield + octagonal arena
     charge: 0,                                                          // yellow: frames Z has been held
     dashTimer: 0, dashCd: 0, dashing: false, dashCharged: false, orangeCharge: 0, parryCd: 0, // orange
+    dashGhosts: [], dashGhostTick: 0,                                  // orange dash ghost trail
     webLines: 3, line: -1, pvx: 0, upPrev: false, downPrev: false,      // purple
     band: undefined,                                                    // fallback-bullet spawn clock
     shatterShards: [],                                                  // flying debris pieces from shattered blue objects
@@ -1963,6 +1966,7 @@ function resetSoulMode() {
     sm.shots = []; sm.cd = 0; sm.erasures = [];
     sm.charge = 0;
     sm.dashTimer = 0; sm.dashCd = 0; sm.dashing = false; sm.dashCharged = false; sm.orangeCharge = 0; sm.parryCd = 0;
+    sm.dashGhosts = []; sm.dashGhostTick = 0;
     sm.webLines = activeAttack ? activeAttack.webLines || 3 : 3;
     sm.line = -1; sm.pvx = 0; sm.upPrev = false; sm.downPrev = false;
     sm.band = undefined;
@@ -3727,6 +3731,25 @@ function updateSoulExit() {
     }
 }
 
+// Orange dash aftereffect: ghosts of the soul's past positions, drifting backwards at the speed of the walls
+function updateDashGhosts(dashMult) {
+    if (sm.mode !== 'orange') { if (sm.dashGhosts.length) sm.dashGhosts.length = 0; return; }
+    for (let i = sm.dashGhosts.length - 1; i >= 0; i--) {
+        const g = sm.dashGhosts[i];
+        g.x -= SOUL_DASH_WALL_SPEED * dashMult;      // walls rush left during the dash, so past positions do too
+        if (--g.life <= 0) sm.dashGhosts.splice(i, 1);
+    }
+    if (!sm.dashing) { sm.dashGhostTick = 0; return; }
+    if (sm.dashGhostTick++ % SOUL_GHOST_EVERY !== 0) return;
+    const n = sm.dashGhosts.length;
+    sm.dashGhosts.push({
+        x: soul.x - 6, y: soul.y,                     // just behind the soul, so the newest ghost does not peek out of it
+        life: SOUL_GHOST_LIFE, max: SOUL_GHOST_LIFE,
+        frame: sm.dashCharged ? (n % 2 ? 1 : 3) : (n % 2 ? 1 : 0)   // white silhouettes from the soul sheet (big ones when charged)
+    });
+    if (sm.dashGhosts.length > 16) sm.dashGhosts.shift();
+}
+
 function updateEnemyTurn() {
     if (soulIntro > 0) { updateSoulIntro(); return; }
     if (soulExit > 0) { updateSoulExit(); return; }
@@ -3734,6 +3757,7 @@ function updateEnemyTurn() {
     enemyTurnTimer -= dashMult;
 
     moveSoul();
+    updateDashGhosts(dashMult);
     updateSoulShots();
     if (sm.flash > 0) { sm.flash--; sm.blockT++; } else sm.blockT = 0;
     if (sm.parryCd > 0) sm.parryCd--;
@@ -5006,28 +5030,21 @@ function drawSoul() {
         ctx.fillStyle = gr;
         ctx.beginPath(); ctx.arc(soul.x, soul.y, rad, 0, Math.PI * 2); ctx.fill();
     }
-    if (sm.mode === 'orange' && sm.dashing) {                           // dash trail
-        const total = sm.dashCharged ? Math.round(SOUL_DASH_FRAMES * 1.6) : SOUL_DASH_FRAMES;
-        const prog = Math.max(0, sm.dashTimer) / total;
+    if (sm.mode === 'orange' && sm.dashGhosts.length) {                 // dash aftereffect: ghost trail of past positions
+        const inBox = !(activeAttack && activeAttack.freeSoul);
         ctx.save();
-        const dashRec = SOUL_FX.dash[prog > 0.65 ? 0 : prog > 0.33 ? 1 : 2];
-        if (dashRec && dashRec.ok) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.globalAlpha = 0.95;
-            ctx.drawImage(dashRec.img, Math.round(soul.x + 8 - dashRec.img.naturalWidth), Math.round(soul.y - dashRec.img.naturalHeight / 2));
-        } else {
-            for (let k = 3; k >= 1; k--) {
-                ctx.globalAlpha = 0.18 * (4 - k);
-                drawSoulSprite('orange', soul.x - k * 6, soul.y, 0);
-            }
-            ctx.globalAlpha = 1;
+        if (inBox) {
+            ctx.beginPath();
+            ctx.rect(arena.x + 1, arena.y + 1, arena.w - 2, arena.h - 2);
+            ctx.clip();
         }
-        if (sm.dashCharged) {                                           // charged dash: white/black outline afterimages
-            for (let k = 3; k >= 1; k--) {
-                ctx.globalAlpha = 0.45 * (4 - k);
-                drawSoulFx(SOUL_FX.trail[k], soul.x - k * 8, soul.y);
-            }
-        }
+        ctx.imageSmoothingEnabled = false;
+        sm.dashGhosts.forEach(g => {
+            const rec = SOUL_FX.trail[g.frame];
+            if (!rec || !rec.ok) return;
+            ctx.globalAlpha = Math.max(0, Math.min(1, g.life / g.max)) * 0.85;
+            ctx.drawImage(rec.img, Math.round(g.x - rec.img.naturalWidth / 2), Math.round(g.y - rec.img.naturalHeight / 2));
+        });
         ctx.restore();
     }
     if (soulInvuln <= 0 || soulInvuln % 16 < 8) {
