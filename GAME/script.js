@@ -9955,7 +9955,8 @@ const DFM = (function () {
     logo.img.src = ASSET_BASE + 'DFM.png';
 
     // Title screen splash texts: Deltarune lore, community shout-outs and meta jokes. One is picked at random each visit.
-    const TITLE_SPLASHES = [
+    // Community members can add their own lines in GAME/ASSETS/splashes.ini; this list is the fallback if that file can't load.
+    const TITLE_SPLASHES_BUILTIN = [
         // lore
         "WELCOME TO THE DARK WORLD!",
         "KRIS, WHERE ARE WE?!",
@@ -10022,6 +10023,27 @@ const DFM = (function () {
         "PRESS X TO SLOW THE SOUL",
         "THIS BOX IS SMALLER THAN IT LOOKS"
     ];
+    let titleSplashes = TITLE_SPLASHES_BUILTIN.slice();
+
+    // Reads "N = TEXT" lines from the [SPLASHES] INI (lines starting with ; or # are comments)
+    function parseSplashIni(text) {
+        const out = [];
+        String(text || '').split(/\r?\n/).forEach(line => {
+            const s = line.trim();
+            if (!s || s[0] === ';' || s[0] === '#' || s[0] === '[') return;
+            const eq = s.indexOf('=');
+            const val = (eq >= 0 ? s.slice(eq + 1) : s).trim().replace(/^"(.*)"$/, '$1');
+            if (val) out.push(val);
+        });
+        return out;
+    }
+    fetch(ASSET_BASE + 'splashes.ini')
+        .then(res => res.ok ? res.text() : '')
+        .then(text => {
+            const list = [...new Set(parseSplashIni(text))];
+            if (list.length) titleSplashes = list;
+        })
+        .catch(() => { /* keep the built-in list */ });
 
     function drawTitle() {
         const ex = ui.exit, p = ex ? Math.min(1, ex.t / 24) : 0;
@@ -10044,7 +10066,7 @@ const DFM = (function () {
             bouncyText('FIGHT MAKER', W / 2, 106, 24, '#4de1ff', '#0b2f8a', 2, 0.7, bounce);
         }
         // splash text: slanted yellow line next to the logo (steady: no pulsing)
-        const splash = TITLE_SPLASHES[ui.splashIdx || 0] || '';
+        const splash = ui.splashText || '';
         if (splash) {
             ctx.save();
             ctx.translate(W / 2 + 252, 62 - bounce * 0.5);
@@ -10202,7 +10224,7 @@ const DFM = (function () {
         ctx.translate(offsetX, offsetY);
         ctx.scale(scale, scale);
         if (ui.scene === 'title') {
-            if (!ui.splashOn) { ui.splashOn = true; ui.splashIdx = Math.floor(Math.random() * TITLE_SPLASHES.length); }
+            if (!ui.splashOn) { ui.splashOn = true; ui.splashText = titleSplashes[Math.floor(Math.random() * titleSplashes.length)] || ''; }
             drawTitle();
         } else {
             ui.splashOn = false;
