@@ -1862,6 +1862,30 @@ SOUL_MODES.forEach(mode => {
     soulSprites[mode] = rec;
 });
 
+// Battle effect frames cut from GAME/ASSETS/soul/sheet.png (stored in GAME/ASSETS/soul/fx/)
+function loadSoulFxFile(file) {
+    const rec = { img: new Image(), ok: false };
+    rec.img.onload = () => { rec.ok = true; };
+    rec.img.onerror = () => console.warn('Could not load soul fx:', SOUL_SPRITE_BASE + 'fx/' + file + '.png');
+    rec.img.src = SOUL_SPRITE_BASE + 'fx/' + file + '.png';
+    return rec;
+}
+const SOUL_FX = {};
+[['shine', 'shine_', 12], ['grazeRed', 'graze_red_', 4], ['grazeYellow', 'graze_yellow_', 4],
+ ['shotBig', 'shot_big_', 3], ['hit0', 'hit_0_', 4], ['hit1', 'hit_1_', 3], ['hit2', 'hit_2_', 4],
+ ['dash', 'dash_', 3], ['trail', 'trail_', 4], ['shield', 'shield_', 4], ['shatter', 'shatter_', 7]
+].forEach(([key, prefix, count]) => {
+    SOUL_FX[key] = Array.from({ length: count }, (_, i) => loadSoulFxFile(prefix + i));
+});
+['charge_dark', 'charge_white', 'shot_small'].forEach(key => { SOUL_FX[key] = loadSoulFxFile(key); });
+
+function drawSoulFx(rec, x, y) {
+    if (!rec || !rec.ok) return false;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(rec.img, Math.round(x - rec.img.naturalWidth / 2), Math.round(y - rec.img.naturalHeight / 2));
+    return true;
+}
+
 // Per-attack soul state; reset in resetSoulMode() at the start of every enemy turn
 const sm = {
     mode: 'red', gravity: 'down', fv: 0, ground: false, face: [1, 0], shield: 'up', flash: 0, shots: [], cd: 0, erasures: [],
@@ -1870,7 +1894,8 @@ const sm = {
     dashTimer: 0, dashCd: 0, dashing: false, dashCharged: false, orangeCharge: 0, parryCd: 0, // orange
     webLines: 3, line: -1, pvx: 0, upPrev: false, downPrev: false,      // purple
     band: undefined,                                                    // fallback-bullet spawn clock
-    shatterShards: []                                                   // flying debris pieces from shattered blue objects
+    shatterShards: [],                                                  // flying debris pieces from shattered blue objects
+    grazeT: 0, shine: 0, blockT: 0, hitFx: [], soulShatter: []          // sheet effect clocks and animations
 };
 
 function soulModeOf(meta) {
@@ -1932,6 +1957,7 @@ function resetSoulMode() {
     sm.line = -1; sm.pvx = 0; sm.upPrev = false; sm.downPrev = false;
     sm.band = undefined;
     sm.shatterShards = [];
+    sm.grazeT = 0; sm.shine = 0; sm.blockT = 0; sm.hitFx = []; sm.soulShatter = [];
 }
 
 
@@ -3519,10 +3545,10 @@ function updateSoulShots() {
         sm.charge = Math.min(sm.charge + 1, SOUL_CHARGE_FRAMES + 30);
     } else if (sm.charge > 0) {
         if (sm.charge >= SOUL_CHARGE_FRAMES) {
-            sm.shots.push({ x: soul.x + 10, y: soul.y, vx: SOUL_SHOT_SPEED, big: true });
+            sm.shots.push({ x: soul.x + 10, y: soul.y, vx: SOUL_SHOT_SPEED, big: true, age: 0 });
             sm.cd = SOUL_SHOT_COOLDOWN;
         } else if (sm.cd <= 0 && sm.shots.length < SOUL_MAX_SHOTS) {
-            sm.shots.push({ x: soul.x + 8, y: soul.y, vx: SOUL_SHOT_SPEED, big: false });
+            sm.shots.push({ x: soul.x + 8, y: soul.y, vx: SOUL_SHOT_SPEED, big: false, age: 0 });
             sm.cd = SOUL_SHOT_COOLDOWN;
         }
         sm.charge = 0;
@@ -3530,6 +3556,7 @@ function updateSoulShots() {
     for (let i = sm.shots.length - 1; i >= 0; i--) {
         const s = sm.shots[i];
         s.x += s.vx;
+        s.age++;
         if (s.x > area.x + area.w + 12) sm.shots.splice(i, 1);
     }
 }
@@ -3610,6 +3637,8 @@ function shotsVsHitCanvas(area) {
         }
         if (!found) continue;
         shatterBlueObject({ x: rx + (s.big ? 6 : 4), y: ry }, area);
+        sm.hitFx.push({ x: s.x + (s.big ? 6 : 4), y: s.y, kind: s.big ? 'hit2' : 'hit0', t: 0 });
+        if (sm.hitFx.length > 24) sm.hitFx.shift();
         if (!s.big) sm.shots.splice(i, 1);
     }
 }
@@ -3621,6 +3650,8 @@ function shotsVsBullets() {
         const j = bullets.findIndex(b => b.blue && Math.hypot(b.x - (s.x + 4), b.y - s.y) < b.size + (s.big ? 10 : 5));
         if (j < 0) continue;
         spawnPerfectStars(bullets[j].x, bullets[j].y);
+        sm.hitFx.push({ x: s.x + (s.big ? 6 : 4), y: s.y, kind: s.big ? 'hit2' : 'hit0', t: 0 });
+        if (sm.hitFx.length > 24) sm.hitFx.shift();
         bullets.splice(j, 1);
         if (!s.big) sm.shots.splice(i, 1);
     }
@@ -3632,7 +3663,7 @@ function updateEnemyTurn() {
 
     moveSoul();
     updateSoulShots();
-    if (sm.flash > 0) sm.flash--;
+    if (sm.flash > 0) { sm.flash--; sm.blockT++; } else sm.blockT = 0;
     if (sm.parryCd > 0) sm.parryCd--;
     for (let i = sm.shatterShards.length - 1; i >= 0; i--) {
         const sh = sm.shatterShards[i];
@@ -3743,10 +3774,14 @@ function updateEnemyTurn() {
     // Grazing shortens the turn - but not while invulnerable or in the last 10 frames
     if (soulInvuln > 0 || enemyTurnTimer <= 10) grazing = false;
     if (grazing) {
-        if (!soulGrazing) { playSfx('graze'); enemyTurnTimer -= 1; }
+        if (!soulGrazing) { playSfx('graze'); enemyTurnTimer -= 1; if (sm.mode === 'red') sm.shine = 24; }
         else enemyTurnTimer -= 0.5;
         addTP(0.125);
+        sm.grazeT++;
+    } else {
+        sm.grazeT = 0;
     }
+    if (sm.shine > 0) sm.shine--;
     soulGrazing = grazing;
 
     if (enemyTurnTimer <= 0) endEnemyTurn();
@@ -3780,6 +3815,7 @@ function damageParty(preferred, baseDamage = 18) {
     if (consciousParty().length === 0) {
         stopMusic();
         playSfx('gameover');
+        spawnSoulShatter(soul.x, soul.y);
         currentState = STATES.GAME_OVER;
         bullets = [];
         flavorText = (loadedModConfig && loadedModConfig.gameOverText)
@@ -4240,7 +4276,21 @@ function drawPopups() {
 }
 
 // --- Update loop ---
+function updateSoulFx() {
+    for (let i = sm.hitFx.length - 1; i >= 0; i--) {
+        const fx = sm.hitFx[i];
+        fx.t++;
+        if (fx.t >= SOUL_FX[fx.kind].length * 3) sm.hitFx.splice(i, 1);
+    }
+    for (let i = sm.soulShatter.length - 1; i >= 0; i--) {
+        const p = sm.soulShatter[i];
+        p.x += p.vx; p.y += p.vy; p.vy += 0.18; p.rot += p.vrot;
+        if (--p.life <= 0) sm.soulShatter.splice(i, 1);
+    }
+}
+
 function update() {
+    updateSoulFx();
     updateBackground();
     updateParticles();
     updateAnimations();
@@ -4698,34 +4748,88 @@ function drawSoulErasures() {
     ctx.putImageData(img, dx0, dy0);
 }
 
+function spawnSoulShatter(cx, cy) {
+    // 3 big pieces + 4 small bits, laid out like the broken heart on the sheet
+    const pieces = [
+        [0, -4, -5, -1.3, -2.6, -0.05],
+        [1, 3, -4, 0.4, -2.9, 0.04],
+        [2, 7, -3, 1.7, -2.0, 0.07],
+        [3, -6, 4, -1.5, 0.1, -0.12],
+        [4, -1, 7, -0.4, 0.8, 0.1],
+        [5, 4, 5, 0.8, 0.4, -0.1],
+        [6, 9, 6, 1.8, -0.2, 0.14]
+    ];
+    sm.soulShatter = pieces.map(([frame, ox, oy, vx, vy, vrot]) => ({
+        frame, x: cx + ox, y: cy + oy, vx, vy, rot: ((frame * 37) % 13 - 6) * 0.08, vrot,
+        life: 52 + ((frame * 13) % 16)
+    }));
+}
+
+function drawSoulShatter() {
+    if (!sm.soulShatter.length) return;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    sm.soulShatter.forEach(p => {
+        const rec = SOUL_FX.shatter[p.frame];
+        if (!rec || !rec.ok) return;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, p.life / 14));
+        ctx.translate(Math.round(p.x), Math.round(p.y));
+        ctx.rotate(p.rot);
+        ctx.drawImage(rec.img, -rec.img.naturalWidth / 2, -rec.img.naturalHeight / 2);
+        ctx.restore();
+    });
+    ctx.restore();
+}
+
 function drawSoulShield() {
     const d = SHIELD_DIRS[sm.shield];
+    const rec = SOUL_FX.shield[sm.flash > 0 ? 1 + (Math.floor(sm.blockT / 2) % 3) : 0];
     ctx.save();
     ctx.translate(Math.round(soul.x + d[0] * SOUL_SHIELD_DIST), Math.round(soul.y + d[1] * SOUL_SHIELD_DIST));
     ctx.rotate(Math.atan2(d[1], d[0]));
-    ctx.fillStyle = sm.flash > 0 ? '#ffffff' : '#00ff00';
-    ctx.fillRect(-1, -SOUL_SHIELD_HALF + 1, 3, SOUL_SHIELD_HALF * 2 - 2);
-    ctx.fillStyle = sm.flash > 0 ? '#b0ffb0' : '#008800';
-    ctx.fillRect(-2, -SOUL_SHIELD_HALF + 3, 1, SOUL_SHIELD_HALF * 2 - 6);
+    if (rec && rec.ok) {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(rec.img, 0, 0, 20, 64, -9, -16, 10, 32);   // half size: 32 px bar matches the shield reach
+    } else {
+        ctx.fillStyle = sm.flash > 0 ? '#ffffff' : '#00ff00';
+        ctx.fillRect(-1, -SOUL_SHIELD_HALF + 1, 3, SOUL_SHIELD_HALF * 2 - 2);
+        ctx.fillStyle = sm.flash > 0 ? '#b0ffb0' : '#008800';
+        ctx.fillRect(-2, -SOUL_SHIELD_HALF + 3, 1, SOUL_SHIELD_HALF * 2 - 6);
+    }
     ctx.restore();
 }
 
 function drawSoulShots() {
+    ctx.imageSmoothingEnabled = false;
     sm.shots.forEach(s => {
         const x = Math.round(s.x), y = Math.round(s.y);
         if (s.big) {
-            ctx.fillStyle = 'rgba(255, 255, 0, 0.35)';
-            ctx.fillRect(x - 20, y - 4, 14, 8);                       // trail
-            ctx.fillStyle = '#ffff00';
-            ctx.beginPath(); ctx.ellipse(x, y, 10, 8, 0, 0, Math.PI * 2); ctx.fill();
-            ctx.fillStyle = '#ffffff';
-            ctx.beginPath(); ctx.ellipse(x + 1, y, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
+            const rec = (s.age < 4 ? SOUL_FX.shotBig[0] : SOUL_FX.shotBig[1]);
+            if (rec && rec.ok) {
+                ctx.drawImage(rec.img, x - Math.round(rec.img.naturalWidth * 0.69), y - Math.round(rec.img.naturalHeight / 2));
+            } else {
+                ctx.fillStyle = 'rgba(255, 255, 0, 0.35)';
+                ctx.fillRect(x - 20, y - 4, 14, 8);                       // trail
+                ctx.fillStyle = '#ffff00';
+                ctx.beginPath(); ctx.ellipse(x, y, 10, 8, 0, 0, Math.PI * 2); ctx.fill();
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath(); ctx.ellipse(x + 1, y, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
+            }
         } else {
-            ctx.fillStyle = '#ffff00';
-            ctx.fillRect(x - 5, y - 2, 10, 4);
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(x - 4, y - 1, 7, 2);
+            const rec = SOUL_FX.shot_small;
+            if (rec && rec.ok) ctx.drawImage(rec.img, x - 18, y - 4);
+            else {
+                ctx.fillStyle = '#ffff00';
+                ctx.fillRect(x - 5, y - 2, 10, 4);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(x - 4, y - 1, 7, 2);
+            }
         }
+    });
+    sm.hitFx.forEach(fx => {
+        const frames = SOUL_FX[fx.kind];
+        drawSoulFx(frames[Math.min(frames.length - 1, Math.floor(fx.t / 3))], fx.x, fx.y);
     });
 }
 
@@ -4748,11 +4852,14 @@ function drawSoul() {
     drawSoulErasures();
     drawShatterShards();
     if (soulGrazing && sm.mode !== 'green') {
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(soul.x, soul.y, 13, 0, Math.PI * 2);
-        ctx.stroke();
+        const grazeFrames = sm.mode === 'red' ? SOUL_FX.grazeRed : sm.mode === 'yellow' ? SOUL_FX.grazeYellow : null;
+        if (!(grazeFrames && drawSoulFx(grazeFrames[Math.min(3, Math.floor(sm.grazeT / 6))], soul.x, soul.y))) {
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(soul.x, soul.y, 13, 0, Math.PI * 2);
+            ctx.stroke();
+        }
     }
     if (sm.mode === 'yellow') {
         drawSoulShots();
@@ -4777,15 +4884,41 @@ function drawSoul() {
         ctx.fillStyle = gr;
         ctx.beginPath(); ctx.arc(soul.x, soul.y, rad, 0, Math.PI * 2); ctx.fill();
     }
-    if (sm.mode === 'orange' && sm.dashing) {                           // dash afterimages
+    if (sm.mode === 'orange' && sm.dashing) {                           // dash trail
+        const total = sm.dashCharged ? Math.round(SOUL_DASH_FRAMES * 1.6) : SOUL_DASH_FRAMES;
+        const prog = Math.max(0, sm.dashTimer) / total;
         ctx.save();
-        for (let k = 3; k >= 1; k--) {
-            ctx.globalAlpha = 0.18 * (4 - k);
-            drawSoulSprite('orange', soul.x - k * 6, soul.y, 0);
+        const dashRec = SOUL_FX.dash[prog > 0.65 ? 0 : prog > 0.33 ? 1 : 2];
+        if (dashRec && dashRec.ok) {
+            ctx.imageSmoothingEnabled = false;
+            ctx.globalAlpha = 0.95;
+            ctx.drawImage(dashRec.img, Math.round(soul.x + 8 - dashRec.img.naturalWidth), Math.round(soul.y - dashRec.img.naturalHeight / 2));
+        } else {
+            for (let k = 3; k >= 1; k--) {
+                ctx.globalAlpha = 0.18 * (4 - k);
+                drawSoulSprite('orange', soul.x - k * 6, soul.y, 0);
+            }
+            ctx.globalAlpha = 1;
+        }
+        if (sm.dashCharged) {                                           // charged dash: white/black outline afterimages
+            for (let k = 3; k >= 1; k--) {
+                ctx.globalAlpha = 0.45 * (4 - k);
+                drawSoulFx(SOUL_FX.trail[k], soul.x - k * 8, soul.y);
+            }
         }
         ctx.restore();
     }
-    if (soulInvuln <= 0 || soulInvuln % 16 < 8) drawSoulSprite(sm.mode, soul.x, soul.y, soulSpriteAngle());
+    if (soulInvuln <= 0 || soulInvuln % 16 < 8) {
+        let chargeRec = null;
+        if (sm.mode === 'yellow' && sm.charge > 0 && Math.floor(sm.charge / 4) % 2 === 1) {
+            chargeRec = sm.charge >= SOUL_CHARGE_FRAMES ? SOUL_FX.charge_white : SOUL_FX.charge_dark;
+        }
+        if (!(chargeRec && drawSoulFx(chargeRec, soul.x, soul.y))) drawSoulSprite(sm.mode, soul.x, soul.y, soulSpriteAngle());
+    }
+    if (sm.mode === 'red' && sm.shine > 0) {
+        const idx = Math.min(11, Math.floor((24 - sm.shine) / 2));
+        drawSoulFx(SOUL_FX.shine[idx], soul.x, soul.y);
+    }
     if (sm.mode === 'green') drawSoulShield();
 }
 
@@ -4815,6 +4948,7 @@ function render() {
     }
     drawStars();
     drawEffects();
+    drawSoulShatter();
     drawPopups();
     if (muteNoticeFrames > 0) {
         ctx.fillStyle = '#ffff00';
