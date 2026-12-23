@@ -5773,6 +5773,12 @@ Promise.all([
         .dtm-btn.active { border-color: #ffff00; color: #ffff00; background: #222200; }
         .dtm-btn.danger { border-color: #ff3030; color: #ff3030; }
         .dtm-btn.danger:hover { background: #ff3030; color: #000; }
+        #ed-tip {
+            position: fixed; display: none; z-index: 99999; pointer-events: none;
+            background: #000; color: #fff; border: 2px solid #ffff00; border-radius: 8px;
+            padding: 4px 8px; font-size: 11px; font-weight: bold; white-space: nowrap;
+            font-family: ${FONT_FAMILY}; box-shadow: 0 4px 12px rgba(0,0,0,.6);
+        }
 
         /* Keyframe studio */
         .kf-time { font-size: 12px; color: #00ff21; min-width: 104px; }
@@ -6020,17 +6026,19 @@ Promise.all([
         stTitle.textContent = dockDeck.dataset.stTitle || '';
         top.appendChild(stTitle);
         if (bm.open) {
-            addTop('Save', click('#bm-save-only'));
-            addTop('▶ Test', click('#bm-bake-test'), 'dtm-btn play');
-            const panelBtn = addTop(bm.mode === 'keys' ? '⚙ Object' : '⚙ Tools', () => toggleFloatPanel('left'));
-            panelBtn.id = 'st-btn-panel';
+            const saveBtn = addTop('SAVE', click('#bm-save-only'));
+            saveBtn.setAttribute('data-tip', 'Save');
+            const testBtn = addTop('▶ TEST', click('#bm-bake-test'), 'dtm-btn play');
+            testBtn.setAttribute('data-tip', 'Save and playtest');
+            const panelBtn = addTop(bm.mode === 'keys' ? '⚙ OBJECT' : '⚙ TOOLS', () => toggleFloatPanel('left'));
+            panelBtn.id = 'st-btn-panel'; panelBtn.setAttribute('data-tip', bm.mode === 'keys' ? 'Object panel' : 'Tools panel');
             if (bm._panelOpen) panelBtn.classList.add('active');
-            const atkBtn = addTop('⚙ Attack', () => toggleFloatPanel('right'));
-            atkBtn.id = 'st-btn-attack';
+            const atkBtn = addTop('⚙ ATTACK', () => toggleFloatPanel('right'));
+            atkBtn.id = 'st-btn-attack'; atkBtn.setAttribute('data-tip', 'Attack settings');
             if (bm._atkOpen) atkBtn.classList.add('active');
         } else {
-            const pickBtn = addTop('☰ Attacks', () => togglePickerPanel());
-            pickBtn.id = 'st-btn-picker';
+            const pickBtn = addTop('☰ ATTACKS', () => togglePickerPanel());
+            pickBtn.id = 'st-btn-picker'; pickBtn.setAttribute('data-tip', 'Attacks list');
             if (bm._pickerOpen !== false) pickBtn.classList.add('active');
         }
         const palSep = document.createElement('span');
@@ -6041,6 +6049,7 @@ Promise.all([
             b.type = 'button'; b.className = 'pal-btn'; b.title = `Add ${label.toLowerCase()}`;
             b.style.setProperty('--pc', color);
             b.innerHTML = `<span class="pal-ico">${ico}</span><span class="pal-lbl">${label}</span>`;
+            b.setAttribute('data-tip', `Add ${label.toLowerCase()}`);
             b.onclick = fn;
             top.appendChild(b);
         });
@@ -6287,7 +6296,7 @@ Promise.all([
             .ed-pill.big{min-height:46px;font-size:14px;padding:8px 18px}
             .ed-big-add{min-height:54px;border:2px dashed #00ff21;border-radius:16px;background:transparent;color:#00ff21;font-weight:bold;font-size:14px;touch-action:manipulation;cursor:pointer}
             .ed-big-add:active{background:#00ff21;color:#000}
-            .ed-hint{font-size:11px;color:#99a;line-height:1.4}
+            .ed-hint{display:none}
             .ed-empty{font-size:12px;color:#889;text-align:center;padding:16px;border:1px dashed #333;border-radius:14px}
             .ed-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
             .ch-cell{border-radius:6px;background:#111119;border:1px solid #2a2a3a;transition:background .1s, transform .1s, border-color .1s, box-shadow .1s}
@@ -6297,14 +6306,14 @@ Promise.all([
             .ch-cell:active{transform:scale(1.25)}
             .ch-arrow{font-size:12px;font-weight:bold;color:#0a0a12;display:flex;align-items:center;justify-content:center;width:100%;height:100%}
             /* Mario-Maker-style left sidebar: SOUL MODE, BACKGROUND, editor tools */
-            .ed-sb-lbl{font-size:8px;letter-spacing:.2px;color:#8a8aa0;font-weight:bold;text-align:center;margin-top:2px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-            .ed-sb-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;width:100%;min-height:68px;border-radius:15px;border:2px solid #343446;background:#12121c;color:#fff;cursor:pointer;touch-action:manipulation;font-weight:bold;padding:4px}
+            .ed-sb-lbl{display:none}
+            .ed-sb-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;width:100%;min-height:46px;border-radius:13px;border:2px solid #343446;background:#12121c;color:#fff;cursor:pointer;touch-action:manipulation;font-weight:bold;padding:4px}
             .ed-sb-btn:active{transform:scale(.95)}
             .ed-sb-btn .ico{position:relative;width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:#1c1c28;font-size:24px;line-height:1;flex:none;overflow:hidden}
             .ed-sb-btn .ico img{position:absolute;inset:4px;width:30px;height:30px;object-fit:contain;image-rendering:pixelated}
             .ed-sb-btn .ico.ed-ico{inset:0;width:32px;height:32px;border-radius:0;background:transparent}
             .ed-sb-btn .ico.bgimg{background-size:cover;background-position:center;image-rendering:pixelated;font-size:0}
-            .ed-sb-btn .cap{font-size:9px;letter-spacing:.1px;color:#e6e6ee;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+            .ed-sb-btn .cap{display:none}
             .ed-sb-btn.soul{border-color:var(--c,#666);box-shadow:0 0 12px -2px var(--c,#000)}
             .ed-sb-btn.soul .ico{color:var(--c,#fff);text-shadow:0 0 10px var(--c,#fff)}
             .ed-sb-btn.bg .ico{background-color:#1a1a26;color:#7a7a90;font-weight:bold;font-size:13px}
@@ -6362,7 +6371,7 @@ Promise.all([
             .pal-sep{flex:none;width:2px;height:34px;background:#2c2c3c;border-radius:2px;margin:0 2px}
             .pal-btn{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:60px;height:52px;border-radius:13px;border:2px solid #3a3a4c;background:linear-gradient(180deg,#1b1b28,#101018);color:#fff;cursor:pointer;touch-action:manipulation;padding:3px 7px}
             .pal-btn .pal-ico{font-size:19px;line-height:1;color:var(--pc,#fff);text-shadow:0 0 9px var(--pc,#fff)}
-            .pal-btn .pal-lbl{font-size:9px;font-weight:bold;letter-spacing:.4px;color:#aab}
+            .pal-btn .pal-lbl{display:none}
             .pal-btn:hover{border-color:#ffff00}
             .pal-btn:hover .pal-lbl{color:#ffff00}
             .pal-btn:active{transform:scale(.93)}
@@ -6698,11 +6707,46 @@ Promise.all([
         }));
     }
 
+    // Hover tooltips: any element with data-tip shows its short label in a small box next to it.
+    // The box hides when the pointer moves to anything else, so the editor stays text-free.
+    (function initEditorTips() {
+        const tip = document.createElement('div');
+        tip.id = 'ed-tip';
+        document.body.appendChild(tip);
+        let cur = null;
+        const place = el => {
+            const r = el.getBoundingClientRect();
+            const tw = tip.offsetWidth, th = tip.offsetHeight;
+            let x = r.right + 8, y = r.top + r.height / 2 - th / 2;
+            if (x + tw > innerWidth - 6) x = Math.max(6, r.left - tw - 8);   // right bar: show on the left
+            if (y + th > innerHeight - 6) y = innerHeight - th - 6;
+            if (y < 6) y = 6;
+            tip.style.left = Math.round(x) + 'px';
+            tip.style.top = Math.round(y) + 'px';
+        };
+        const hide = () => { cur = null; tip.style.display = 'none'; };
+        const check = e => {
+            const t = e.target;
+            if (!t || t === tip || (t.closest && t.closest('#ed-tip'))) return;
+            const el = t.closest ? t.closest('[data-tip]') : null;
+            if (el && el.getAttribute('data-tip')) {
+                if (el !== cur) { cur = el; tip.textContent = el.getAttribute('data-tip'); tip.style.display = 'block'; place(el); }
+                else if (tip.style.display !== 'block') { tip.style.display = 'block'; place(el); }
+            } else if (cur) hide();
+        };
+        document.addEventListener('pointermove', check, { passive: true, capture: true });
+        document.addEventListener('pointerover', check, { passive: true, capture: true });
+        window.addEventListener('pointerdown', hide, true);
+        window.addEventListener('blur', hide);
+        window.addEventListener('scroll', hide, true);
+    })();
+
     // Grid snap toggle: top sprite of the 32x64 icon = on, bottom sprite = off
     function syncGridTog() {
         document.querySelectorAll('.ed-grid-tog').forEach(b => {
             b.classList.toggle('on', snapToGrid);
-            b.title = `Grid snap ${snapToGrid ? 'on' : 'off'}`;
+            b.title = `Grid snap: ${snapToGrid ? 'on' : 'off'}`;
+            b.setAttribute('data-tip', b.title);
             b.setAttribute('aria-pressed', String(snapToGrid));
         });
     }
@@ -6718,28 +6762,23 @@ Promise.all([
         side.id = 'ed-side';
         side.dataset.side = 'left';
         side.innerHTML = `
-            <div class="ed-sb-lbl">SOUL MODE</div>
-            <button type="button" class="ed-sb-btn soul ${editing ? '' : 'dim'}" id="ed-soul-btn" style="--c:${SOUL_COLORS[opts.soul]}" title="${editing ? 'Pick the soul mode for this attack' : 'Open an attack to change its soul'}">
+            <button type="button" class="ed-sb-btn soul ${editing ? '' : 'dim'}" id="ed-soul-btn" style="--c:${SOUL_COLORS[opts.soul]}" data-tip="${editing ? `Soul: ${opts.soul} — pick the soul mode` : `Soul: ${opts.soul} — open an attack to change it`}" aria-label="Soul mode">
                 <span class="ico"><img src="${SOUL_SPRITE_BASE}${opts.soul}.png" alt=""></span>
-                <span class="cap">${opts.soul.toUpperCase()}</span>
             </button>
-            <div class="ed-sb-lbl">BACKGROUND</div>
-            <button type="button" class="ed-sb-btn bg" id="ed-bg-btn" title="Pick the battle background">
+            <button type="button" class="ed-sb-btn bg" id="ed-bg-btn" data-tip="${bgName ? `Background: ${kfEsc(bgName.split('/').pop())}` : 'Background: default — pick one'}">
                 <span class="ico"><img class="ed-ico" src="GAME/ASSETS/ed_bg.png" alt=""></span>
-                <span class="cap">${kfEsc(bgName ? bgName.split('/').pop() : 'DEFAULT')}</span>
             </button>
-            <button type="button" class="ed-sb-btn atk ${editing ? '' : (bm._pickerOpen === false ? '' : 'on')}" id="ed-attacks-btn" title="Show or hide the phase, turn and attack list">
-                <span class="ico"><img class="ed-ico" src="GAME/ASSETS/ed_attacks.png" alt=""></span><span class="cap">ATTACKS</span>
+            <button type="button" class="ed-sb-btn atk ${editing ? '' : (bm._pickerOpen === false ? '' : 'on')}" id="ed-attacks-btn" data-tip="Attacks list">
+                <span class="ico"><img class="ed-ico" src="GAME/ASSETS/ed_attacks.png" alt=""></span>
             </button>
-            <button type="button" class="ed-sb-btn file" id="ed-files-btn" title="Files, assets and encounter.ini">
-                <span class="ico"><img class="ed-ico" src="GAME/ASSETS/ed_files.png" alt=""></span><span class="cap">FILES</span>
+            <button type="button" class="ed-sb-btn file" id="ed-files-btn" data-tip="Files">
+                <span class="ico"><img class="ed-ico" src="GAME/ASSETS/ed_files.png" alt=""></span>
             </button>
-            ${opts.tools && opts.tools.length ? `<div class="ed-sb-lbl">EDITOR</div>
-            <div class="ed-sb-tools">
+            ${opts.tools && opts.tools.length ? `<div class="ed-sb-tools">
                 ${opts.tools.map(([m, l]) => { const ico = m === 'keys' ? 'ed_kf.png' : m === 'platforms' ? 'ed_obj.png' : null;
-                    return `<button type="button" class="ed-sb-tool ${opts.mode === m ? 'on' : ''}" id="bm-mode-${m}" data-edmode="${m}">${ico ? `<img src="GAME/ASSETS/${ico}" alt="">` : ''}<span>${l}</span></button>`; }).join('')}
+                    return `<button type="button" class="ed-sb-tool ${opts.mode === m ? 'on' : ''}" id="bm-mode-${m}" data-edmode="${m}" data-tip="${kfEsc(l)}" aria-label="${kfEsc(l)}">${ico ? `<img src="GAME/ASSETS/${ico}" alt="">` : ''}${ico ? '' : `<span>${l}</span>`}</button>`; }).join('')}
             </div>` : ''}
-            <button type="button" class="ed-grid-tog${snapToGrid ? ' on' : ''}" id="ed-grid-tog" title="Grid snap ${snapToGrid ? 'on' : 'off'}" aria-label="Toggle grid snap"></button>
+            <button type="button" class="ed-grid-tog${snapToGrid ? ' on' : ''}" id="ed-grid-tog" data-tip="Grid snap: ${snapToGrid ? 'on' : 'off'}" aria-label="Toggle grid snap"></button>
         `;
         cols.appendChild(side);
         side.querySelector('#ed-soul-btn').onclick = e => {
