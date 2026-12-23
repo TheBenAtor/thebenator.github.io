@@ -6033,11 +6033,6 @@ Promise.all([
             pickBtn.id = 'st-btn-picker';
             if (bm._pickerOpen !== false) pickBtn.classList.add('active');
         }
-        const gridBtn = addTop(`Grid ${snapToGrid ? 'on' : 'off'}`, () => {
-            snapToGrid = !snapToGrid;
-            gridBtn.textContent = `Grid ${snapToGrid ? 'on' : 'off'}`;
-            playSfx('menu_move');
-        });
         const palSep = document.createElement('span');
         palSep.className = 'pal-sep';
         top.appendChild(palSep);
@@ -6307,15 +6302,26 @@ Promise.all([
             .ed-sb-btn:active{transform:scale(.95)}
             .ed-sb-btn .ico{position:relative;width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:#1c1c28;font-size:24px;line-height:1;flex:none;overflow:hidden}
             .ed-sb-btn .ico img{position:absolute;inset:4px;width:30px;height:30px;object-fit:contain;image-rendering:pixelated}
+            .ed-sb-btn .ico.ed-ico{inset:0;width:32px;height:32px;border-radius:0;background:transparent}
             .ed-sb-btn .ico.bgimg{background-size:cover;background-position:center;image-rendering:pixelated;font-size:0}
             .ed-sb-btn .cap{font-size:9px;letter-spacing:.1px;color:#e6e6ee;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
             .ed-sb-btn.soul{border-color:var(--c,#666);box-shadow:0 0 12px -2px var(--c,#000)}
             .ed-sb-btn.soul .ico{color:var(--c,#fff);text-shadow:0 0 10px var(--c,#fff)}
             .ed-sb-btn.bg .ico{background-color:#1a1a26;color:#7a7a90;font-weight:bold;font-size:13px}
             .ed-sb-tools{display:flex;flex-direction:column;gap:5px}
-            .ed-sb-tool{width:100%;min-height:42px;border-radius:12px;border:2px solid #343446;background:#12121c;color:#c8c8da;font-size:9px;font-weight:bold;letter-spacing:0;cursor:pointer;touch-action:manipulation;padding:4px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .ed-sb-tool{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:42px;border-radius:12px;border:2px solid #343446;background:#12121c;color:#c8c8da;font-size:9px;font-weight:bold;letter-spacing:0;cursor:pointer;touch-action:manipulation;padding:4px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
             .ed-sb-tool.on{border-color:#ffff00;color:#ffff00;background:#1e1e00;box-shadow:0 0 10px rgba(255,255,0,.25)}
             .ed-sb-tool:active{transform:scale(.95)}
+            .ed-sb-tool img{width:24px;height:24px;flex:none;object-fit:contain;image-rendering:pixelated}
+            .ed-sb-tool img.red{filter:invert(8%) sepia(97%) saturate(7400%) hue-rotate(3deg) brightness(95%) contrast(115%)}
+            .ed-grid-tog{flex:none;width:32px;height:32px;padding:0;border:0;border-radius:0;background:transparent url("GAME/ASSETS/ed_grid_tog.png") 0 0 / 100% 200% no-repeat;cursor:pointer;touch-action:manipulation;image-rendering:pixelated}
+            .ed-grid-tog.on{background-position:0 0}
+            .ed-grid-tog:not(.on){background-position:0 100%}
+            .ed-grid-tog:active{transform:scale(.95)}
+            @media (max-width:560px), (max-height:460px){
+              .ed-side .ed-sb-tool img{width:18px;height:18px}
+              .ed-grid-tog{width:26px;height:26px}
+            }
             .ed-sb-btn.dim{opacity:.5}
             .ed-sb-btn.atk .ico{color:#ffcc00;text-shadow:0 0 8px #ffcc00}
             .ed-sb-btn.atk.on{border-color:#ffcc00;box-shadow:0 0 12px -2px #ffcc00;background:#1c1705}
@@ -6692,6 +6698,15 @@ Promise.all([
         }));
     }
 
+    // Grid snap toggle: top sprite of the 32x64 icon = on, bottom sprite = off
+    function syncGridTog() {
+        document.querySelectorAll('.ed-grid-tog').forEach(b => {
+            b.classList.toggle('on', snapToGrid);
+            b.title = `Grid snap ${snapToGrid ? 'on' : 'off'}`;
+            b.setAttribute('aria-pressed', String(snapToGrid));
+        });
+    }
+
     // Shared left sidebar for every editor view: SOUL MODE, BACKGROUND, ATTACKS, FILES and the editor tools.
     function edMountSidebar(cols, opts) {
         const cfg = ensureConfig();
@@ -6710,26 +6725,22 @@ Promise.all([
             </button>
             <div class="ed-sb-lbl">BACKGROUND</div>
             <button type="button" class="ed-sb-btn bg" id="ed-bg-btn" title="Pick the battle background">
-                <span class="ico" id="ed-bg-ico">BG</span>
+                <span class="ico"><img class="ed-ico" src="GAME/ASSETS/ed_bg.png" alt=""></span>
                 <span class="cap">${kfEsc(bgName ? bgName.split('/').pop() : 'DEFAULT')}</span>
             </button>
             <button type="button" class="ed-sb-btn atk ${editing ? '' : (bm._pickerOpen === false ? '' : 'on')}" id="ed-attacks-btn" title="Show or hide the phase, turn and attack list">
-                <span class="ico">⚔</span><span class="cap">ATTACKS</span>
+                <span class="ico"><img class="ed-ico" src="GAME/ASSETS/ed_attacks.png" alt=""></span><span class="cap">ATTACKS</span>
             </button>
             <button type="button" class="ed-sb-btn file" id="ed-files-btn" title="Files, assets and encounter.ini">
-                <span class="ico">📁</span><span class="cap">FILES</span>
+                <span class="ico"><img class="ed-ico" src="GAME/ASSETS/ed_files.png" alt=""></span><span class="cap">FILES</span>
             </button>
             ${opts.tools && opts.tools.length ? `<div class="ed-sb-lbl">EDITOR</div>
             <div class="ed-sb-tools">
-                ${opts.tools.map(([m, l]) => `<button type="button" class="ed-sb-tool ${opts.mode === m ? 'on' : ''}" id="bm-mode-${m}" data-edmode="${m}">${l}</button>`).join('')}
+                ${opts.tools.map(([m, l]) => { const ico = m === 'keys' ? 'ed_kf.png' : m === 'platforms' ? 'ed_obj.png' : null;
+                    return `<button type="button" class="ed-sb-tool ${opts.mode === m ? 'on' : ''}" id="bm-mode-${m}" data-edmode="${m}">${ico ? `<img src="GAME/ASSETS/${ico}" alt="">` : ''}<span>${l}</span></button>`; }).join('')}
             </div>` : ''}
+            <button type="button" class="ed-grid-tog${snapToGrid ? ' on' : ''}" id="ed-grid-tog" title="Grid snap ${snapToGrid ? 'on' : 'off'}" aria-label="Toggle grid snap"></button>
         `;
-        if (bgUrl) {
-            const ico = side.querySelector('#ed-bg-ico');
-            ico.classList.add('bgimg');
-            ico.textContent = '';
-            ico.style.backgroundImage = 'url("' + String(bgUrl).replace(/"/g, '%22') + '")';
-        }
         cols.appendChild(side);
         side.querySelector('#ed-soul-btn').onclick = e => {
             if (!bm.open) {
@@ -6743,6 +6754,7 @@ Promise.all([
         };
         side.querySelector('#ed-bg-btn').onclick = e => { if (edPopFor === 'bg' && edPopOpen()) { closeEdPop(); return; } openBgPicker(e.currentTarget); };
         side.querySelector('#ed-attacks-btn').onclick = () => { if (bm.open) toggleBulletMaker(false); else togglePickerPanel(); };
+        side.querySelector('#ed-grid-tog').onclick = () => { snapToGrid = !snapToGrid; syncGridTog(); playSfx('menu_move'); };
         side.querySelector('#ed-files-btn').onclick = () => { if (filesModal.classList.contains('open')) closeFilesModal(); else openFilesModal(); };
         side.querySelectorAll('[data-edmode]').forEach(b => b.onclick = () => {
             if (bm.mode === b.dataset.edmode) return;
