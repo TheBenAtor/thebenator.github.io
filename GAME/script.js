@@ -1800,6 +1800,11 @@ let targetArena = { w: 180, h: 150 };
 const TARGET_LINE_X = 110;
 const arena = { x: 230, y: 115, w: 180, h: 150 };
 const soul = { x: 320, y: 190, radius: 6, speed: 1.5 };
+// At the start of each enemy turn the soul leaves Kris' body and quickly tweens to its start point
+let soulIntro = 0;
+const SOUL_INTRO_TICKS = 16;
+let soulIntroFrom = { x: 320, y: 190 };
+let soulIntroTo = { x: 320, y: 190 };
 
 // ============================================================================
 // SOUL MODES  (set per attack with  soulMode = red | blue | green | yellow | orange)
@@ -1958,6 +1963,7 @@ function resetSoulMode() {
     sm.band = undefined;
     sm.shatterShards = [];
     sm.grazeT = 0; sm.blockT = 0; sm.hitFx = []; sm.soulShatter = [];
+    soulIntro = 0;
 }
 
 
@@ -2866,8 +2872,12 @@ function beginEnemyTurnBullets() {
     });
 
     resetSoulMode();
-    soul.x = arena.x + arena.w / 2;
-    soul.y = arena.y + arena.h / 2;
+    const startX = arena.x + arena.w / 2, startY = arena.y + arena.h / 2;
+    const chest = krisChestPoint();
+    soul.x = chest.x; soul.y = chest.y;
+    soulIntroFrom = { x: chest.x, y: chest.y };
+    soulIntroTo = { x: startX, y: startY };
+    soulIntro = SOUL_INTRO_TICKS;
     bullets = [];
     enemyTurnTimer = activeAttack ? activeAttack.duration : 480;
     soulInvuln = 0;
@@ -3657,7 +3667,39 @@ function shotsVsBullets() {
     }
 }
 
+// Chest point of Kris' current sprite frame, where the soul comes out
+function krisChestPoint() {
+    const idx = Math.max(0, party.findIndex(m => m.id === 'kris'));
+    const m = party[idx] || party[0];
+    if (!m) return { x: 135, y: 54 };
+    const pos = partyPos(m, idx);
+    let cx = pos.x, cy = pos.y - 44;
+    const cfg = SPRITE_CONFIGS[m.id];
+    const frames = cfg && cfg.frames && m.anim && cfg.frames[m.anim.name];
+    const f = frames && frames[m.anim.frame || 0];
+    if (f) {
+        const S = SPRITE_SCALE;
+        cx = pos.x + (m.sx || 0) * S - f[4] * S + f[2] * S * 0.5;
+        cy = pos.y - f[5] * S + f[3] * S * 0.42;
+    }
+    return { x: cx, y: cy };
+}
+
+function updateSoulIntro() {
+    soulIntro--;
+    const p = 1 - Math.max(0, soulIntro) / SOUL_INTRO_TICKS;
+    const e = 1 - Math.pow(1 - p, 3);                 // fast start, soft landing
+    soul.x = soulIntroFrom.x + (soulIntroTo.x - soulIntroFrom.x) * e;
+    soul.y = soulIntroFrom.y + (soulIntroTo.y - soulIntroFrom.y) * e - Math.sin(Math.PI * e) * 10;   // small arc
+    if (soulIntro <= 0) {
+        soulIntro = 0;
+        soul.x = soulIntroTo.x;
+        soul.y = soulIntroTo.y;
+    }
+}
+
 function updateEnemyTurn() {
+    if (soulIntro > 0) { updateSoulIntro(); return; }
     const dashMult = (sm.mode === 'orange' && sm.dashing) ? (sm.dashCharged ? 3.5 : 2.5) : 1;
     enemyTurnTimer -= dashMult;
 
@@ -4925,7 +4967,12 @@ function drawSoul() {
         if (sm.mode === 'yellow' && sm.charge > 0 && Math.floor(sm.charge / 4) % 2 === 1) {
             chargeRec = sm.charge >= SOUL_CHARGE_FRAMES ? SOUL_FX.charge_white : SOUL_FX.charge_dark;
         }
+        // Pops out of Kris: grows from small to full size while the intro tween runs
+        const introScale = soulIntro > 0 ? Math.min(1, 0.35 + (1 - soulIntro / SOUL_INTRO_TICKS) / 0.3 * 0.65) : 1;
+        ctx.save();
+        if (introScale < 1) { ctx.translate(soul.x, soul.y); ctx.scale(introScale, introScale); ctx.translate(-soul.x, -soul.y); }
         if (!(chargeRec && drawSoulFx(chargeRec, soul.x, soul.y))) drawSoulSprite(sm.mode, soul.x, soul.y, soulSpriteAngle());
+        ctx.restore();
     }
     if (sm.mode === 'green') drawSoulShield();
 }
