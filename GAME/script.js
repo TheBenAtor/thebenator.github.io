@@ -5932,12 +5932,6 @@ Promise.all([
     .st-hideable.away[data-side=right]{transform:translateX(140%)}
     #dtm-dock-deck{will-change:transform,opacity}
     ${P}.ed{--sw:76px;--gp:10px;--dock:64px}
-    .st-top{position:fixed;top:8px;left:calc(8px + var(--sw) + var(--gp));right:8px;min-height:58px;overflow-x:auto;overflow-y:hidden;flex-wrap:nowrap;scrollbar-width:none;z-index:6}
-    .st-top::-webkit-scrollbar{display:none}
-    .st-top>*{flex:none;white-space:nowrap}
-    .st-top .st-ttl{color:#00ff21;font-size:12px;margin:0 6px 0 4px}
-    .st-top .st-ttl.amber{color:#ffcc00}
-    .st-top .pal-btn{height:46px;min-width:56px}
     .ed-side{position:fixed;left:8px;top:8px;bottom:calc(8px + var(--dock) + var(--gp));width:var(--sw);display:flex;flex-direction:column;gap:6px;padding:6px;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none;pointer-events:auto;background:#0b0b11;border:2px solid #2a2a3c;border-radius:16px;z-index:6}
     .ed-side::-webkit-scrollbar{display:none}
     .st-back{position:fixed;left:8px;bottom:8px;width:var(--sw);height:var(--dock);min-height:0!important;padding:2px!important;border-radius:16px!important;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;background:#0b0b11!important;border-color:#3a3a4c;color:#ffcc00;font-size:21px;line-height:1;z-index:7}
@@ -5964,7 +5958,7 @@ Promise.all([
     .st-pill .kf-ruler-row{height:17px}
     .st-pill .kf-ruler-row .kf-lbl{font-size:8px;justify-content:center;letter-spacing:.4px}
     .st-pill .kf-tick{font-size:8px;padding:1px 0 0 2px}
-    .st-float{position:fixed;top:76px;width:310px;max-width:calc(100vw - var(--sw) - var(--gp) - 18px);max-height:calc(100vh - 76px - var(--dock) - 24px);display:flex;flex-direction:column;gap:6px;overflow-y:auto;overflow-x:hidden;pointer-events:auto;background:#0b0b11;border:2px solid #2a2a3c;border-radius:16px;padding:8px;box-shadow:0 10px 30px rgba(0,0,0,.6);z-index:5;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+    .st-float{position:fixed;top:8px;width:310px;max-width:calc(100vw - var(--sw) - var(--gp) - 18px);max-height:calc(100vh - 8px - var(--dock) - 24px);display:flex;flex-direction:column;gap:6px;overflow-y:auto;overflow-x:hidden;pointer-events:auto;background:#0b0b11;border:2px solid #2a2a3c;border-radius:16px;padding:8px;box-shadow:0 10px 30px rgba(0,0,0,.6);z-index:5;scrollbar-width:none;-webkit-overflow-scrolling:touch}
     .st-float::-webkit-scrollbar{display:none}
     .st-float.left{left:calc(8px + var(--sw) + var(--gp))}
     .st-float.right{left:auto;right:8px;width:320px}
@@ -5978,10 +5972,6 @@ Promise.all([
     #kf-status:empty{display:none}
     @media (max-width:560px), (max-height:460px){
       ${P}.ed{--sw:50px;--gp:8px;--dock:56px}
-      .st-top{top:6px;left:calc(6px + var(--sw) + var(--gp));right:6px;min-height:48px;padding:4px 6px;border-radius:14px;gap:5px;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 18px),transparent)}
-      .st-top .st-ttl{font-size:11px;max-width:118px;overflow:hidden;text-overflow:ellipsis;margin:0 2px}
-      .st-top .pal-btn{height:42px;min-width:48px;padding:2px 5px}
-      .st-top .pal-btn .pal-ico{font-size:16px}
       .ed-side{left:6px;top:6px;bottom:calc(6px + var(--dock) + var(--gp));padding:4px;gap:4px}
       .ed-side .ed-sb-lbl{display:none}
       .ed-side .ed-sb-btn{min-height:54px;padding:2px;border-radius:12px}
@@ -5993,7 +5983,7 @@ Promise.all([
       .st-pill .pill-btn.small{width:28px;height:28px;font-size:12px}
       .st-pill .pill-zoom,.st-pill .kf-time{display:none}
       .kf-strip{height:40px;border-radius:11px}
-      .st-float{top:62px;max-height:calc(100vh - 62px - var(--dock) - 20px);padding:7px}
+      .st-float{top:6px;max-height:calc(100vh - 6px - var(--dock) - 16px);padding:7px}
       .st-float.left{left:calc(6px + var(--sw) + var(--gp))}
       .st-float.right{right:6px}
       .st-float.pk{width:min(344px,calc(100vw - var(--sw) - var(--gp) - 12px))}
@@ -6006,53 +5996,13 @@ Promise.all([
         resizeCanvas();
     }
 
-    // Universal editor bars: top bar, left sidebar, bottom-back + pill (the same in every editor view)
+    // Universal editor bars: left sidebar, bottom-back + pill (the same in every editor view).
+    // There is no top bar: the sidebar holds every control (its + button adds objects).
     function decorateStudio() {
         const on = studio();
         ui.classList.toggle('in-studio', on);
         dockDeck.classList.toggle('ed', on);
         if (!on) { fitStage(); return; }
-        const click = id => () => { const el = dockDeck.querySelector(id); if (el) el.click(); };
-        const top = document.createElement('div');
-        top.className = 'st-bar st-top st-hideable';
-        top.dataset.side = 'top';
-        const addTop = (label, fn, cls) => {
-            const b = document.createElement('button');
-            b.type = 'button'; b.className = cls || 'dtm-btn'; b.textContent = label; b.onclick = fn;
-            top.appendChild(b); return b;
-        };
-        const stTitle = document.createElement('span');
-        stTitle.className = 'st-ttl' + (bm.open ? '' : ' amber');
-        stTitle.textContent = dockDeck.dataset.stTitle || '';
-        top.appendChild(stTitle);
-        if (bm.open) {
-            const saveBtn = addTop('SAVE', click('#bm-save-only'));
-            saveBtn.setAttribute('data-tip', 'Save');
-            const testBtn = addTop('▶ TEST', click('#bm-bake-test'), 'dtm-btn play');
-            testBtn.setAttribute('data-tip', 'Save and playtest');
-            const panelBtn = addTop(bm.mode === 'keys' ? '⚙ OBJECT' : '⚙ TOOLS', () => toggleFloatPanel('left'));
-            panelBtn.id = 'st-btn-panel'; panelBtn.setAttribute('data-tip', bm.mode === 'keys' ? 'Object panel' : 'Tools panel');
-            if (bm._panelOpen) panelBtn.classList.add('active');
-            const atkBtn = addTop('⚙ ATTACK', () => toggleFloatPanel('right'));
-            atkBtn.id = 'st-btn-attack'; atkBtn.setAttribute('data-tip', 'Attack settings');
-            if (bm._atkOpen) atkBtn.classList.add('active');
-        } else {
-            const pickBtn = addTop('☰ ATTACKS', () => togglePickerPanel());
-            pickBtn.id = 'st-btn-picker'; pickBtn.setAttribute('data-tip', 'Attacks list');
-            if (bm._pickerOpen !== false) pickBtn.classList.add('active');
-        }
-        const palSep = document.createElement('span');
-        palSep.className = 'pal-sep';
-        top.appendChild(palSep);
-        edPalette().forEach(([ico, label, color, fn]) => {
-            const b = document.createElement('button');
-            b.type = 'button'; b.className = 'pal-btn'; b.title = `Add ${label.toLowerCase()}`;
-            b.style.setProperty('--pc', color);
-            b.innerHTML = `<span class="pal-ico">${ico}</span><span class="pal-lbl">${label}</span>`;
-            b.setAttribute('data-tip', `Add ${label.toLowerCase()}`);
-            b.onclick = fn;
-            top.appendChild(b);
-        });
         // Bottom-left square button: back to the attack list (editor) or leave the editor (attacks list)
         const closeTop = document.createElement('button');
         closeTop.type = 'button';
@@ -6067,7 +6017,6 @@ Promise.all([
         // one toast host for every view, so messages also show in the ATTACKS list
         let status = dockDeck.querySelector('#kf-status');
         if (!status) { status = document.createElement('div'); status.id = 'kf-status'; }
-        dockDeck.append(top);
         dockDeck.append(status);
         fitStage();
     }
@@ -6294,8 +6243,6 @@ Promise.all([
             .ed-pill.dark.on{background:#0000ff;color:#fff;border-color:#6c8cff;box-shadow:0 0 10px rgba(0,0,255,.65)}
             .ed-pill.danger{border-color:#ff4040;color:#ff6060}
             .ed-pill.big{min-height:46px;font-size:14px;padding:8px 18px}
-            .ed-big-add{min-height:54px;border:2px dashed #00ff21;border-radius:16px;background:transparent;color:#00ff21;font-weight:bold;font-size:14px;touch-action:manipulation;cursor:pointer}
-            .ed-big-add:active{background:#00ff21;color:#000}
             .ed-hint{display:none}
             .ed-empty{font-size:12px;color:#889;text-align:center;padding:16px;border:1px dashed #333;border-radius:14px}
             .ed-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -6323,6 +6270,16 @@ Promise.all([
             .ed-sb-tool:active{transform:scale(.95)}
             .ed-sb-tool img{width:24px;height:24px;flex:none;object-fit:contain;image-rendering:pixelated}
             .ed-sb-tool img.red{filter:invert(8%) sepia(97%) saturate(7400%) hue-rotate(3deg) brightness(95%) contrast(115%)}
+            .ed-sb-add{margin-top:auto;flex:none;width:100%;min-height:52px;border-radius:13px;border:2px solid #00ff21;background:#0b1a0f;color:#00ff21;font-size:28px;font-weight:bold;line-height:1;cursor:pointer;touch-action:manipulation}
+            .ed-sb-add:hover{border-color:#ffff00;color:#ffff00}
+            .ed-sb-add:active{transform:scale(.95)}
+            .ed-add-menu{position:fixed;z-index:3000;display:flex;flex-direction:column;gap:5px;min-width:150px;padding:7px;background:#0b0b11;border:2px solid #fff;border-radius:14px;box-shadow:0 0 0 2px #000,0 12px 34px rgba(0,0,0,.7);pointer-events:auto}
+            .ed-add-hd{font-size:9px;letter-spacing:.5px;color:#8a8aa0;font-weight:bold;padding:0 4px 1px}
+            .ed-add-item{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 10px;border-radius:10px;border:2px solid #343446;background:#12121c;color:#e6e6ee;font-size:11px;font-weight:bold;letter-spacing:.4px;cursor:pointer;touch-action:manipulation;text-align:left}
+            .ed-add-item:hover{border-color:#ffff00;color:#ffff00}
+            .ed-add-item:active{transform:scale(.97)}
+            .ed-add-ico{flex:none;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font-size:17px;line-height:1;color:var(--pc,#fff);text-shadow:0 0 8px var(--pc,#fff)}
+            .ed-add-ico img{width:16px;height:16px;image-rendering:pixelated}
             .ed-grid-tog{flex:none;width:32px;height:32px;padding:0;border:0;border-radius:0;background:transparent url("GAME/ASSETS/ed_grid_tog.png") 0 0 / 100% 200% no-repeat;cursor:pointer;touch-action:manipulation;image-rendering:pixelated}
             .ed-grid-tog.on{background-position:0 0}
             .ed-grid-tog:not(.on){background-position:0 100%}
@@ -6330,6 +6287,7 @@ Promise.all([
             @media (max-width:560px), (max-height:460px){
               .ed-side .ed-sb-tool img{width:18px;height:18px}
               .ed-grid-tog{width:26px;height:26px}
+              .ed-sb-add{min-height:44px;font-size:24px}
             }
             .ed-sb-btn.dim{opacity:.5}
             .ed-sb-btn.atk .ico{color:#ffcc00;text-shadow:0 0 8px #ffcc00}
@@ -6367,14 +6325,6 @@ Promise.all([
             .ed-file-row input[type=file]{color:#aaa;font-size:11px;padding:4px}
             .ed-files-col textarea{flex:1;min-height:170px;width:100%;background:#08080c;color:#0f0;border:2px solid #444;border-radius:12px;font-size:11px;resize:none;padding:6px;outline:none}
             @media (max-width:640px){.ed-files-cols{flex-direction:column;overflow-y:auto}.ed-files-col{overflow:visible;flex:none}}
-            /* top-bar object palette tiles */
-            .pal-sep{flex:none;width:2px;height:34px;background:#2c2c3c;border-radius:2px;margin:0 2px}
-            .pal-btn{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:60px;height:52px;border-radius:13px;border:2px solid #3a3a4c;background:linear-gradient(180deg,#1b1b28,#101018);color:#fff;cursor:pointer;touch-action:manipulation;padding:3px 7px}
-            .pal-btn .pal-ico{font-size:19px;line-height:1;color:var(--pc,#fff);text-shadow:0 0 9px var(--pc,#fff)}
-            .pal-btn .pal-lbl{display:none}
-            .pal-btn:hover{border-color:#ffff00}
-            .pal-btn:hover .pal-lbl{color:#ffff00}
-            .pal-btn:active{transform:scale(.93)}
             /* on-screen popups: soul picker, background picker, enemy settings */
             .ed-pop,.en-pop{position:fixed;left:0;top:0;display:none;z-index:40;pointer-events:auto;background:#0b0b11;border:2px solid #fff;border-radius:18px;box-shadow:0 0 0 2px #000,0 14px 44px rgba(0,0,0,.7);padding:12px;color:#fff;max-width:min(364px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto}
             .ed-pop h3{margin:0 0 3px;font-size:13px;color:#ffff00;letter-spacing:.6px}
@@ -6413,7 +6363,6 @@ Promise.all([
                 #dtm-dock-deck.ed .dtm-btn{min-height:44px}
                 .ed-step button{width:42px;height:42px}
                 .ed-pill{min-height:44px}
-                .pal-btn{height:56px;min-width:64px}
                 .en-x{width:42px;height:42px}
                 .ep-row input,.ed-bg-manual{min-height:42px;font-size:16px}
             }
@@ -6741,6 +6690,57 @@ Promise.all([
         window.addEventListener('scroll', hide, true);
     })();
 
+    // The + Add button offers what can be added in the current view (bullet / rect / sprite, enemy, ...).
+    // One button instead of a row of buttons, so the sidebar stays short.
+    let addMenu = null, addMenuFor = null;
+    function closeAddMenu() {
+        if (addMenu) { addMenu.remove(); addMenu = null; addMenuFor = null; }
+    }
+    function toggleAddMenu(anchor) {
+        if (addMenuFor === anchor) { closeAddMenu(); return; }
+        closeAddMenu();
+        edEnsureStyle();
+        const list = edPalette();
+        if (!list.length) { kfToast('OPEN AN ATTACK TO ADD OBJECTS'); return; }
+        const menu = document.createElement('div');
+        menu.id = 'ed-add-menu';
+        menu.className = 'ed-add-menu';
+        // Clicks inside the menu must not reach the game stage or the editor's outside-click handlers
+        menu.addEventListener('pointerdown', e => e.stopPropagation());
+        menu.addEventListener('mousedown', e => e.stopPropagation());
+        menu.addEventListener('click', e => e.stopPropagation());
+        const add = (ico, label, color, fn) => {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'ed-add-item';
+            b.style.setProperty('--pc', color);
+            b.innerHTML = `<span class="ed-add-ico">${ico}</span><span class="ed-add-lbl">${label}</span>`;
+            b.onclick = e => { e.stopPropagation(); closeAddMenu(); fn(); };
+            menu.appendChild(b);
+        };
+        const hd = document.createElement('div'); hd.className = 'ed-add-hd'; hd.textContent = 'ADD';
+        menu.appendChild(hd);
+        list.forEach(([ico, label, color, fn]) => add(ico, 'ADD ' + label, color, fn));
+        document.body.appendChild(menu);
+        addMenu = menu; addMenuFor = anchor;
+        const r = anchor.getBoundingClientRect();
+        const mw = menu.offsetWidth, mh = menu.offsetHeight;
+        let x = r.right + 8, y = r.bottom - mh;
+        if (x + mw > innerWidth - 6) x = Math.max(6, r.left - mw - 8);
+        if (y + mh > innerHeight - 6) y = innerHeight - mh - 6;
+        if (y < 6) y = 6;
+        menu.style.left = Math.round(x) + 'px';
+        menu.style.top = Math.round(y) + 'px';
+        playSfx('menu_move');
+    }
+    // Close the menu on a press anywhere else. The + button itself toggles it in its own click handler.
+    document.addEventListener('pointerdown', e => {
+        if (!addMenu) return;
+        const t = e.target;
+        if (t && t.closest && (t.closest('#ed-add-menu') || t.closest('#ed-add-btn'))) return;
+        closeAddMenu();
+    }, true);
+    window.addEventListener('resize', closeAddMenu);
+
     // Grid snap toggle: top sprite of the 32x64 icon = on, bottom sprite = off
     function syncGridTog() {
         document.querySelectorAll('.ed-grid-tog').forEach(b => {
@@ -6779,6 +6779,7 @@ Promise.all([
                     return `<button type="button" class="ed-sb-tool ${opts.mode === m ? 'on' : ''}" id="bm-mode-${m}" data-edmode="${m}" data-tip="${kfEsc(l)}" aria-label="${kfEsc(l)}">${ico ? `<img src="GAME/ASSETS/${ico}" alt="">` : ''}${ico ? '' : `<span>${l}</span>`}</button>`; }).join('')}
             </div>` : ''}
             <button type="button" class="ed-grid-tog${snapToGrid ? ' on' : ''}" id="ed-grid-tog" data-tip="Grid snap: ${snapToGrid ? 'on' : 'off'}" aria-label="Toggle grid snap"></button>
+            <button type="button" class="ed-sb-add" id="ed-add-btn" data-tip="${kfEsc(edPalette().map(([, l]) => 'Add ' + l.toLowerCase()).join(' / '))}" aria-label="Add">＋</button>
         `;
         cols.appendChild(side);
         side.querySelector('#ed-soul-btn').onclick = e => {
@@ -6794,11 +6795,16 @@ Promise.all([
         side.querySelector('#ed-bg-btn').onclick = e => { if (edPopFor === 'bg' && edPopOpen()) { closeEdPop(); return; } openBgPicker(e.currentTarget); };
         side.querySelector('#ed-attacks-btn').onclick = () => { if (bm.open) toggleBulletMaker(false); else togglePickerPanel(); };
         side.querySelector('#ed-grid-tog').onclick = () => { snapToGrid = !snapToGrid; syncGridTog(); playSfx('menu_move'); };
+        const addBtn = side.querySelector('#ed-add-btn');
+        // One handler (press), on purpose. The + button sits just above the menu's first item:
+        // a pointer that "jumps" to the button and releases there would otherwise land on an item.
+        addBtn.onpointerdown = e => { e.preventDefault(); e.stopPropagation(); toggleAddMenu(addBtn); };
+        addBtn.onclick = e => { e.stopPropagation(); };
         side.querySelector('#ed-files-btn').onclick = () => { if (filesModal.classList.contains('open')) closeFilesModal(); else openFilesModal(); };
         side.querySelectorAll('[data-edmode]').forEach(b => b.onclick = () => {
             if (bm.mode === b.dataset.edmode) return;
             bm.mode = b.dataset.edmode; bm.playing = false; bm.previewPlaying = false; bm.edSel = null; bm._chCol = null;
-            bm._panelOpen = bm.mode !== 'keys';
+            bm._panelOpen = true;
             playSfx('menu_move'); positionDockDeck(); renderActiveTabDock();
         });
     }
@@ -7011,7 +7017,7 @@ Promise.all([
         renderActiveTabDock();
         openEnemyPop(selectedEnemyIdx);
     }
-    // Top-bar palette: "buttons to add objects" that work in every editor view
+    // The + Add menu (sidebar, bottom): what can be added in every editor view
     function edPaletteAction(kind) {
         if (!window.__makerMode) return;
         if (kind === 'enemy') { edAddEnemy(); return; }
@@ -7024,9 +7030,30 @@ Promise.all([
         if (kind === 'bullet') { kfAddObject('circle'); return; }
         if (kind === 'rect') { kfAddObject('rect'); return; }
         if (kind === 'sprite') { kfAddObject('sprite'); return; }
-        const sel = { platform: '#pl-add', projectile: '#tg-add', track: '#wl-add', spawner: '#bm-add-em' }[kind];
-        const el = sel && dockDeck.querySelector(sel);
-        if (el) el.click();
+        if (!bm.kf) return;
+        if (!bm.kf.modeData) bm.kf.modeData = kfEmptyModeData();
+        if (kind === 'platform') {
+            const plats = bm.kf.modeData.blue.platforms;
+            const n = plats.length;
+            plats.push({ x: Math.round(arena.w / 2 - 35), y: Math.min(arena.h - 24, 70 + n * 18), w: 70, h: 10 });
+            bm.edSel = plats.length - 1;
+            playSfx('menu_select'); renderActiveTabDock();
+        } else if (kind === 'projectile') {
+            const tg = bm.kf.modeData.yellow.targets;
+            const n = tg.length;
+            tg.push({ shape: 'circle', x: Math.min(arena.w - 10, 40 + n * 18), y: Math.min(arena.h - 10, 30 + n * 20), r: 8, w: 20, h: 20, vx: -1.5, vy: 0 });
+            bm.edSel = tg.length - 1;
+            kfTargetsBake();
+            playSfx('menu_select'); renderActiveTabDock();
+        } else if (kind === 'track') {
+            bm.kf.modeData.orange.rows.push({ y: Math.min(arena.h - 10, 20 + bm.kf.modeData.orange.rows.length * 24), h: 16, speed: -2, segments: [{ x: Math.round(arena.w * 0.6), w: 48, blue: false }] });
+            kfTrackBake();
+            playSfx('menu_select'); renderActiveTabDock();
+        } else if (kind === 'spawner') {
+            bm.emitters.push({ x: Math.round(arena.w / 2), y: Math.round(arena.h / 2), pattern: 'spiral', count: 4, speed: 2, interval: 12, spread: 360, color: '#ffffff', assetFile: '', size: 5 });
+            bm.selectedEmitter = bm.emitters.length - 1;
+            playSfx('menu_select'); renderActiveTabDock();
+        }
     }
     function edPalette() {
         const mode = bm.open ? bm.mode : kfDefaultModeForSoul(edCurrentSoul());
@@ -7128,6 +7155,7 @@ Promise.all([
     }, true);
     window.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
+        if (addMenu) { e.preventDefault(); e.stopImmediatePropagation(); closeAddMenu(); return; }
         if (edPopOpen() || enemyPopOpen() || partyPopOpen() || filesModal.classList.contains('open')) {
             e.preventDefault(); e.stopImmediatePropagation();
             closeEdPop(); closeEnemyPop(); closePartyPop(); closeFilesModal();
@@ -7383,7 +7411,7 @@ Promise.all([
                     <div class="kf-life" style="left:${KF_PAD + first * zoom}px; width:${Math.max(2, (last - first) * zoom)}px; background:${KF_COLORS[o.color]};"></div>${keys}
                 </div></div>`;
         })() : '';
-        const emptyHint = bm.kf.objects.length ? 'Tap a bullet on the stage to show its timeline here.' : 'No bullets yet. Tap BULLET, RECT or SPRITE in the top bar.';
+        const emptyHint = bm.kf.objects.length ? 'Tap a bullet on the stage to show its timeline here.' : 'No bullets yet. Tap + in the sidebar to add one.';
         // (the timeline popup shows one row: the selected object only)
         scroll.innerHTML = `<div class="kf-content" style="width:${KF_LBL_W + W + KF_PAD * 2}px">
             <div class="kf-row kf-ruler-row"><div class="kf-lbl" style="cursor:default;">TIME</div><div class="kf-lane kf-ruler" style="width:${W + KF_PAD * 2}px">${ticks}</div></div>
@@ -7485,7 +7513,7 @@ Promise.all([
         const imgs = [...new Set([...modFiles.keys()].filter(k => /\.(png|gif)$/i.test(k)).map(k => k.split('/').pop()))].sort();
         const head = `<div class="dtm-sec-title"><span>OBJECT</span></div>`;
         if (!o) {
-            col.innerHTML = head + '<div class="ed-empty">No object yet. Tap BULLET, RECT or SPRITE in the top bar to add one.</div>';
+            col.innerHTML = head + '<div class="ed-empty">No object yet. Tap + in the sidebar to add one.</div>';
             return;
         }
         const nf = (id, label, val, extra = '') => `<div class="dtm-field"><label>${label}</label><input type="number" id="${id}" value="${val}" ${extra}></div>`;
@@ -7699,7 +7727,7 @@ Promise.all([
         if (bm._modeKey !== modeKey || !allowedModes.includes(bm.mode)) {
             bm._modeKey = modeKey;
             bm.mode = kfDefaultModeForSoul(soulMode);
-            bm._panelOpen = bm.mode !== 'keys';
+            bm._panelOpen = true;
             bm._atkOpen = false;
         }
 
@@ -7721,6 +7749,7 @@ Promise.all([
                 <button type="button" class="dtm-btn pill-btn danger pill-expanded-only" id="kf-delkey" title="Delete the keyframe at the playhead">✕</button>
                 <div class="kf-strip pill-expanded-only" id="kf-strip"><div class="kf-scroll" id="kf-scroll"></div></div>
                 <span class="kf-time pill-expanded-only" id="kf-time"></span>
+                <button type="button" class="dtm-btn pill-btn cyan pill-expanded-only${bm._panelOpen ? ' active' : ''}" id="pill-tools" title="Show or hide the Object panel">⚙</button>
                 <button type="button" class="dtm-btn pill-btn small pill-expanded-only pill-zoom" id="kf-zout" title="Zoom out">−</button>
                 <button type="button" class="dtm-btn pill-btn small pill-expanded-only pill-zoom" id="kf-zin" title="Zoom in">+</button>
                 <span class="pill-chip pill-collapsed-only" id="kf-chip"></span>
@@ -7806,7 +7835,6 @@ Promise.all([
                 <div style="display:flex; justify-content:space-between; align-items:center;">
                     <div class="dtm-chip-row">
                         ${bm.emitters.map((_, i) => `<button class="dtm-chip ${i===bm.selectedEmitter?'active':''}" data-em="${i}">SPAWNER #${i+1}</button>`).join('')}
-                        <button class="dtm-btn" id="bm-add-em">+ ADD</button>
                     </div>
                     <button class="dtm-btn ${bm.previewPlaying?'active':''}" id="bm-sim-btn">
                         ${bm.previewPlaying ? '■ STOP' : '▶ PREVIEW'}
@@ -7833,11 +7861,6 @@ Promise.all([
                 <button class="dtm-btn play" id="bm-to-keys">→ KEYFRAMES (EDIT BY HAND)</button>
             `;
             colLeft.querySelectorAll('[data-em]').forEach(b => b.onclick = () => { bm.selectedEmitter = Number(b.dataset.em); renderActiveTabDock(); });
-            colLeft.querySelector('#bm-add-em').onclick = () => {
-                bm.emitters.push({ x: Math.round(arena.w / 2), y: Math.round(arena.h / 2), pattern: 'spiral', count: 4, speed: 2, interval: 12, spread: 360, color: '#ffffff', assetFile: '', size: 5 });
-                bm.selectedEmitter = bm.emitters.length - 1;
-                renderActiveTabDock();
-            };
             colLeft.querySelector('#em-pat').onchange = e => em.pattern = e.target.value;
             colLeft.querySelector('#em-cnt').oninput = e => em.count = Math.max(1, Number(e.target.value) || 1);
             colLeft.querySelector('#em-int').oninput = e => em.interval = Math.max(2, Number(e.target.value) || 15);
@@ -7878,17 +7901,10 @@ Promise.all([
                         <button type="button" class="ed-pill big ${bm.playing ? 'on' : ''}" id="pl-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
                     </div>
                     <div class="ed-hint">Drag a platform right on the stage to move it. Tap + / − to resize. The soul lands on platforms and jumps from them.</div>
-                    <div style="overflow:auto; display:flex; flex-direction:column; gap:6px;">${cards || '<div class="ed-empty">No platforms yet. Tap the big button below, then drag the new platform on the stage.</div>'}</div>
-                    <button type="button" class="ed-big-add" id="pl-add">+ ADD PLATFORM</button>
+                    <div style="overflow:auto; display:flex; flex-direction:column; gap:6px;">${cards || '<div class="ed-empty">No platforms yet. Tap + in the sidebar to add one, then drag it on the stage.</div>'}</div>
                 </div>
             `;
             colLeft.querySelector('#pl-play').onclick = () => { kfPlay(!bm.playing); renderActiveTabDock(); };
-            colLeft.querySelector('#pl-add').onclick = () => {
-                const n = plats.length;
-                plats.push({ x: Math.round(arena.w / 2 - 35), y: Math.min(arena.h - 24, 70 + n * 18), w: 70, h: 10 });
-                bm.edSel = plats.length - 1;
-                playSfx('menu_select'); renderActiveTabDock();
-            };
             colLeft.querySelectorAll('[data-pf]').forEach(inp => inp.oninput = e => {
                 const p = plats[+e.target.dataset.p]; if (!p) return;
                 const f = e.target.dataset.pf;
@@ -7994,14 +8010,12 @@ Promise.all([
                     <div class="ed-hero" style="color:#ff9900;">ORANGE SOUL · SLIDING TRACK</div>
                     <div class="ed-row">
                         <button type="button" class="ed-pill big ${bm.playing ? 'on' : ''}" id="wl-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
-                        <button type="button" class="ed-pill big" id="wl-add">+ TRACK</button>
                     </div>
                     <div class="ed-hint">Drag a wall on the stage: sideways moves the wall, up and down moves its whole track. WHITE hurts the soul. DARK BLUE also hurts, but the orange dash smashes it.</div>
                     <div style="overflow:auto; display:flex; flex-direction:column; gap:8px;">${rowHtml}</div>
                 </div>
             `;
             colLeft.querySelector('#wl-play').onclick = () => { kfTrackBake(); kfPlay(!bm.playing); renderActiveTabDock(); };
-            colLeft.querySelector('#wl-add').onclick = () => { ow.rows.push({ y: Math.min(arena.h - 10, 20 + ow.rows.length * 24), h: 16, speed: -2, segments: [{ x: Math.round(arena.w * 0.6), w: 48, blue: false }] }); playSfx('menu_select'); renderActiveTabDock(); };
             colLeft.querySelectorAll('[data-wdel]').forEach(b => b.onclick = () => { ow.rows.splice(+b.dataset.wdel, 1); kfTrackBake(); playSfx('menu_back'); renderActiveTabDock(); });
             colLeft.querySelectorAll('[data-waddle]').forEach(b => b.onclick = () => { const row = ow.rows[+b.dataset.waddle]; if (row && row.segments.length < 30) row.segments.push({ x: Math.round(arena.w * 0.7), w: 36, blue: false }); kfTrackBake(); renderActiveTabDock(); });
             colLeft.querySelectorAll('[data-wf]').forEach(inp => inp.oninput = e => {
@@ -8053,14 +8067,12 @@ Promise.all([
                     <div class="ed-hero" style="color:#ffff00;">YELLOW SOUL · DESTRUCTIBLE PROJECTILES</div>
                     <div class="ed-row">
                         <button type="button" class="ed-pill big ${bm.playing ? 'on' : ''}" id="tg-play">${bm.playing ? '■ STOP' : '▶ PREVIEW'}</button>
-                        <button type="button" class="ed-pill big" id="tg-add">+ PROJECTILE</button>
                     </div>
                     <div class="ed-hint">Drag a dark-blue projectile on the stage to move it. It hurts the soul, but a yellow shot destroys it. Use KEYFRAMES for other bullets.</div>
                     <div style="overflow:auto; display:flex; flex-direction:column; gap:6px;">${cards}</div>
                 </div>
             `;
             colLeft.querySelector('#tg-play').onclick = () => { kfTargetsBake(); kfPlay(!bm.playing); renderActiveTabDock(); };
-            colLeft.querySelector('#tg-add').onclick = () => { const n = tg.length; tg.push({ shape: 'circle', x: Math.min(arena.w - 10, 40 + n * 18), y: Math.min(arena.h - 10, 30 + n * 20), r: 8, w: 20, h: 20, vx: -1.5, vy: 0 }); bm.edSel = tg.length - 1; playSfx('menu_select'); renderActiveTabDock(); };
             colLeft.querySelectorAll('[data-tdel]').forEach(b => b.onclick = () => { tg.splice(+b.dataset.tdel, 1); bm.edSel = null; kfTargetsBake(); playSfx('menu_back'); renderActiveTabDock(); });
             colLeft.querySelectorAll('[data-tshape]').forEach(b => b.onclick = () => { const t = tg[+b.dataset.i]; if (!t) return; t.shape = b.dataset.tshape === 'rect' ? 'rect' : 'circle'; kfTargetsBake(); playSfx('menu_move'); renderActiveTabDock(); });
             colLeft.querySelectorAll('[data-tf]').forEach(inp => {
