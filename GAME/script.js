@@ -1805,6 +1805,11 @@ let soulIntro = 0;
 const SOUL_INTRO_TICKS = 16;
 let soulIntroFrom = { x: 320, y: 190 };
 let soulIntroTo = { x: 320, y: 190 };
+// At the end of the attack the soul flies back to Kris the same way
+let soulExit = 0;
+const SOUL_EXIT_TICKS = 16;
+let soulExitFrom = { x: 320, y: 190 };
+let soulExitTo = { x: 320, y: 190 };
 
 // ============================================================================
 // SOUL MODES  (set per attack with  soulMode = red | blue | green | yellow | orange)
@@ -1964,6 +1969,7 @@ function resetSoulMode() {
     sm.shatterShards = [];
     sm.grazeT = 0; sm.blockT = 0; sm.hitFx = []; sm.soulShatter = [];
     soulIntro = 0;
+    soulExit = 0;
 }
 
 
@@ -3698,8 +3704,32 @@ function updateSoulIntro() {
     }
 }
 
+// End of the attack: the soul flies back to Kris while the box shrinks and spins out
+function beginEnemyTurnExit() {
+    if (soulExit > 0) return;
+    const chest = krisChestPoint();
+    soulExitFrom = { x: soul.x, y: soul.y };
+    soulExitTo = { x: chest.x, y: chest.y };
+    soulExit = SOUL_EXIT_TICKS;
+}
+
+function updateSoulExit() {
+    soulExit--;
+    const p = 1 - Math.max(0, soulExit) / SOUL_EXIT_TICKS;
+    const e = 1 - Math.pow(1 - p, 3);                 // fast start, soft landing
+    soul.x = soulExitFrom.x + (soulExitTo.x - soulExitFrom.x) * e;
+    soul.y = soulExitFrom.y + (soulExitTo.y - soulExitFrom.y) * e - Math.sin(Math.PI * e) * 10;   // small arc
+    if (soulExit <= 0) {
+        soulExit = 0;
+        soul.x = soulExitTo.x;
+        soul.y = soulExitTo.y;
+        endEnemyTurn();
+    }
+}
+
 function updateEnemyTurn() {
     if (soulIntro > 0) { updateSoulIntro(); return; }
+    if (soulExit > 0) { updateSoulExit(); return; }
     const dashMult = (sm.mode === 'orange' && sm.dashing) ? (sm.dashCharged ? 3.5 : 2.5) : 1;
     enemyTurnTimer -= dashMult;
 
@@ -3825,7 +3855,7 @@ function updateEnemyTurn() {
     }
     soulGrazing = grazing;
 
-    if (enemyTurnTimer <= 0) endEnemyTurn();
+    if (enemyTurnTimer <= 0) beginEnemyTurnExit();
 }
 
 function damageParty(preferred, baseDamage = 18) {
@@ -4651,6 +4681,20 @@ function drawStars() {
     starParticles.forEach(p => ctx.fillRect(p.x, p.y, 4, 4));
 }
 
+// Battle box entry / exit animation: grows from almost nothing and spins in, or shrinks and spins out
+function arenaBoxAnim() {
+    if (currentState !== STATES.ENEMY_TURN) return null;
+    if (soulIntro > 0) {
+        const e = 1 - Math.pow(Math.max(0, soulIntro) / SOUL_INTRO_TICKS, 3);   // same curve as the soul tween
+        return { scale: 0.06 + 0.94 * e, rot: -Math.PI * (1 - e) };
+    }
+    if (soulExit > 0) {
+        const e = 1 - Math.pow(Math.max(0, soulExit) / SOUL_EXIT_TICKS, 3);
+        return { scale: 1 - 0.94 * e, rot: -Math.PI * e };
+    }
+    return null;
+}
+
 function drawBattleArena() {
     // With a screen-wide soul there is no box to draw
     if (currentState === STATES.ENEMY_TURN && activeAttack && activeAttack.freeSoul) {
@@ -4658,6 +4702,15 @@ function drawBattleArena() {
         if (currentState === STATES.ENEMY_TURN && sm.mode === 'purple') drawPurpleWeb();
         drawSoul();
         return;
+    }
+    const boxAnim = arenaBoxAnim();
+    ctx.save();
+    if (boxAnim) {
+        const bcx = arena.x + arena.w / 2, bcy = arena.y + arena.h / 2;
+        ctx.translate(bcx, bcy);
+        ctx.rotate(boxAnim.rot);
+        ctx.scale(boxAnim.scale, boxAnim.scale);
+        ctx.translate(-bcx, -bcy);
     }
     ctx.fillStyle = '#000000';
     ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
@@ -4686,21 +4739,23 @@ function drawBattleArena() {
     // keyframe bullets are not clipped by default: they can fly in from outside the box
     if (kfa && !kfa.kf.clip) drawKeyframeAttack(kfa, false);
 
-    if (currentState !== STATES.ENEMY_TURN) return;
+    if (currentState === STATES.ENEMY_TURN) {
+        if (activeAttack && activeAttack.advanced) drawAdvancedAttack();
+        if (activeAttack && activeAttack.error) {
+            ctx.fillStyle = '#ffff00';
+            ctx.font = `14px ${FONT_FAMILY}`;
+            ctx.fillText(`ADVANCED ATTACK ERROR: ${activeAttack.error}`, 20, 392);
+        }
 
-    if (activeAttack && activeAttack.advanced) drawAdvancedAttack();
-    if (activeAttack && activeAttack.error) {
-        ctx.fillStyle = '#ffff00';
-        ctx.font = `14px ${FONT_FAMILY}`;
-        ctx.fillText(`ADVANCED ATTACK ERROR: ${activeAttack.error}`, 20, 392);
+        bullets.forEach(b => {
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2);
+            ctx.fill();
+        });
     }
-
-    bullets.forEach(b => {
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2);
-        ctx.fill();
-    });
+    ctx.restore();
+    if (currentState !== STATES.ENEMY_TURN) return;
 
     drawSoul();
 }
@@ -4980,8 +5035,9 @@ function drawSoul() {
         if (sm.mode === 'yellow' && sm.charge > 0 && Math.floor(sm.charge / 4) % 2 === 1) {
             chargeRec = sm.charge >= SOUL_CHARGE_FRAMES ? SOUL_FX.charge_white : SOUL_FX.charge_dark;
         }
-        // Pops out of Kris: grows from small to full size while the intro tween runs
-        const introScale = soulIntro > 0 ? Math.min(1, 0.35 + (1 - soulIntro / SOUL_INTRO_TICKS) / 0.3 * 0.65) : 1;
+        // Pops out of Kris: grows from small to full size; sinks back into Kris on the way out
+        const introScale = soulIntro > 0 ? Math.min(1, 0.35 + (1 - soulIntro / SOUL_INTRO_TICKS) / 0.3 * 0.65)
+                         : soulExit > 0 ? Math.max(0.35, 1 - (1 - soulExit / SOUL_EXIT_TICKS) * 0.65) : 1;
         ctx.save();
         if (introScale < 1) { ctx.translate(soul.x, soul.y); ctx.scale(introScale, introScale); ctx.translate(-soul.x, -soul.y); }
         if (!(chargeRec && drawSoulFx(chargeRec, soul.x, soul.y))) drawSoulSprite(sm.mode, soul.x, soul.y, soulSpriteAngle());
