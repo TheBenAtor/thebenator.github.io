@@ -10043,14 +10043,12 @@ const DFM = (function () {
             bouncyText('DELTARUNE', W / 2, 76, 46, '#ffe14d', '#a3002e', 2.5, 0.55, bounce);
             bouncyText('FIGHT MAKER', W / 2, 106, 24, '#4de1ff', '#0b2f8a', 2, 0.7, bounce);
         }
-        // splash text: slanted yellow line next to the logo, pulsing a little like a classic splash
+        // splash text: slanted yellow line next to the logo (steady: no pulsing)
         const splash = TITLE_SPLASHES[ui.splashIdx || 0] || '';
         if (splash) {
-            const pulse = 1 + 0.05 * Math.sin(ui.t * 0.22);
             ctx.save();
             ctx.translate(W / 2 + 252, 62 - bounce * 0.5);
             ctx.rotate(-0.22);
-            ctx.scale(pulse, pulse);
             ctx.font = `bold 15px ${FONT_FAMILY}`;
             ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
             ctx.fillStyle = '#3a2c00'; ctx.fillText(splash, 2, 2, 240);
