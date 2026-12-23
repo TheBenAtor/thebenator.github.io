@@ -9954,6 +9954,75 @@ const DFM = (function () {
     logo.img.onerror = () => console.warn('Title logo not found, using the text banner. Put DFM.png in', ASSET_BASE);
     logo.img.src = ASSET_BASE + 'DFM.png';
 
+    // Title screen splash texts: Deltarune lore, community shout-outs and meta jokes. One is picked at random each visit.
+    const TITLE_SPLASHES = [
+        // lore
+        "WELCOME TO THE DARK WORLD!",
+        "KRIS, WHERE ARE WE?!",
+        "IT'S JUST A GAME... OR IS IT?",
+        "DON'T FORGET THE RULES!",
+        "SUSIE EATS CHALK FOR BREAKFAST",
+        "RALSEI IS THE PRINCE OF DARK",
+        "KRIS IS QUIET ON PURPOSE",
+        "LANCER'S BIKE HAS NO BRAKES",
+        "THE KNIGHT IS LISTENING...",
+        "GASTER IS WATCHING (PROBABLY)",
+        "ENTRY NUMBER SEVENTEEN",
+        "FRIEND INSIDE ME",
+        "QUEEN'S MANSION HAS A BASEMENT",
+        "SPAMTON KNOWS A GOOD DEAL",
+        "NO [KROMER] REQUIRED",
+        "BERDLY'S ARMS HAVE MUSCLES!",
+        "NOELLE REMEMBERS EVERYTHING",
+        "THE THIRD SANCTUARY AWAITS",
+        "ASGORE'S FAVORITE FLOWER IS GOLD",
+        "TORIEL'S PIE IS WORTH THE WAIT",
+        "TEM FLAK IS NOT A FOOD GROUP",
+        "THE LAKE IS DEEPER THAN IT LOOKS",
+        "ALPHYS' CLASSROOM IS DARK",
+        "UNDERTALE WAS ONLY THE BEGINNING",
+        "THE ANOMALY IS IN CONTROL",
+        "HEY! THAT'S DESS'S TRUCK!",
+        "THE WORLD WAS COVERED IN DARKNESS",
+        "DELTARUNE CHAPTER 5 WHEN?",
+        // community
+        "VISIT DELTARUNESIM.COM!",
+        "PUSKEVIT MADE DELTARUNESIM.COM!",
+        "THANKS PUSKEVIT!",
+        "GO PLAY DELTARUNESIM.COM AFTER THIS!",
+        "MADE BY FANS, FOR FANS",
+        "COMMUNITY FIGHTS ARE OPEN!",
+        "UPLOAD YOUR OWN FIGHT!",
+        "PRESS MAKE TO BUILD A FIGHT",
+        "THE EDITOR LIVES INSIDE THIS PAGE",
+        "FAN-MADE, NOT BY TOBY FOX",
+        // meta
+        "NOW WITH REAL SPRITES!",
+        "THE SOUL LEAVES KRIS'S BODY",
+        "THE BOX SPINS IN!",
+        "THE BOX SPINS OUT!",
+        "GRAZE FOR TP!",
+        "HOLD Z TO CHARGE!",
+        "YELLOW SOUL: Z FOR SHOTS",
+        "ORANGE SOUL: Z TO DASH",
+        "GREEN SOUL: BLOCK THE NOTES",
+        "BLUE SOUL: GRAVITY WORKS",
+        "PURPLE SOUL: FOLLOW THE LINES",
+        "DON'T GET HIT!",
+        "THE SOUL ALWAYS RETURNS TO KRIS",
+        "SPLASH TEXT #42",
+        "THIS SPLASH TEXT IS RANDOM",
+        "100% CERTIFIED SPLASH TEXT",
+        "THE TEXT IS NOT A BUG",
+        "YOU ARE READING A SPLASH TEXT",
+        "LOOK BEHIND YOU",
+        "TAB OPENS THE EDITOR",
+        "NOW IN 640x480!",
+        "Z CONFIRMS EVERYTHING",
+        "PRESS X TO SLOW THE SOUL",
+        "THIS BOX IS SMALLER THAN IT LOOKS"
+    ];
+
     function drawTitle() {
         const ex = ui.exit, p = ex ? Math.min(1, ex.t / 24) : 0;
         // the middle of the screen stays clear so you can watch the SOUL weave through the demo attacks
@@ -9973,6 +10042,20 @@ const DFM = (function () {
         } else {
             bouncyText('DELTARUNE', W / 2, 76, 46, '#ffe14d', '#a3002e', 2.5, 0.55, bounce);
             bouncyText('FIGHT MAKER', W / 2, 106, 24, '#4de1ff', '#0b2f8a', 2, 0.7, bounce);
+        }
+        // splash text: slanted yellow line next to the logo, pulsing a little like a classic splash
+        const splash = TITLE_SPLASHES[ui.splashIdx || 0] || '';
+        if (splash) {
+            const pulse = 1 + 0.05 * Math.sin(ui.t * 0.22);
+            ctx.save();
+            ctx.translate(W / 2 + 252, 62 - bounce * 0.5);
+            ctx.rotate(-0.22);
+            ctx.scale(pulse, pulse);
+            ctx.font = `bold 15px ${FONT_FAMILY}`;
+            ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+            ctx.fillStyle = '#3a2c00'; ctx.fillText(splash, 2, 2, 240);
+            ctx.fillStyle = '#ffff00'; ctx.fillText(splash, 0, 0, 240);
+            ctx.restore();
         }
         ctx.restore();
         // buttons live on a band along the bottom
@@ -10120,9 +10203,14 @@ const DFM = (function () {
         ctx.save();
         ctx.translate(offsetX, offsetY);
         ctx.scale(scale, scale);
-        if (ui.scene === 'title') drawTitle();
-        else if (ui.scene === 'login') drawLogin();
-        else drawLevels();
+        if (ui.scene === 'title') {
+            if (!ui.splashOn) { ui.splashOn = true; ui.splashIdx = Math.floor(Math.random() * TITLE_SPLASHES.length); }
+            drawTitle();
+        } else {
+            ui.splashOn = false;
+            if (ui.scene === 'login') drawLogin();
+            else drawLevels();
+        }
         if (ui.scene === 'title') ui.fcount = 2;
         drawToast();
         ctx.restore();
