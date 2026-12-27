@@ -2174,33 +2174,41 @@ const currentActions = () => ACTIONS_BY_MEMBER[party[currentPartyIndex].id];
 // Fixed unit: 1 unit = 1 CSS pixel on every screen. DPI is never read here, so the look
 // is the same on a laptop, a phone and a 4K monitor. 1 image pixel = 2 screen pixels:
 // the 640x480 buffer is really 320x240 visual pixels (Toby Fox rule).
-let scale = 1, offsetX = 0, offsetY = 0;
+let scale = 1, offsetX = 0, offsetY = 0, viewScaleX = 1, viewScaleY = 1;
+// The drawing buffer matches the shown frame (cw x ch), and all game drawing uses the virtual
+// 640x480 grid through a transform. Sprites keep hard nearest-neighbour pixels; text is drawn
+// at full screen resolution, so the Determination pixel font stays crisp instead of blocky.
+function applyViewTransform() {
+    ctx.setTransform(viewScaleX, 0, 0, viewScaleY, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+}
 function resizeCanvas() {
     const cssW = window.innerWidth;
     const cssH = window.innerHeight;
 
-    // 1. The drawing buffer is the game's 1x size: 640x480. No DPI factor.
-    canvas.width = V_WIDTH;
-    canvas.height = V_HEIGHT;
-    // 2. Letterbox the 640x480 buffer inside the window (or the editor's stage rect) at the largest
-    //    fit scale. Snap the frame to whole CSS pixels, so no half pixel can blur it. Nothing is
-    //    scaled by DPI.
+    // 1. Letterbox the virtual 640x480 playfield inside the window (or the editor's stage rect)
+    //    at the largest fit scale. Snap the frame to whole CSS pixels. Nothing is scaled by DPI.
     const r = window.__stageRect || { x: 0, y: 0, w: cssW, h: cssH };
     const fit = Math.min(r.w / V_WIDTH, r.h / V_HEIGHT);
     const cw = Math.max(1, Math.floor(V_WIDTH * fit));
     const ch = Math.max(1, Math.floor(V_HEIGHT * fit));
     scale = cw / V_WIDTH;
+    viewScaleX = cw / V_WIDTH;
+    viewScaleY = ch / V_HEIGHT;
     offsetX = Math.round(r.x + (r.w - cw) / 2);
     offsetY = Math.round(r.y + (r.h - ch) / 2);
 
-    // 3. CSS shows the frame at whole pixels, centred, with hard pixel edges. No DPI factor.
+    // 2. The buffer is the on-screen frame size (1 canvas pixel = 1 CSS pixel). No DPI factor.
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+
+    // 3. CSS shows the frame at whole pixels, centred, with no scaling.
     const cs = canvas.style;
     cs.position = 'fixed';
     cs.left = `${offsetX}px`;
     cs.top = `${offsetY}px`;
     cs.width = `${cw}px`;
     cs.height = `${ch}px`;
-    cs.imageRendering = 'pixelated';
+    cs.imageRendering = 'auto';
 }
 window.addEventListener('resize', resizeCanvas);
 resizeCanvas();
@@ -5320,7 +5328,9 @@ function drawSoul() {
 
 function render() {
     menuSoulFrame++;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    applyViewTransform();
 
     ctx.save();
 
@@ -10027,6 +10037,34 @@ const DFM = (function () {
     const toast = (msg, frames = 180) => { ui.toast = { msg, t: frames }; };
     const releaseKeys = () => { for (const k in keys) keys[k] = false; };
 
+    // Settings page (own screen, same style as the fight browser).
+    const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+    function toggleFull() {
+        try {
+            if (isFull()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+            else { const el = document.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen).call(el); }
+        } catch (_) {}
+    }
+    const SETTINGS_ROWS = [
+        { id: 'sound', label: 'SOUND', value: () => (audioPrefs.muted ? 'OFF' : 'ON'),
+          onTap: () => toggleMute() },
+        { id: 'music', label: 'MUSIC VOLUME', value: () => Math.round(audioPrefs.music * 100) + '%',
+          onTap: () => setMusicVolume(audioPrefs.music >= 0.99 ? 0 : Math.round(audioPrefs.music * 10 + 1) / 10),
+          adjust: d => setMusicVolume(audioPrefs.music + d / 10) },
+        { id: 'sfx', label: 'SFX VOLUME', value: () => Math.round(audioPrefs.sfx * 100) + '%',
+          onTap: () => setSfxVolume(audioPrefs.sfx >= 0.99 ? 0 : Math.round(audioPrefs.sfx * 10 + 1) / 10),
+          adjust: d => setSfxVolume(audioPrefs.sfx + d / 10) },
+        { id: 'fullscreen', label: 'FULLSCREEN', value: () => (isFull() ? 'ON' : 'OFF'),
+          onTap: () => toggleFull() },
+        { id: 'back', label: 'BACK', value: null, onTap: () => back() }
+    ];
+    function settingActivate(i) {
+        const r = SETTINGS_ROWS[i];
+        if (!r) return;
+        r.onTap();
+        if (r.id !== 'back') sfx('menu_select');
+    }
+
     // ------------------------------------------------------------------------
     // Navigation and actions
     // ------------------------------------------------------------------------
@@ -10039,6 +10077,12 @@ const DFM = (function () {
         ui.scene = 'levels'; ui.returnTo = from; ui.active = true; ui.exit = null;
         window.__appMode = 'title';
         ui.tab = 0; ui.sel = 0; ui.scroll = 0;
+        releaseKeys(); syncBody();
+    }
+    function openSettings(from) {
+        ui.scene = 'settings'; ui.returnTo = from || 'play'; ui.active = true; ui.exit = null;
+        window.__appMode = 'title';
+        ui.sel = 0;
         releaseKeys(); syncBody();
     }
     function closeOverlay() {
@@ -10075,6 +10119,10 @@ const DFM = (function () {
     }
     function back() {
         sfx('menu_move');
+        if (ui.scene === 'settings') {
+            if (ui.returnTo === 'play') { closeOverlay(); return; }
+            ui.scene = 'title'; ui.sel = 0; return;
+        }
         if (ui.scene === 'levels') {
             if (ui.tab === 1 && ui.creator) { ui.creator = null; ui.sel = 0; ui.scroll = 0; return; }
             if (ui.returnTo === 'play') { closeOverlay(); return; }
@@ -10090,6 +10138,15 @@ const DFM = (function () {
         if (a === 'ok') { activate(); return; }
         if (a === 'back') { back(); return; }
         const n = Math.max(1, ui.fcount);
+        if (ui.scene === 'settings') {
+            if (a === 'up') { ui.sel = (ui.sel + n - 1) % n; sfx('menu_move'); }
+            else if (a === 'down') { ui.sel = (ui.sel + 1) % n; sfx('menu_move'); }
+            else if (a === 'left' || a === 'right') {
+                const r = SETTINGS_ROWS[ui.sel];
+                if (r && r.adjust) { r.adjust(a === 'right' ? 1 : -1); sfx('menu_move'); }
+            }
+            return;
+        }
         if (ui.scene === 'levels') {
             if (a === 'up') { if (ui.sel > 0) { ui.sel--; sfx('menu_move'); } }
             else if (a === 'down') { if (ui.sel < n - 1) { ui.sel++; sfx('menu_move'); } }
@@ -10678,6 +10735,22 @@ const DFM = (function () {
         text(fit(foot, 540, 11, false), 44, 419, 11, '#4de1ff', 'left', false);
         text('Z: SELECT   X: BACK   ←→ / Q E: TABS' + (ui.tab === 1 ? '   C: BUILDER' : ''), 44, 434, 11, '#777777', 'left', false);
     }
+    function drawSettings() {
+        ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0, 0, W, H);
+        panel(100, 60, 440, 372);
+        text('SETTINGS', W / 2, 108, 26, '#ffff00', 'center');
+        const rowH = 44, gap = 8, x = 132, w = 376, y0 = 134;
+        SETTINGS_ROWS.forEach((r, i) => {
+            const sel = i === ui.sel, y = y0 + i * (rowH + gap);
+            reg(x, y, w, rowH, () => settingActivate(i), i);
+            nine(x, y, w, rowH, sel ? 'y' : 'n', true);
+            if (sel) drawMenuSoul('set', x + 16, y + rowH / 2, 14);
+            text(r.label, x + 34, y + rowH / 2 + 6, 18, sel ? '#ffff00' : '#ffffff');
+            if (r.value) text(r.value(), x + w - 18, y + rowH / 2 + 6, 18, sel ? '#ffff00' : '#4de1ff', 'right');
+        });
+        ui.fcount = SETTINGS_ROWS.length;
+        text('↑↓ MOVE   ←→ / Z CHANGE   X BACK', W / 2, 412, 11, '#8a8a8a', 'center', false);
+    }
     function drawToast() {
         if (!ui.toast) return;
         setFont(14);
@@ -10687,6 +10760,7 @@ const DFM = (function () {
     }
     function drawFrontEnd() {
         hits = []; actions = []; autoIdx = 0;
+        applyViewTransform();
         ctx.save();
         if (ui.scene === 'title') {
             if (!ui.splashOn) { ui.splashOn = true; ui.splashText = titleSplashes[Math.floor(Math.random() * titleSplashes.length)] || ''; }
@@ -10694,6 +10768,7 @@ const DFM = (function () {
         } else {
             ui.splashOn = false;
             if (ui.scene === 'login') drawLogin();
+            else if (ui.scene === 'settings') drawSettings();
             else drawLevels();
         }
         if (ui.scene === 'title') ui.fcount = 2;
@@ -10819,7 +10894,7 @@ const DFM = (function () {
     return {
         config: DFM_CONFIG, TIERS, tierFor, computeCP,
         analyze: analyzeDifficulty, downloadZip, publish,
-        openMenu: () => openLevels('play'), getSession: () => session,
+        openMenu: () => openLevels('play'), openSettings: () => openSettings('play'), getSession: () => session,
         _buildZip: buildZip, _crc32: crc32
     };
 })();
@@ -10883,35 +10958,8 @@ window.DFM = DFM;
     const side = wrap.querySelector('#pm-side'), list = wrap.querySelector('#pm-list'),
         title = wrap.querySelector('#pm-title'), hint = wrap.querySelector('#pm-hint');
 
-    let paused = false, sel = 0, shown = [], audioT = 0, page = 'main';
+    let paused = false, sel = 0, shown = [], audioT = 0;
     const items = [];
-    const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
-    function toggleFull() {
-        try {
-            if (isFull()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-            else { const el = document.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen).call(el); }
-        } catch (_) {}
-    }
-    const settingsItems = [
-        { id: 'set-sound', label: () => 'SOUND: ' + (audioPrefs.muted ? 'OFF' : 'ON'), keepOpen: true,
-          onClick() { toggleMute(); sfxSafe('menu_select'); } },
-        { id: 'set-music', label: () => 'MUSIC: ' + Math.round(audioPrefs.music * 100) + '%', keepOpen: true,
-          onClick() { setMusicVolume(audioPrefs.music >= 0.99 ? 0 : Math.round(audioPrefs.music * 10 + 1) / 10); },
-          adjust(dir) { setMusicVolume(audioPrefs.music + dir / 10); } },
-        { id: 'set-sfx', label: () => 'SFX: ' + Math.round(audioPrefs.sfx * 100) + '%', keepOpen: true,
-          onClick() { setSfxVolume(audioPrefs.sfx >= 0.99 ? 0 : Math.round(audioPrefs.sfx * 10 + 1) / 10); },
-          adjust(dir) { setSfxVolume(audioPrefs.sfx + dir / 10); } },
-        { id: 'set-full', label: () => 'FULLSCREEN: ' + (isFull() ? 'ON' : 'OFF'), keepOpen: true,
-          onClick() { toggleFull(); } },
-        { id: 'set-back', label: 'BACK', keepOpen: true, onClick() { backToPause(); } }
-    ];
-    function backToPause() {
-        page = 'main';
-        render();
-        const idx = shown.findIndex(x => x.id === 'settings');
-        if (idx >= 0) { sel = idx; render(); }
-        sfxSafe('menu_back');
-    }
     const txt = v => (typeof v === 'function' ? v() : v);
     // selected-item soul pointer: the red soul sprite, sliding between items with an ease-in-out tween
     const soul = document.createElement('img');
@@ -10951,12 +10999,8 @@ window.DFM = DFM;
     }
 
     function render() {
-        const src = page === 'settings' ? settingsItems : items;
-        shown = src.filter(i => !i.when || i.when()).sort((a, b) => (a.order || 0) - (b.order || 0));
+        shown = items.filter(i => !i.when || i.when()).sort((a, b) => (a.order || 0) - (b.order || 0));
         sel = Math.min(sel, Math.max(0, shown.length - 1));
-        hint.innerHTML = page === 'settings'
-            ? '&#8593;&#8595; MOVE &nbsp; &#8592;&#8594; ADJUST &nbsp; Z TOGGLE &nbsp; X BACK'
-            : '&#8593;&#8595; MOVE &nbsp; Z SELECT &nbsp; X BACK';
         list.textContent = '';
         shown.forEach((it, idx) => {
             const b = document.createElement('button');
@@ -10987,7 +11031,7 @@ window.DFM = DFM;
 
     function open() {
         if (paused || window.__makerMode || window.__appMode !== 'play') return;
-        paused = true; page = 'main'; sel = 0;
+        paused = true; sel = 0;
         for (const k in keys) keys[k] = false;
         render();
         wrap.classList.add('open');
@@ -10997,7 +11041,6 @@ window.DFM = DFM;
     }
     function close() {
         if (!paused) return;
-        page = 'main';
         paused = false;
         clearTimeout(audioT);
         try { if (audioCtx) audioCtx.resume(); } catch (_) {}
@@ -11025,7 +11068,7 @@ window.DFM = DFM;
 
     // ---- built-in entries (these replace the old corner buttons) ----
     api.addItem({ id: 'resume', label: 'RESUME', order: 0, onClick() {} })
-       .addItem({ id: 'settings', label: 'SETTINGS', order: 5, keepOpen: true, onClick() { page = 'settings'; sel = 0; render(); sfxSafe('menu_select'); } })
+       .addItem({ id: 'settings', label: 'SETTINGS', order: 5, onClick() { if (window.DFM && window.DFM.openSettings) window.DFM.openSettings(); } })
        .addItem({ id: 'edit', label: 'EDIT MODE [TAB]', order: 10, onClick() { window.__dfmMaker && window.__dfmMaker.setMakerMode(true); } })
        .addItem({ id: 'levels', label: 'LEVEL MENU', order: 20, when: () => !!window.DFM, onClick() { window.DFM.openMenu(); } })
        .addItem({ id: 'loadzip', label: 'LOAD ZIP', order: 30, when: () => !!window.__modLoaderActions, onClick() { window.__modLoaderActions.loadZip(); } })
@@ -11051,12 +11094,8 @@ window.DFM = DFM;
         if (e.repeat && !['arrowup', 'arrowdown'].includes(k)) return;
         if (k === 'arrowup') { sel = (sel - 1 + shown.length) % shown.length; mark(); sfxSafe('menu_move'); }
         else if (k === 'arrowdown') { sel = (sel + 1) % shown.length; mark(); sfxSafe('menu_move'); }
-        else if (k === 'arrowleft' || k === 'arrowright') {
-            const it = shown[sel];
-            if (it && it.adjust) { it.adjust(k === 'arrowright' ? 1 : -1); render(); sfxSafe('menu_move'); }
-        }
         else if (k === 'z' || k === 'enter' || k === ' ') activate(sel);
-        else if (k === 'x' || k === 'escape' || k === 'backspace') { if (page === 'settings') backToPause(); else close(); }
+        else if (k === 'x' || k === 'escape' || k === 'backspace') close();
     }, true);
     window.addEventListener('resize', () => paused && layout());
 
