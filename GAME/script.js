@@ -10482,7 +10482,8 @@ const DFM = (function () {
     logo.img.onerror = () => console.warn('Title logo not found, using the text banner. Put DFM.png in', ASSET_BASE);
     logo.img.src = ASSET_BASE + 'DFM.png';
 
-    // Title icon buttons: 32x32 sprite sheets with 3 frames (normal, highlighted, pressed). 1 image pixel = 2 screen pixels.
+    // Title icon buttons: 32x32 sprite sheets with 3 frames (normal, highlighted, pressed). Drawn at 1.5x so they stay small.
+    const ICON_SIZE = 48;
     const titleIcons = {};
     [['settings', 'settingsbtn.png'], ['discord', 'discordbtn.png']].forEach(([k, f]) => {
         const img = new Image();
@@ -10491,17 +10492,27 @@ const DFM = (function () {
     });
     function iconBtn(key, x, y, o = {}) {
         const idx = o.disabled ? -1 : (o.idx != null ? o.idx : autoIdx++);
-        reg(x, y, 64, 64, o.disabled ? null : o.onTap, idx);
+        const hit = { x, y, w: ICON_SIZE, h: ICON_SIZE, onTap: o.disabled ? null : o.onTap, idx, press: true };
+        hits.push(hit);
+        if (idx >= 0) actions[idx] = () => iconRelease(hit, 0);
         const sel = idx >= 0 && idx === ui.sel;
-        const pressed = sel && ui.press && ui.press.idx === idx && ui.t < ui.press.until;
+        const pressed = (ui.held && ui.held.idx === idx) || (ui.press && ui.press.idx === idx && ui.t < ui.press.until);
         const img = titleIcons[key];
         if (img && img.complete && img.naturalWidth) {
             ctx.save(); ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(img, (pressed ? 2 : sel ? 1 : 0) * 32, 0, 32, 32, x, y, 64, 64);
+            ctx.drawImage(img, (pressed ? 2 : sel ? 1 : 0) * 32, 0, 32, 32, x, y, ICON_SIZE, ICON_SIZE);
             ctx.restore();
         } else {
-            nine(x, y, 64, 64, sel ? 'y' : (o.disabled ? 'd' : 'n'), false);
+            nine(x, y, ICON_SIZE, ICON_SIZE, sel ? 'y' : (o.disabled ? 'd' : 'n'), false);
         }
+    }
+    // Runs a pressed icon's action after the press is released and the pressed frame has shown.
+    function iconRelease(hit, heldFrames) {
+        if (ui.pending || !hit.onTap) return;
+        if (hit.idx >= 0) ui.sel = hit.idx;
+        if (heldFrames >= 4) { ui.press = null; hit.onTap(); return; }
+        ui.press = { idx: hit.idx, until: ui.t + 4 };
+        ui.pending = { until: ui.t + 4, fn: hit.onTap };
     }
 
     // Title screen splash texts: Deltarune lore, community shout-outs and meta jokes. One is picked at random each visit.
@@ -10629,7 +10640,7 @@ const DFM = (function () {
         }
         // icon buttons: settings page (wrench) and the community Discord server
         iconBtn('settings', 10, 10, { idx: 2, disabled: !!ex, onTap: () => openSettings('title') });
-        iconBtn('discord', 82, 10, { idx: 3, disabled: !!ex, onTap: () => window.open(DISCORD_URL, '_blank', 'noopener') });
+        iconBtn('discord', 10 + ICON_SIZE + 6, 10, { idx: 3, disabled: !!ex, onTap: () => window.open(DISCORD_URL, '_blank', 'noopener') });
         ctx.restore();
         // buttons live on a band along the bottom
         ctx.save();
@@ -10830,7 +10841,7 @@ const DFM = (function () {
         return null;
     };
     canvas.addEventListener('pointermove', e => {
-        if (!ui.active) return;
+        if (!ui.active || ui.held) return;
         const h = hitAt(toV(e));
         ui.hover = !!(h && h.onTap);
         if (h && h.idx >= 0 && !ui.exit) ui.sel = h.idx;
@@ -10838,8 +10849,23 @@ const DFM = (function () {
     canvas.addEventListener('pointerdown', e => {
         if (!ui.active || e.button !== 0 || ui.exit || ui.busy) return;
         const h = hitAt(toV(e));
-        if (h && h.onTap) { if (h.idx >= 0) { ui.sel = h.idx; ui.press = { idx: h.idx, until: ui.t + 8 }; } h.onTap(); }
+        if (h && h.press && h.onTap) {          // press down now, open the action on release
+            if (h.idx >= 0) ui.sel = h.idx;
+            ui.held = { idx: h.idx, frames: ui.t };
+            try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* not supported */ }
+            return;
+        }
+        if (h && h.onTap) { if (h.idx >= 0) ui.sel = h.idx; h.onTap(); }
     });
+    canvas.addEventListener('pointerup', e => {
+        if (!ui.held) return;
+        const held = ui.held; ui.held = null;
+        if (!ui.active || ui.exit || ui.busy) return;
+        const h = hitAt(toV(e));
+        if (!h || !h.press || h.idx !== held.idx) return;   // released outside the same button
+        iconRelease(h, ui.t - held.frames);
+    });
+    canvas.addEventListener('pointercancel', () => { ui.held = null; });
     canvas.addEventListener('wheel', e => {
         if (!ui.active || ui.scene !== 'levels') return;
         e.preventDefault();
@@ -10894,6 +10920,10 @@ const DFM = (function () {
             ui.t++;
             if (ui.toast && --ui.toast.t <= 0) ui.toast = null;
             pollPad();
+            if (ui.pending && ui.t >= ui.pending.until) {
+                const fn = ui.pending.fn; ui.pending = null; ui.press = null;
+                try { fn(); } catch (err) { console.error('[menu]', err); }
+            }
             if (ui.exit && ++ui.exit.t >= 24) { finishMake(); return; }
             if (ui.returnTo === 'title' && !ui.exit) { demoAI(); _update(); }   // exiting = frozen demo
             return;                                                             // opened from play = battle paused
