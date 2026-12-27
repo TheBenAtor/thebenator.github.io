@@ -2158,18 +2158,22 @@ function resizeCanvas() {
     // 1. The drawing buffer is the game's 1x size: 640x480. No DPI factor.
     canvas.width = V_WIDTH;
     canvas.height = V_HEIGHT;
-    // 2. CSS scales the 640x480 buffer to the viewport. Nearest-neighbour, no DPI.
-    canvas.style.width = `${cssW}px`;
-    canvas.style.height = `${cssH}px`;
-    canvas.style.imageRendering = 'pixelated';
-
-    // 3. Virtual-to-drawing-buffer scale (game units -> canvas pixels) and centering offsets
-    // the editor can reserve a "monitor" rectangle (CSS px) for the battlefield
+    // 2. Fit the 640x480 buffer into the window with one uniform scale (letterbox bars stay black).
+    //    Nothing inside the buffer is scaled: 1 game unit = 1 buffer pixel.
+    //    The editor can reserve a "monitor" rectangle (CSS px) for the battlefield.
     const r = window.__stageRect || { x: 0, y: 0, w: cssW, h: cssH };
-    // Fit the 640x480 buffer into the viewport: 1 canvas pixel = scale CSS pixels.
     scale = Math.min(r.w / V_WIDTH, r.h / V_HEIGHT);
     offsetX = r.x + (r.w - V_WIDTH * scale) / 2;
     offsetY = r.y + (r.h - V_HEIGHT * scale) / 2;
+
+    // 3. CSS shows the buffer at exactly `scale` CSS px per pixel, centred. No DPI factor.
+    const cs = canvas.style;
+    cs.position = 'fixed';
+    cs.left = `${offsetX}px`;
+    cs.top = `${offsetY}px`;
+    cs.width = `${V_WIDTH * scale}px`;
+    cs.height = `${V_HEIGHT * scale}px`;
+    cs.imageRendering = 'pixelated';
 }
 window.addEventListener('resize', resizeCanvas);
 resizeCanvas();
@@ -5292,8 +5296,6 @@ function render() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     ctx.save();
-    ctx.translate(offsetX, offsetY);
-    ctx.scale(scale, scale);
 
     drawBackground();
     const attacking = currentState === STATES.ENEMY_TURN;
@@ -5970,7 +5972,7 @@ Promise.all([
     .st-float.right{left:auto;right:8px;width:320px}
     .st-float.closed{display:none}
     .st-float.pk{width:344px}
-    .st-float .st-x{flex:none;align-self:flex-end;position:sticky;top:0;width:30px;height:30px;margin-bottom:-36px;border-radius:9px;border:2px solid #ff4040;background:#1a0d0d;color:#ff6060;font-weight:bold;font-size:12px;cursor:pointer;z-index:2;touch-action:manipulation}
+    .st-float .st-x{flex:none;align-self:flex-end;position:sticky;top:0;width:30px;height:30px;margin-bottom:2px;border-radius:9px;border:2px solid #ff4040;background:#1a0d0d;color:#ff6060;font-weight:bold;font-size:12px;cursor:pointer;z-index:2;touch-action:manipulation}
     .st-float .st-x:active{background:#ff4040;color:#000}
     .st-float .dtm-col{border-right:0;padding-right:0;overflow:visible;flex:none}
     .st-float .dtm-sec-title{padding-right:34px}
@@ -6247,8 +6249,8 @@ Promise.all([
             .ed-pill{min-height:38px;padding:6px 13px;border-radius:999px;background-color:#16161f;color:#eee;font-size:12px;font-weight:bold;touch-action:manipulation;cursor:pointer;flex:none;border:12px solid transparent;border-image:url("GAME/ASSETS/btn.png") 6 fill repeat;image-rendering:pixelated}
             .ed-pill:hover,.ed-pill.on{filter:sepia(1) saturate(20)}
             .ed-pill:active{transform:scale(.95)}
-            .ed-pill.on{background:#00ff21;color:#000;border-color:#00ff21}
-            .ed-pill.dark.on{background:#0000ff;color:#fff;border-color:#6c8cff;box-shadow:0 0 10px rgba(0,0,255,.65)}
+            .ed-pill.on{background:#000;color:#ffff00;border-color:transparent}
+            .ed-pill.dark.on{background:#000;color:#ffff00;border-color:transparent;box-shadow:0 0 10px rgba(0,0,255,.65)}
             .ed-pill.danger{border-color:#ff4040;color:#ff6060}
             .ed-pill.big{min-height:46px;font-size:14px;padding:8px 18px}
             .ed-hint{display:none}
@@ -6280,7 +6282,7 @@ Promise.all([
             .ed-sb-tool:active{transform:scale(.95)}
             .ed-sb-tool img{width:24px;height:24px;flex:none;object-fit:contain;image-rendering:pixelated}
             .ed-sb-tool img.red{filter:invert(8%) sepia(97%) saturate(7400%) hue-rotate(3deg) brightness(95%) contrast(115%)}
-            .ed-sb-add{margin-top:auto;flex:none;width:100%;min-height:52px;border-radius:13px;background-color:#16161f;color:#00ff21;font-size:28px;font-weight:bold;line-height:1;cursor:pointer;touch-action:manipulation;border:12px solid transparent;border-image:url("GAME/ASSETS/btn.png") 6 fill repeat;image-rendering:pixelated}
+            .ed-sb-add{margin-top:auto;flex:none;width:100%;min-height:52px;border-radius:13px;background-color:#16161f;color:#00ff21;font-size:22px;font-weight:bold;line-height:1;cursor:pointer;touch-action:manipulation;border:12px solid transparent;border-image:url("GAME/ASSETS/btn.png") 6 fill repeat;image-rendering:pixelated}
             .ed-sb-add:hover{filter:sepia(1) saturate(20);color:#ffff00}
             .ed-sb-add:active{transform:scale(.95)}
             .ed-add-menu{position:fixed;z-index:3000;display:flex;flex-direction:column;gap:5px;min-width:150px;padding:7px;background:#0b0b11;border-radius:14px;box-shadow:0 12px 34px rgba(0,0,0,.7);pointer-events:auto;border:12px solid transparent;border-image:url("GAME/ASSETS/btn.png") 6 fill repeat;image-rendering:pixelated}
@@ -6297,7 +6299,7 @@ Promise.all([
             @media (max-width:560px), (max-height:460px){
               .ed-side .ed-sb-tool img{width:18px;height:18px}
               .ed-grid-tog{width:26px;height:26px}
-              .ed-sb-add{min-height:44px;font-size:24px}
+              .ed-sb-add{min-height:44px;font-size:20px}
             }
             .ed-sb-btn.dim{opacity:.5}
             .ed-sb-btn.atk .ico{color:#ffcc00;text-shadow:0 0 8px #ffcc00}
@@ -8786,8 +8788,6 @@ Promise.all([
         if (!window.__makerMode) return;
 
         ctx.save();
-        ctx.translate(offsetX, offsetY);
-        ctx.scale(scale, scale);
 
         if (isMobileMaker()) window.__drawMakerPartyTabs(true);
 
@@ -10533,24 +10533,24 @@ const DFM = (function () {
         const tx = x + 30, right = x + w - 12;
         if (r.level) {
             const lv = r.level, tierW = 84, tierX = right - 62 - tierW;
-            text(fit((lv.featured ? '✦ ' : '') + lv.name, tierX - tx - 10, 18), tx, y + 19, 18, lv.featured ? '#4de1ff' : '#ffffff');
-            text('BY ' + fit(lv.creator.name, 200, 11, false), tx, y + 34, 11, '#8a8a8a', 'left', false);
-            reg(tx, y + 24, 170, 14, () => filterCreator(lv), -1);   // tap the creator name to see their library
+            text(fit((lv.featured ? '✦ ' : '') + lv.name, tierX - tx - 10, 18), tx, y + 17, 18, lv.featured ? '#4de1ff' : '#ffffff');
+            text('BY ' + fit(lv.creator.name, 200, 11, false), tx, y + 30, 11, '#8a8a8a', 'left', false);
+            reg(tx, y + 19, 170, 14, () => filterCreator(lv), -1);   // tap the creator name to see their library
             if (lv.tier) {
                 ctx.strokeStyle = lv.tier.color; ctx.lineWidth = 2; ctx.strokeRect(tierX, y + 8, tierW, 22);
                 text(lv.tier.label, tierX + tierW / 2, y + 24, 12, lv.tier.color, 'center');
             } else text('UNRATED', tierX + tierW / 2, y + 24, 11, '#666666', 'center');
             text('★ ' + lv.stars, right, y + 20, 15, '#ffe14d', 'right');
-            text('▶ ' + lv.plays, right, y + 35, 10, '#777777', 'right', false);
+            text('▶ ' + lv.plays, right, y + 31, 10, '#777777', 'right', false);
         } else if (r.builder) {
             const b = r.builder;
-            text('#' + (i + 1), tx, y + 26, 16, i === 0 ? '#ffe14d' : '#aaaaaa');
-            text(fit(b.name, 300, 18), tx + 52, y + 26, 18, '#ffffff');
-            text(b.cp + ' CP', right, y + 20, 16, '#4dff7a', 'right');
-            text(b.levels + (b.levels === 1 ? ' FIGHT' : ' FIGHTS'), right, y + 35, 10, '#777777', 'right', false);
+            text('#' + (i + 1), tx, y + 23, 16, i === 0 ? '#ffe14d' : '#aaaaaa');
+            text(fit(b.name, 300, 18), tx + 52, y + 23, 18, '#ffffff');
+            text(b.cp + ' CP', right, y + 19, 16, '#4dff7a', 'right');
+            text(b.levels + (b.levels === 1 ? ' FIGHT' : ' FIGHTS'), right, y + 31, 10, '#777777', 'right', false);
         } else {
-            text(r.title, tx, y + 19, 18, '#ffffff');
-            text(fit(r.sub, w - 60, 11, false), tx, y + 34, 11, '#8a8a8a', 'left', false);
+            text(r.title, tx, y + 17, 18, '#ffffff');
+            text(fit(r.sub, w - 60, 11, false), tx, y + 30, 11, '#8a8a8a', 'left', false);
         }
     }
     function drawLevels() {
@@ -10586,8 +10586,8 @@ const DFM = (function () {
         if (ui.tab === 1 && community.status === 'ok') {
             foot = `${rows.filter(r => r.level).length} FIGHTS · ${community.source}` + (ui.creator ? ` · BY ${ui.creator.name} [X: CLEAR]` : '');
         } else if (ui.tab === 2 && board.status === 'ok') foot = `${board.rows.length} BUILDERS · ${board.source}`;
-        text(fit(foot, 540, 11, false), 44, 424, 11, '#4de1ff', 'left', false);
-        text('Z: SELECT   X: BACK   ←→ / Q E: TABS' + (ui.tab === 1 ? '   C: BUILDER' : ''), 44, 444, 11, '#777777', 'left', false);
+        text(fit(foot, 540, 11, false), 44, 419, 11, '#4de1ff', 'left', false);
+        text('Z: SELECT   X: BACK   ←→ / Q E: TABS' + (ui.tab === 1 ? '   C: BUILDER' : ''), 44, 434, 11, '#777777', 'left', false);
     }
     function drawToast() {
         if (!ui.toast) return;
@@ -10599,8 +10599,6 @@ const DFM = (function () {
     function drawFrontEnd() {
         hits = []; actions = []; autoIdx = 0;
         ctx.save();
-        ctx.translate(offsetX, offsetY);
-        ctx.scale(scale, scale);
         if (ui.scene === 'title') {
             if (!ui.splashOn) { ui.splashOn = true; ui.splashText = titleSplashes[Math.floor(Math.random() * titleSplashes.length)] || ''; }
             drawTitle();
