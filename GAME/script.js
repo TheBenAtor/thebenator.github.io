@@ -5984,13 +5984,15 @@ Promise.all([
       .ed-side .ed-sb-lbl{display:none}
       .ed-side .ed-sb-btn{min-height:54px;padding:2px;border-radius:12px;border-width:6px;border-image:url("GAME/ASSETS/btn.png") 3 fill repeat}
       .ed-side .ed-sb-btn .ico{width:32px;height:32px;font-size:19px}
-      .ed-side .ed-sb-tool{min-height:34px;padding:2px;font-size:10px}
+      .ed-side .ed-sb-tool{min-height:34px;padding:2px;font-size:8px}
       .st-back{left:6px;bottom:6px;font-size:18px;border-radius:14px}
-      .st-pill{left:calc(6px + var(--sw) + var(--gp));bottom:6px;padding:4px 6px;border-radius:26px;gap:4px;min-height:var(--dock);max-width:calc(100vw - var(--sw) - var(--gp) - 12px)}
-      .st-pill .pill-btn{width:38px;height:38px;font-size:16px}
+      .st-pill{left:calc(6px + var(--sw) + var(--gp));bottom:6px;padding:4px 6px;border-radius:26px;gap:3px;min-height:var(--dock);max-width:calc(100vw - var(--sw) - var(--gp) - 12px)}
+      .st-pill .pill-btn{width:34px;height:34px;font-size:15px}
       .st-pill .pill-btn.small{width:28px;height:28px;font-size:12px}
       .st-pill .pill-zoom,.st-pill .kf-time{display:none}
-      .kf-strip{height:40px;border-radius:11px}
+      .kf-strip{height:40px;min-width:52px;border-radius:11px}
+      .st-float .dtm-field{flex-wrap:wrap}
+      .st-float .dtm-field .dtm-btn{flex:1 1 auto!important;white-space:nowrap}
       .st-float{top:6px;max-height:calc(100vh - 6px - var(--dock) - 16px);padding:7px}
       .st-float.left{left:calc(6px + var(--sw) + var(--gp))}
       .st-float.right{right:6px}
@@ -6299,7 +6301,7 @@ Promise.all([
             @media (max-width:560px), (max-height:460px){
               .ed-side .ed-sb-tool img{width:18px;height:18px}
               .ed-grid-tog{width:26px;height:26px}
-              .ed-sb-add{min-height:44px;font-size:20px}
+              .ed-sb-add{min-height:44px;font-size:16px}
             }
             .ed-sb-btn.dim{opacity:.5}
             .ed-sb-btn.atk .ico{color:#ffcc00;text-shadow:0 0 8px #ffcc00}
