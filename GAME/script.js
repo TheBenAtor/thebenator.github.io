@@ -2158,22 +2158,14 @@ function resizeCanvas() {
     // 1. The drawing buffer is the game's 1x size: 640x480. No DPI factor.
     canvas.width = V_WIDTH;
     canvas.height = V_HEIGHT;
-    // 2. Letterbox the 640x480 buffer inside the window (or the editor's stage rect).
-    //    Pixel-perfect: when it fits, zoom in whole steps only (1x, 2x, 3x ...), so every buffer
-    //    pixel is the same square size. On screens smaller than 640x480, fit inside whole CSS
-    //    pixels instead, so a half pixel never blurs the frame. Nothing is scaled by DPI.
+    // 2. Letterbox the 640x480 buffer inside the window (or the editor's stage rect) at the largest
+    //    fit scale. Snap the frame to whole CSS pixels, so no half pixel can blur it. Nothing is
+    //    scaled by DPI.
     const r = window.__stageRect || { x: 0, y: 0, w: cssW, h: cssH };
     const fit = Math.min(r.w / V_WIDTH, r.h / V_HEIGHT);
-    let cw, ch;
-    if (fit >= 1) {
-        scale = Math.floor(fit);
-        cw = V_WIDTH * scale;
-        ch = V_HEIGHT * scale;
-    } else {
-        cw = Math.max(1, Math.floor(V_WIDTH * fit));
-        ch = Math.max(1, Math.floor(V_HEIGHT * fit));
-        scale = cw / V_WIDTH;
-    }
+    const cw = Math.max(1, Math.floor(V_WIDTH * fit));
+    const ch = Math.max(1, Math.floor(V_HEIGHT * fit));
+    scale = cw / V_WIDTH;
     offsetX = Math.round(r.x + (r.w - cw) / 2);
     offsetY = Math.round(r.y + (r.h - ch) / 2);
 
