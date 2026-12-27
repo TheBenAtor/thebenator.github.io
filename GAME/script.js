@@ -607,8 +607,14 @@ const SFX_FALLBACKS = {
     rude_buster_hit:   'enemy_hit'  // the Rude Buster wave lands
 };
 
-const audioPrefs = { muted: false };
-try { audioPrefs.muted = localStorage.getItem('battleMuted') === '1'; } catch (_) {}
+const audioPrefs = { muted: false, music: 1, sfx: 1 };
+try {
+    audioPrefs.muted = localStorage.getItem('battleMuted') === '1';
+    const mv = parseFloat(localStorage.getItem('battleMusicVol'));
+    if (Number.isFinite(mv)) audioPrefs.music = Math.max(0, Math.min(1, mv));
+    const sv = parseFloat(localStorage.getItem('battleSfxVol'));
+    if (Number.isFinite(sv)) audioPrefs.sfx = Math.max(0, Math.min(1, sv));
+} catch (_) {}
 
 let audioCtx = null, masterGain = null, musicGain = null, sfxGain = null;
 const audioCache = new Map(); // mod path -> Promise<AudioBuffer|null>
@@ -647,9 +653,27 @@ document.addEventListener('visibilitychange', () => {
 
 function toggleMute() {
     audioPrefs.muted = !audioPrefs.muted;
-    if (masterGain) masterGain.gain.value = audioPrefs.muted ? 0 : 1;
+    applyAudioPrefs();
     try { localStorage.setItem('battleMuted', audioPrefs.muted ? '1' : '0'); } catch (_) {}
     muteNoticeFrames = 90;
+}
+// Applies the saved sound prefs on top of the current mod's [AUDIO] volumes.
+function applyAudioPrefs() {
+    if (masterGain) masterGain.gain.value = audioPrefs.muted ? 0 : 1;
+    const aud = (loadedModConfig && loadedModConfig.audio) || {};
+    const vol = (v, fallback) => Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback;
+    if (musicGain) musicGain.gain.value = vol(aud.musicvolume, 0.45) * audioPrefs.music;
+    if (sfxGain) sfxGain.gain.value = vol(aud.sfxvolume, 0.7) * audioPrefs.sfx;
+}
+function setMusicVolume(v) {
+    audioPrefs.music = Math.max(0, Math.min(1, Math.round(v * 10) / 10));
+    try { localStorage.setItem('battleMusicVol', String(audioPrefs.music)); } catch (_) {}
+    applyAudioPrefs();
+}
+function setSfxVolume(v) {
+    audioPrefs.sfx = Math.max(0, Math.min(1, Math.round(v * 10) / 10));
+    try { localStorage.setItem('battleSfxVol', String(audioPrefs.sfx)); } catch (_) {}
+    applyAudioPrefs();
 }
 
 function loadModAudio(path) {
@@ -756,8 +780,8 @@ function setupBattleAudio(mod, music) {
     if (!getAudioContext()) return;
     const cfg = (mod && mod.audio) || {};
     const volume = (v, fallback) => Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback;
-    musicGain.gain.value = volume(cfg.musicvolume, 0.45);
-    sfxGain.gain.value = volume(cfg.sfxvolume, 0.7);
+    musicGain.gain.value = volume(cfg.musicvolume, 0.45) * audioPrefs.music;
+    sfxGain.gain.value = volume(cfg.sfxvolume, 0.7) * audioPrefs.sfx;
 
     sfxOverrides.clear();
     const epoch = battleEpoch;
@@ -2158,21 +2182,24 @@ function resizeCanvas() {
     // 1. The drawing buffer is the game's 1x size: 640x480. No DPI factor.
     canvas.width = V_WIDTH;
     canvas.height = V_HEIGHT;
-    // 2. Fit the 640x480 buffer into the window with one uniform scale (letterbox bars stay black).
-    //    Nothing inside the buffer is scaled: 1 game unit = 1 buffer pixel.
-    //    The editor can reserve a "monitor" rectangle (CSS px) for the battlefield.
+    // 2. Letterbox the 640x480 buffer inside the window (or the editor's stage rect) at the largest
+    //    fit scale. Snap the frame to whole CSS pixels, so no half pixel can blur it. Nothing is
+    //    scaled by DPI.
     const r = window.__stageRect || { x: 0, y: 0, w: cssW, h: cssH };
-    scale = Math.min(r.w / V_WIDTH, r.h / V_HEIGHT);
-    offsetX = r.x + (r.w - V_WIDTH * scale) / 2;
-    offsetY = r.y + (r.h - V_HEIGHT * scale) / 2;
+    const fit = Math.min(r.w / V_WIDTH, r.h / V_HEIGHT);
+    const cw = Math.max(1, Math.floor(V_WIDTH * fit));
+    const ch = Math.max(1, Math.floor(V_HEIGHT * fit));
+    scale = cw / V_WIDTH;
+    offsetX = Math.round(r.x + (r.w - cw) / 2);
+    offsetY = Math.round(r.y + (r.h - ch) / 2);
 
-    // 3. CSS shows the buffer at exactly `scale` CSS px per pixel, centred. No DPI factor.
+    // 3. CSS shows the frame at whole pixels, centred, with hard pixel edges. No DPI factor.
     const cs = canvas.style;
     cs.position = 'fixed';
     cs.left = `${offsetX}px`;
     cs.top = `${offsetY}px`;
-    cs.width = `${V_WIDTH * scale}px`;
-    cs.height = `${V_HEIGHT * scale}px`;
+    cs.width = `${cw}px`;
+    cs.height = `${ch}px`;
     cs.imageRendering = 'pixelated';
 }
 window.addEventListener('resize', resizeCanvas);
@@ -5984,13 +6011,15 @@ Promise.all([
       .ed-side .ed-sb-lbl{display:none}
       .ed-side .ed-sb-btn{min-height:54px;padding:2px;border-radius:12px;border-width:6px;border-image:url("GAME/ASSETS/btn.png") 3 fill repeat}
       .ed-side .ed-sb-btn .ico{width:32px;height:32px;font-size:19px}
-      .ed-side .ed-sb-tool{min-height:34px;padding:2px;font-size:10px}
+      .ed-side .ed-sb-tool{min-height:34px;padding:2px;font-size:8px}
       .st-back{left:6px;bottom:6px;font-size:18px;border-radius:14px}
-      .st-pill{left:calc(6px + var(--sw) + var(--gp));bottom:6px;padding:4px 6px;border-radius:26px;gap:4px;min-height:var(--dock);max-width:calc(100vw - var(--sw) - var(--gp) - 12px)}
-      .st-pill .pill-btn{width:38px;height:38px;font-size:16px}
+      .st-pill{left:calc(6px + var(--sw) + var(--gp));bottom:6px;padding:4px 6px;border-radius:26px;gap:3px;min-height:var(--dock);max-width:calc(100vw - var(--sw) - var(--gp) - 12px)}
+      .st-pill .pill-btn{width:34px;height:34px;font-size:15px}
       .st-pill .pill-btn.small{width:28px;height:28px;font-size:12px}
       .st-pill .pill-zoom,.st-pill .kf-time{display:none}
-      .kf-strip{height:40px;border-radius:11px}
+      .kf-strip{height:40px;min-width:52px;border-radius:11px}
+      .st-float .dtm-field{flex-wrap:wrap}
+      .st-float .dtm-field .dtm-btn{flex:1 1 auto!important;white-space:nowrap}
       .st-float{top:6px;max-height:calc(100vh - 6px - var(--dock) - 16px);padding:7px}
       .st-float.left{left:calc(6px + var(--sw) + var(--gp))}
       .st-float.right{right:6px}
@@ -6299,7 +6328,7 @@ Promise.all([
             @media (max-width:560px), (max-height:460px){
               .ed-side .ed-sb-tool img{width:18px;height:18px}
               .ed-grid-tog{width:26px;height:26px}
-              .ed-sb-add{min-height:44px;font-size:20px}
+              .ed-sb-add{min-height:44px;font-size:16px}
             }
             .ed-sb-btn.dim{opacity:.5}
             .ed-sb-btn.atk .ico{color:#ffcc00;text-shadow:0 0 8px #ffcc00}
@@ -6444,6 +6473,33 @@ Promise.all([
             }
         }, 480) };
     }
+    // Popup submenus grow out of the square toolbar button they come from and tween to their full box.
+    const POP_TWEEN_MS = 240;
+    function popTween(el, anchor) {
+        if (!el || !el.animate) return;
+        if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const a = anchor && anchor.left !== undefined ? anchor : (anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : null);
+        if (!a || !a.width || !a.height) return;
+        if (el._popTween) { try { el._popTween.cancel(); } catch (_) {} el._popTween = null; }
+        const fr = el.getBoundingClientRect();
+        if (!fr.width || !fr.height) return;
+        const side = Math.max(16, Math.round(Math.min(a.width, a.height)));
+        const ox = a.left + a.width / 2, oy = a.top + a.height / 2;
+        const prevOverflow = el.style.overflow;
+        el.style.overflow = 'hidden';
+        const anim = el.animate([
+            { left: `${ox - side / 2}px`, top: `${oy - side / 2}px`, width: `${side}px`, height: `${side}px` },
+            { left: `${fr.left}px`, top: `${fr.top}px`, width: `${fr.width}px`, height: `${fr.height}px` }
+        ], { duration: POP_TWEEN_MS, easing: 'cubic-bezier(.2,.8,.2,1)' });
+        el._popTween = anim;
+        const done = () => {
+            if (el._popTween !== anim) return;
+            el._popTween = null;
+            if (el.style.overflow === 'hidden') el.style.overflow = prevOverflow;
+        };
+        anim.onfinish = done;
+        anim.oncancel = done;
+    }
     function openEdPop(anchor, html, cls, forWhat) {
         edEnsureStyle();
         closeEnemyPop();
@@ -6464,6 +6520,7 @@ Promise.all([
         edPop.style.left = Math.round(left) + 'px';
         edPop.style.top = Math.round(top) + 'px';
         edPop.style.visibility = '';
+        popTween(edPop, r);
     }
 
     // SOUL MODE picker (left sidebar). Edits the selected attack only; an incompatible board is cleared.
@@ -6609,6 +6666,14 @@ Promise.all([
         renderEnemyPop();
         enPop.style.display = 'block';
         placeEnemyPop();
+        {
+            const en = cfg.enemies[i];
+            const ew = en.asset ? en.asset.w * (en.scale || 2) : 44;
+            const eh = en.asset ? en.asset.h * (en.scale || 2) : 44;
+            const cx = (en.x + ew / 2) * scale + offsetX, cy = (en.y + eh / 2) * scale + offsetY;
+            const side = Math.max(18, Math.min(ew, eh) * scale);
+            popTween(enPop, { left: cx - side / 2, top: cy - side / 2, width: side, height: side });
+        }
         playSfx('menu_select');
     }
     function renderEnemyPop() {
@@ -6743,6 +6808,7 @@ Promise.all([
         if (y < 6) y = 6;
         menu.style.left = Math.round(x) + 'px';
         menu.style.top = Math.round(y) + 'px';
+        popTween(menu, r);
         playSfx('menu_move');
     }
     // Close the menu on a press anywhere else. The + button itself toggles it in its own click handler.
@@ -6876,6 +6942,22 @@ Promise.all([
                 </div>
             </div>`;
         filesModal.classList.add('open');
+        {
+            const card = filesModal.querySelector('.ed-files-card');
+            const fbtn = document.querySelector('#ed-files-btn');
+            if (card && fbtn && card.animate && !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+                const fr = card.getBoundingClientRect(), ar = fbtn.getBoundingClientRect();
+                if (fr.width && fr.height && ar.width && ar.height) {
+                    const side = Math.min(ar.width, ar.height);
+                    const ox = ar.left + ar.width / 2, oy = ar.top + ar.height / 2;
+                    const fx = fr.left + fr.width / 2, fy = fr.top + fr.height / 2;
+                    card.animate([
+                        { transform: `translate(${ox - fx}px, ${oy - fy}px) scale(${side / fr.width}, ${side / fr.height})` },
+                        { transform: 'none' }
+                    ], { duration: POP_TWEEN_MS, easing: 'cubic-bezier(.2,.8,.2,1)' });
+                }
+            }
+        }
         const q = s => filesModal.querySelector(s);
         q('#ef-close').onclick = () => closeFilesModal();
         q('#t3-files').onchange = ev => {
@@ -6977,6 +7059,13 @@ Promise.all([
         renderPartyPop();
         paPop.style.display = 'block';
         placePartyPop();
+        {
+            const m2 = party[i];
+            const { x: px, y: fy } = partyPos(m2, i);
+            const cx = px * scale + offsetX, cy = (fy - 40) * scale + offsetY;
+            const side = Math.max(18, 48 * scale);
+            popTween(paPop, { left: cx - side / 2, top: cy - side / 2, width: side, height: side });
+        }
         playSfx('menu_select');
     }
     function renderPartyPop() {
@@ -10794,8 +10883,35 @@ window.DFM = DFM;
     const side = wrap.querySelector('#pm-side'), list = wrap.querySelector('#pm-list'),
         title = wrap.querySelector('#pm-title'), hint = wrap.querySelector('#pm-hint');
 
-    let paused = false, sel = 0, shown = [], audioT = 0;
+    let paused = false, sel = 0, shown = [], audioT = 0, page = 'main';
     const items = [];
+    const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+    function toggleFull() {
+        try {
+            if (isFull()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+            else { const el = document.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen).call(el); }
+        } catch (_) {}
+    }
+    const settingsItems = [
+        { id: 'set-sound', label: () => 'SOUND: ' + (audioPrefs.muted ? 'OFF' : 'ON'), keepOpen: true,
+          onClick() { toggleMute(); sfxSafe('menu_select'); } },
+        { id: 'set-music', label: () => 'MUSIC: ' + Math.round(audioPrefs.music * 100) + '%', keepOpen: true,
+          onClick() { setMusicVolume(audioPrefs.music >= 0.99 ? 0 : Math.round(audioPrefs.music * 10 + 1) / 10); },
+          adjust(dir) { setMusicVolume(audioPrefs.music + dir / 10); } },
+        { id: 'set-sfx', label: () => 'SFX: ' + Math.round(audioPrefs.sfx * 100) + '%', keepOpen: true,
+          onClick() { setSfxVolume(audioPrefs.sfx >= 0.99 ? 0 : Math.round(audioPrefs.sfx * 10 + 1) / 10); },
+          adjust(dir) { setSfxVolume(audioPrefs.sfx + dir / 10); } },
+        { id: 'set-full', label: () => 'FULLSCREEN: ' + (isFull() ? 'ON' : 'OFF'), keepOpen: true,
+          onClick() { toggleFull(); } },
+        { id: 'set-back', label: 'BACK', keepOpen: true, onClick() { backToPause(); } }
+    ];
+    function backToPause() {
+        page = 'main';
+        render();
+        const idx = shown.findIndex(x => x.id === 'settings');
+        if (idx >= 0) { sel = idx; render(); }
+        sfxSafe('menu_back');
+    }
     const txt = v => (typeof v === 'function' ? v() : v);
     // selected-item soul pointer: the red soul sprite, sliding between items with an ease-in-out tween
     const soul = document.createElement('img');
@@ -10825,14 +10941,22 @@ window.DFM = DFM;
         const ss = Math.max(10, Math.round(14 * u));
         const x = Math.max(2, Math.round(7 * u));
         const y = b.offsetTop + Math.round((b.offsetHeight - ss) / 2);
+        // keep the chosen row visible when the list scrolls (small screens)
+        if (b.offsetTop < list.scrollTop + 4) list.scrollTop = Math.max(0, b.offsetTop - 4);
+        else if (b.offsetTop + b.offsetHeight > list.scrollTop + list.clientHeight - 4)
+            list.scrollTop = b.offsetTop + b.offsetHeight - list.clientHeight + 4;
         if (!animate) soul.style.transition = 'none';
         soul.style.transform = `translate(${x}px, ${y}px)`;
         if (!animate) { void soul.offsetWidth; soul.style.transition = ''; }
     }
 
     function render() {
-        shown = items.filter(i => !i.when || i.when()).sort((a, b) => (a.order || 0) - (b.order || 0));
+        const src = page === 'settings' ? settingsItems : items;
+        shown = src.filter(i => !i.when || i.when()).sort((a, b) => (a.order || 0) - (b.order || 0));
         sel = Math.min(sel, Math.max(0, shown.length - 1));
+        hint.innerHTML = page === 'settings'
+            ? '&#8593;&#8595; MOVE &nbsp; &#8592;&#8594; ADJUST &nbsp; Z TOGGLE &nbsp; X BACK'
+            : '&#8593;&#8595; MOVE &nbsp; Z SELECT &nbsp; X BACK';
         list.textContent = '';
         shown.forEach((it, idx) => {
             const b = document.createElement('button');
@@ -10863,7 +10987,7 @@ window.DFM = DFM;
 
     function open() {
         if (paused || window.__makerMode || window.__appMode !== 'play') return;
-        paused = true; sel = 0;
+        paused = true; page = 'main'; sel = 0;
         for (const k in keys) keys[k] = false;
         render();
         wrap.classList.add('open');
@@ -10873,6 +10997,7 @@ window.DFM = DFM;
     }
     function close() {
         if (!paused) return;
+        page = 'main';
         paused = false;
         clearTimeout(audioT);
         try { if (audioCtx) audioCtx.resume(); } catch (_) {}
@@ -10900,6 +11025,7 @@ window.DFM = DFM;
 
     // ---- built-in entries (these replace the old corner buttons) ----
     api.addItem({ id: 'resume', label: 'RESUME', order: 0, onClick() {} })
+       .addItem({ id: 'settings', label: 'SETTINGS', order: 5, keepOpen: true, onClick() { page = 'settings'; sel = 0; render(); sfxSafe('menu_select'); } })
        .addItem({ id: 'edit', label: 'EDIT MODE [TAB]', order: 10, onClick() { window.__dfmMaker && window.__dfmMaker.setMakerMode(true); } })
        .addItem({ id: 'levels', label: 'LEVEL MENU', order: 20, when: () => !!window.DFM, onClick() { window.DFM.openMenu(); } })
        .addItem({ id: 'loadzip', label: 'LOAD ZIP', order: 30, when: () => !!window.__modLoaderActions, onClick() { window.__modLoaderActions.loadZip(); } })
@@ -10925,8 +11051,12 @@ window.DFM = DFM;
         if (e.repeat && !['arrowup', 'arrowdown'].includes(k)) return;
         if (k === 'arrowup') { sel = (sel - 1 + shown.length) % shown.length; mark(); sfxSafe('menu_move'); }
         else if (k === 'arrowdown') { sel = (sel + 1) % shown.length; mark(); sfxSafe('menu_move'); }
+        else if (k === 'arrowleft' || k === 'arrowright') {
+            const it = shown[sel];
+            if (it && it.adjust) { it.adjust(k === 'arrowright' ? 1 : -1); render(); sfxSafe('menu_move'); }
+        }
         else if (k === 'z' || k === 'enter' || k === ' ') activate(sel);
-        else if (k === 'x' || k === 'escape' || k === 'backspace') close();
+        else if (k === 'x' || k === 'escape' || k === 'backspace') { if (page === 'settings') backToPause(); else close(); }
     }, true);
     window.addEventListener('resize', () => paused && layout());
 
