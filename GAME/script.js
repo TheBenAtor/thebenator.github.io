@@ -6262,7 +6262,7 @@ Promise.all([
             .ch-arrow{font-size:12px;font-weight:bold;color:#0a0a12;display:flex;align-items:center;justify-content:center;width:100%;height:100%}
             /* Mario-Maker-style left sidebar: SOUL MODE, BACKGROUND, editor tools */
             .ed-sb-lbl{display:none}
-            .ed-sb-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;width:100%;min-height:46px;border-radius:13px;border:12px solid transparent;background-color:#16161f;color:#fff;cursor:pointer;touch-action:manipulation;font-weight:bold;padding:4px;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-sb-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;width:100%;min-height:46px;border-radius:13px;border:12px solid transparent;color:#fff;cursor:pointer;touch-action:manipulation;font-weight:bold;padding:4px;border-image:url("GAME/ASSETS/btn.png") 6 fill repeat;image-rendering:pixelated}
             .ed-sb-btn:hover,.ed-sb-btn.on{filter:sepia(1) saturate(20)}
             .ed-sb-btn:active{transform:scale(.95)}
             .ed-sb-btn .ico{position:relative;width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:#1c1c28;font-size:24px;line-height:1;flex:none;overflow:hidden}
