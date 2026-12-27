@@ -5977,10 +5977,10 @@ Promise.all([
     #kf-status{position:fixed;right:12px;bottom:calc(8px + var(--dock) + 12px);z-index:8;background:#000;border:2px solid #ff8c00;border-radius:10px;padding:3px 8px;color:#ff8c00;font-size:11px;font-weight:bold;pointer-events:none;max-width:calc(100vw - 24px)}
     #kf-status:empty{display:none}
     @media (max-width:560px), (max-height:460px){
-      ${P}.ed{--sw:66px;--gp:8px;--dock:56px}
+      ${P}.ed{--sw:80px;--gp:8px;--dock:56px}
       .ed-side{left:6px;top:6px;bottom:calc(6px + var(--dock) + var(--gp));padding:4px;gap:4px}
       .ed-side .ed-sb-lbl{display:none}
-      .ed-side .ed-sb-btn{min-height:54px;padding:2px;border-radius:12px}
+      .ed-side .ed-sb-btn{min-height:54px;padding:2px;border-radius:12px;border-width:6px;border-image:url("GAME/ASSETS/btn.png") 3 fill repeat}
       .ed-side .ed-sb-btn .ico{width:32px;height:32px;font-size:19px}
       .ed-side .ed-sb-tool{min-height:34px;padding:2px;font-size:10px}
       .st-back{left:6px;bottom:6px;font-size:18px;border-radius:14px}
@@ -6274,7 +6274,7 @@ Promise.all([
             .ed-sb-btn.soul .ico{color:var(--c,#fff);text-shadow:0 0 10px var(--c,#fff)}
             .ed-sb-btn.bg .ico{background-color:#1a1a26;color:#7a7a90;font-weight:bold;font-size:13px}
             .ed-sb-tools{display:flex;flex-direction:column;gap:5px}
-            .ed-sb-tool{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:42px;border-radius:12px;background-color:#16161f;color:#c8c8da;font-size:9px;font-weight:bold;letter-spacing:0;cursor:pointer;touch-action:manipulation;padding:4px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:10px solid transparent;border-image:url("GAME/ASSETS/btn.png") 5 fill repeat;image-rendering:pixelated}
+            .ed-sb-tool{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:42px;border-radius:12px;background-color:#16161f;color:#c8c8da;font-size:9px;font-weight:bold;letter-spacing:0;cursor:pointer;touch-action:manipulation;padding:4px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:6px solid transparent;border-image:url("GAME/ASSETS/btn.png") 3 fill repeat;image-rendering:pixelated}
             .ed-sb-tool:hover,.ed-sb-tool.on{filter:sepia(1) saturate(20)}
             .ed-sb-tool.on{color:#ffff00;box-shadow:0 0 10px rgba(255,255,0,.25)}
             .ed-sb-tool:active{transform:scale(.95)}
