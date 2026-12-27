@@ -5938,10 +5938,10 @@ Promise.all([
     ${P}.ed{--sw:76px;--gp:10px;--dock:64px}
     .ed-side{position:fixed;left:8px;top:8px;bottom:calc(8px + var(--dock) + var(--gp));width:var(--sw);display:flex;flex-direction:column;gap:6px;padding:6px;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none;pointer-events:auto;background:#0b0b11;border:2px solid #2a2a3c;border-radius:16px;z-index:6}
     .ed-side::-webkit-scrollbar{display:none}
-    .st-back{position:fixed;left:8px;bottom:8px;width:var(--sw);height:var(--dock);min-height:0!important;padding:2px!important;border-radius:16px!important;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;background-color:#16161f!important;color:#ffcc00;font-size:21px;line-height:1;z-index:7;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+    .st-back{position:fixed;left:8px;bottom:8px;width:var(--sw);height:var(--dock);min-height:0!important;padding:2px!important;border-radius:16px!important;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;background-color:#16161f!important;color:#ffcc00;font-size:21px;line-height:1;z-index:7;border:18px solid transparent;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
     .st-back .st-back-lbl{font-size:8px;letter-spacing:.4px;color:#cfcfe0;font-weight:bold;line-height:1}
     .st-back.danger{color:#ff6060}
-    .st-back:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png");color:#ffff00}
+    .st-back:hover{filter:sepia(1) saturate(20);color:#ffff00}
     .st-pill{position:fixed;left:calc(8px + var(--sw) + var(--gp));bottom:8px;min-height:var(--dock);max-width:calc(100vw - var(--sw) - var(--gp) - 16px);display:flex;align-items:center;gap:6px;padding:5px 8px;background:#0b0b11;border:2px solid #3a3a52;border-radius:34px;box-shadow:0 6px 22px rgba(0,0,0,.6);pointer-events:auto;z-index:7}
     .st-pill .pill-btn{flex:none;width:42px;height:42px;min-height:0!important;padding:0!important;border-radius:50%!important;display:flex;align-items:center;justify-content:center;font-size:18px;line-height:1}
     .st-pill .pill-btn.small{width:32px;height:32px;font-size:14px}
@@ -6237,13 +6237,13 @@ Promise.all([
             .ed-steppers{display:flex;flex-wrap:wrap;gap:6px}
             .ed-step{display:flex;align-items:center;gap:3px;background:#0a0a12;border:1px solid #232333;border-radius:11px;padding:2px 3px;flex:1 1 128px;min-width:0}
             .ed-step label{font-size:10px;color:#99a;padding-left:4px;min-width:24px;letter-spacing:.5px}
-            .ed-step button{width:36px;height:36px;flex:none;border-radius:9px;background-color:#16161f;color:#fff;font-size:19px;font-weight:bold;line-height:1;touch-action:manipulation;cursor:pointer;border:10px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated;padding:0}
-            .ed-step button:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
+            .ed-step button{width:36px;height:36px;flex:none;border-radius:9px;background-color:#16161f;color:#fff;font-size:19px;font-weight:bold;line-height:1;touch-action:manipulation;cursor:pointer;border:10px solid transparent;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated;padding:0}
+            .ed-step button:hover{filter:sepia(1) saturate(20)}
             .ed-step button:active{background:#00ff21;color:#000;transform:scale(.94)}
             .ed-step input{width:100%;min-width:0;flex:1;text-align:center;border:0;background:transparent;color:#fff;font-size:15px;font-weight:bold;-moz-appearance:textfield}
             .ed-step input::-webkit-outer-spin-button,.ed-step input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
-            .ed-pill{min-height:38px;padding:6px 13px;border-radius:999px;background-color:#16161f;color:#eee;font-size:12px;font-weight:bold;touch-action:manipulation;cursor:pointer;flex:none;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
-            .ed-pill:hover,.ed-pill.on{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
+            .ed-pill{min-height:38px;padding:6px 13px;border-radius:999px;background-color:#16161f;color:#eee;font-size:12px;font-weight:bold;touch-action:manipulation;cursor:pointer;flex:none;border:18px solid transparent;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-pill:hover,.ed-pill.on{filter:sepia(1) saturate(20)}
             .ed-pill:active{transform:scale(.95)}
             .ed-pill.on{background:#00ff21;color:#000;border-color:#00ff21}
             .ed-pill.dark.on{background:#0000ff;color:#fff;border-color:#6c8cff;box-shadow:0 0 10px rgba(0,0,255,.65)}
@@ -6260,8 +6260,8 @@ Promise.all([
             .ch-arrow{font-size:12px;font-weight:bold;color:#0a0a12;display:flex;align-items:center;justify-content:center;width:100%;height:100%}
             /* Mario-Maker-style left sidebar: SOUL MODE, BACKGROUND, editor tools */
             .ed-sb-lbl{display:none}
-            .ed-sb-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;width:100%;min-height:46px;border-radius:13px;border:12px solid transparent;background-color:#16161f;color:#fff;cursor:pointer;touch-action:manipulation;font-weight:bold;padding:4px;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
-            .ed-sb-btn:hover,.ed-sb-btn.on{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
+            .ed-sb-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;width:100%;min-height:46px;border-radius:13px;border:12px solid transparent;background-color:#16161f;color:#fff;cursor:pointer;touch-action:manipulation;font-weight:bold;padding:4px;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-sb-btn:hover,.ed-sb-btn.on{filter:sepia(1) saturate(20)}
             .ed-sb-btn:active{transform:scale(.95)}
             .ed-sb-btn .ico{position:relative;width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:#1c1c28;font-size:24px;line-height:1;flex:none;overflow:hidden}
             .ed-sb-btn .ico img{position:absolute;inset:4px;width:30px;height:30px;object-fit:contain;image-rendering:pixelated}
@@ -6272,19 +6272,19 @@ Promise.all([
             .ed-sb-btn.soul .ico{color:var(--c,#fff);text-shadow:0 0 10px var(--c,#fff)}
             .ed-sb-btn.bg .ico{background-color:#1a1a26;color:#7a7a90;font-weight:bold;font-size:13px}
             .ed-sb-tools{display:flex;flex-direction:column;gap:5px}
-            .ed-sb-tool{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:42px;border-radius:12px;background-color:#16161f;color:#c8c8da;font-size:9px;font-weight:bold;letter-spacing:0;cursor:pointer;touch-action:manipulation;padding:4px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:10px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
-            .ed-sb-tool:hover,.ed-sb-tool.on{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
+            .ed-sb-tool{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:42px;border-radius:12px;background-color:#16161f;color:#c8c8da;font-size:9px;font-weight:bold;letter-spacing:0;cursor:pointer;touch-action:manipulation;padding:4px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:10px solid transparent;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-sb-tool:hover,.ed-sb-tool.on{filter:sepia(1) saturate(20)}
             .ed-sb-tool.on{color:#ffff00;box-shadow:0 0 10px rgba(255,255,0,.25)}
             .ed-sb-tool:active{transform:scale(.95)}
             .ed-sb-tool img{width:24px;height:24px;flex:none;object-fit:contain;image-rendering:pixelated}
             .ed-sb-tool img.red{filter:invert(8%) sepia(97%) saturate(7400%) hue-rotate(3deg) brightness(95%) contrast(115%)}
-            .ed-sb-add{margin-top:auto;flex:none;width:100%;min-height:52px;border-radius:13px;background-color:#16161f;color:#00ff21;font-size:28px;font-weight:bold;line-height:1;cursor:pointer;touch-action:manipulation;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
-            .ed-sb-add:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png");color:#ffff00}
+            .ed-sb-add{margin-top:auto;flex:none;width:100%;min-height:52px;border-radius:13px;background-color:#16161f;color:#00ff21;font-size:28px;font-weight:bold;line-height:1;cursor:pointer;touch-action:manipulation;border:18px solid transparent;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-sb-add:hover{filter:sepia(1) saturate(20);color:#ffff00}
             .ed-sb-add:active{transform:scale(.95)}
             .ed-add-menu{position:fixed;z-index:3000;display:flex;flex-direction:column;gap:5px;min-width:150px;padding:7px;background:#0b0b11;border:2px solid #fff;border-radius:14px;box-shadow:0 0 0 2px #000,0 12px 34px rgba(0,0,0,.7);pointer-events:auto}
             .ed-add-hd{font-size:9px;letter-spacing:.5px;color:#8a8aa0;font-weight:bold;padding:0 4px 1px}
-            .ed-add-item{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 10px;border-radius:10px;background-color:#16161f;color:#e6e6ee;font-size:11px;font-weight:bold;letter-spacing:.4px;cursor:pointer;touch-action:manipulation;text-align:left;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
-            .ed-add-item:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png");color:#ffff00}
+            .ed-add-item{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 10px;border-radius:10px;background-color:#16161f;color:#e6e6ee;font-size:11px;font-weight:bold;letter-spacing:.4px;cursor:pointer;touch-action:manipulation;text-align:left;border:18px solid transparent;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-add-item:hover{filter:sepia(1) saturate(20);color:#ffff00}
             .ed-add-item:active{transform:scale(.97)}
             .ed-add-ico{flex:none;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font-size:17px;line-height:1;color:var(--pc,#fff);text-shadow:0 0 8px var(--pc,#fff)}
             .ed-add-ico img{width:16px;height:16px;image-rendering:pixelated}
@@ -6303,8 +6303,8 @@ Promise.all([
             .ed-sb-btn.file .ico{color:#00ff21;text-shadow:0 0 8px #00ff21}
             /* ATTACKS view: big tap cards for phases, turns and attacks */
             .ed-atk-list{display:flex;flex-direction:column;gap:6px}
-            .ed-atk{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border-radius:14px;background-color:#16161f;color:#fff;cursor:pointer;text-align:left;touch-action:manipulation;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
-            .ed-atk:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
+            .ed-atk{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border-radius:14px;background-color:#16161f;color:#fff;cursor:pointer;text-align:left;touch-action:manipulation;border:18px solid transparent;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-atk:hover{filter:sepia(1) saturate(20)}
             .ed-atk:active{transform:scale(.98)}
             .ed-atk-ico{position:relative;flex:none;width:36px;height:36px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:#08080e;color:var(--c,#ffff00);font-size:20px;text-shadow:0 0 8px var(--c,#ffff00)}
             .ed-atk-ico img{position:absolute;inset:3px;width:30px;height:30px;object-fit:contain;image-rendering:pixelated;background:#08080e;border-radius:8px}
@@ -6338,8 +6338,8 @@ Promise.all([
             .ed-pop .sub{font-size:10px;color:#99a;line-height:1.4;margin-bottom:9px}
             .ed-pop .sub b{color:#ddd}
             .ed-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-            .ed-soul-opt{display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 4px;border-radius:14px;background-color:#16161f;color:#fff;cursor:pointer;touch-action:manipulation;border:14px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
-            .ed-soul-opt:hover,.ed-soul-opt.on{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
+            .ed-soul-opt{display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 4px;border-radius:14px;background-color:#16161f;color:#fff;cursor:pointer;touch-action:manipulation;border:14px solid transparent;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-soul-opt:hover,.ed-soul-opt.on{filter:sepia(1) saturate(20)}
             .ed-soul-opt .glyph{position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;font-size:26px;line-height:1;color:var(--c,#fff);text-shadow:0 0 10px var(--c,#fff)}
             .ed-soul-opt .glyph img{position:absolute;inset:1px;width:32px;height:32px;object-fit:contain;image-rendering:pixelated}
             .ed-soul-opt .nm{font-size:11px;font-weight:bold;letter-spacing:.5px}
@@ -6347,8 +6347,8 @@ Promise.all([
             .ed-soul-opt.on{box-shadow:0 0 14px -2px var(--c,#ffff00)}
             .ed-soul-opt:active{transform:scale(.95)}
             .ed-bg-list{display:flex;flex-direction:column;gap:6px;max-height:min(280px,46vh);overflow-y:auto}
-            .ed-bg-opt{display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:5px 8px;border-radius:12px;background-color:#16161f;color:#fff;font-size:12px;font-weight:bold;cursor:pointer;touch-action:manipulation;text-align:left;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
-            .ed-bg-opt:hover,.ed-bg-opt.on{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
+            .ed-bg-opt{display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:5px 8px;border-radius:12px;background-color:#16161f;color:#fff;font-size:12px;font-weight:bold;cursor:pointer;touch-action:manipulation;text-align:left;border:18px solid transparent;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-bg-opt:hover,.ed-bg-opt.on{filter:sepia(1) saturate(20)}
             .ed-bg-opt .thumb{flex:none;width:58px;height:34px;border-radius:8px;background:#1c1c28 center/cover no-repeat;image-rendering:pixelated;border:1px solid #333}
             .ed-bg-opt .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
             .ed-bg-opt.on{border-color:#ffff00;color:#ffff00;background:#1e1e00}
@@ -6358,8 +6358,8 @@ Promise.all([
             .en-pop{width:min(288px,calc(100vw - 16px))}
             .en-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
             .en-head b{font-size:13px;color:#ffff00;letter-spacing:.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-            .en-x{flex:none;width:34px;height:34px;border-radius:10px;background-color:#16161f;color:#ff6060;font-weight:bold;font-size:14px;cursor:pointer;touch-action:manipulation;border:10px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
-            .en-x:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
+            .en-x{flex:none;width:34px;height:34px;border-radius:10px;background-color:#16161f;color:#ff6060;font-weight:bold;font-size:14px;cursor:pointer;touch-action:manipulation;border:10px solid transparent;border-image:url("GAME/ASSETS/btn.png") 10 fill repeat;image-rendering:pixelated}
+            .en-x:hover{filter:sepia(1) saturate(20)}
             .en-x:active{background:#ff4040;color:#000}
             .ep-row{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:10px;font-weight:bold;letter-spacing:.4px;color:#99a}
             .ep-row span{flex:none;min-width:38px}
