@@ -34,6 +34,7 @@ const ctx = canvas.getContext('2d');
 
 const V_WIDTH = 640;
 const V_HEIGHT = 480;
+
 const FONT_FAMILY = '"Determination", monospace';
 // Both are declared with @font-face in index.html. The sizes are multiples that keep the pixels crisp.
 const BUBBLE_FONT = '13px "Determination Speech", "Determination", monospace';
@@ -2146,26 +2147,29 @@ const consciousParty = () => party.filter(p => !p.downed);
 const currentActions = () => ACTIONS_BY_MEMBER[party[currentPartyIndex].id];
 
 // --- Canvas letterboxing ---
+// Fixed unit: 1 unit = 1 CSS pixel on every screen. DPI is never read here, so the look
+// is the same on a laptop, a phone and a 4K monitor. 1 image pixel = 2 screen pixels:
+// the 640x480 buffer is really 320x240 visual pixels (Toby Fox rule).
 let scale = 1, offsetX = 0, offsetY = 0;
 function resizeCanvas() {
-    const dpr = window.devicePixelRatio || 1;
     const cssW = window.innerWidth;
     const cssH = window.innerHeight;
 
-    // 1. Set the internal drawing buffer to native physical pixels
-    canvas.width = Math.round(cssW * dpr);
-    canvas.height = Math.round(cssH * dpr);
-
-    // 2. Keep the CSS layout size matched to the viewport
+    // 1. The drawing buffer is the game's 1x size: 640x480. No DPI factor.
+    canvas.width = V_WIDTH;
+    canvas.height = V_HEIGHT;
+    // 2. CSS scales the 640x480 buffer to the viewport. Nearest-neighbour, no DPI.
     canvas.style.width = `${cssW}px`;
     canvas.style.height = `${cssH}px`;
+    canvas.style.imageRendering = 'pixelated';
 
-    // 3. Recompute virtual-to-physical scale and centering offsets
+    // 3. Virtual-to-drawing-buffer scale (game units -> canvas pixels) and centering offsets
     // the editor can reserve a "monitor" rectangle (CSS px) for the battlefield
     const r = window.__stageRect || { x: 0, y: 0, w: cssW, h: cssH };
-    scale = Math.min(r.w / V_WIDTH, r.h / V_HEIGHT) * dpr;
-    offsetX = r.x * dpr + (r.w * dpr - V_WIDTH * scale) / 2;
-    offsetY = r.y * dpr + (r.h * dpr - V_HEIGHT * scale) / 2;
+    // Fit the 640x480 buffer into the viewport: 1 canvas pixel = scale CSS pixels.
+    scale = Math.min(r.w / V_WIDTH, r.h / V_HEIGHT);
+    offsetX = r.x + (r.w - V_WIDTH * scale) / 2;
+    offsetY = r.y + (r.h - V_HEIGHT * scale) / 2;
 }
 window.addEventListener('resize', resizeCanvas);
 resizeCanvas();
@@ -5934,7 +5938,7 @@ Promise.all([
     ${P}.ed{--sw:76px;--gp:10px;--dock:64px}
     .ed-side{position:fixed;left:8px;top:8px;bottom:calc(8px + var(--dock) + var(--gp));width:var(--sw);display:flex;flex-direction:column;gap:6px;padding:6px;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none;pointer-events:auto;background:#0b0b11;border:2px solid #2a2a3c;border-radius:16px;z-index:6}
     .ed-side::-webkit-scrollbar{display:none}
-    .st-back{position:fixed;left:8px;bottom:8px;width:var(--sw);height:var(--dock);min-height:0!important;padding:2px!important;border-radius:16px!important;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;background:#16161f!important;color:#ffcc00;font-size:21px;line-height:1;z-index:7;border:9px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+    .st-back{position:fixed;left:8px;bottom:8px;width:var(--sw);height:var(--dock);min-height:0!important;padding:2px!important;border-radius:16px!important;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;background-color:#16161f!important;color:#ffcc00;font-size:21px;line-height:1;z-index:7;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
     .st-back .st-back-lbl{font-size:8px;letter-spacing:.4px;color:#cfcfe0;font-weight:bold;line-height:1}
     .st-back.danger{color:#ff6060}
     .st-back:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png");color:#ffff00}
@@ -6233,12 +6237,12 @@ Promise.all([
             .ed-steppers{display:flex;flex-wrap:wrap;gap:6px}
             .ed-step{display:flex;align-items:center;gap:3px;background:#0a0a12;border:1px solid #232333;border-radius:11px;padding:2px 3px;flex:1 1 128px;min-width:0}
             .ed-step label{font-size:10px;color:#99a;padding-left:4px;min-width:24px;letter-spacing:.5px}
-            .ed-step button{width:36px;height:36px;flex:none;border-radius:9px;background-color:#16161f;color:#fff;font-size:19px;font-weight:bold;line-height:1;touch-action:manipulation;cursor:pointer;border:5px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated;padding:0}
+            .ed-step button{width:36px;height:36px;flex:none;border-radius:9px;background-color:#16161f;color:#fff;font-size:19px;font-weight:bold;line-height:1;touch-action:manipulation;cursor:pointer;border:10px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated;padding:0}
             .ed-step button:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
             .ed-step button:active{background:#00ff21;color:#000;transform:scale(.94)}
             .ed-step input{width:100%;min-width:0;flex:1;text-align:center;border:0;background:transparent;color:#fff;font-size:15px;font-weight:bold;-moz-appearance:textfield}
             .ed-step input::-webkit-outer-spin-button,.ed-step input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
-            .ed-pill{min-height:38px;padding:6px 13px;border-radius:999px;background:#16161f;color:#eee;font-size:12px;font-weight:bold;touch-action:manipulation;cursor:pointer;flex:none;border:9px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-pill{min-height:38px;padding:6px 13px;border-radius:999px;background-color:#16161f;color:#eee;font-size:12px;font-weight:bold;touch-action:manipulation;cursor:pointer;flex:none;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
             .ed-pill:hover,.ed-pill.on{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
             .ed-pill:active{transform:scale(.95)}
             .ed-pill.on{background:#00ff21;color:#000;border-color:#00ff21}
@@ -6256,7 +6260,7 @@ Promise.all([
             .ch-arrow{font-size:12px;font-weight:bold;color:#0a0a12;display:flex;align-items:center;justify-content:center;width:100%;height:100%}
             /* Mario-Maker-style left sidebar: SOUL MODE, BACKGROUND, editor tools */
             .ed-sb-lbl{display:none}
-            .ed-sb-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;width:100%;min-height:46px;border-radius:13px;border:6px solid transparent;background-color:#16161f;color:#fff;cursor:pointer;touch-action:manipulation;font-weight:bold;padding:4px;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-sb-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;width:100%;min-height:46px;border-radius:13px;border:12px solid transparent;background-color:#16161f;color:#fff;cursor:pointer;touch-action:manipulation;font-weight:bold;padding:4px;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
             .ed-sb-btn:hover,.ed-sb-btn.on{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
             .ed-sb-btn:active{transform:scale(.95)}
             .ed-sb-btn .ico{position:relative;width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:#1c1c28;font-size:24px;line-height:1;flex:none;overflow:hidden}
@@ -6268,18 +6272,18 @@ Promise.all([
             .ed-sb-btn.soul .ico{color:var(--c,#fff);text-shadow:0 0 10px var(--c,#fff)}
             .ed-sb-btn.bg .ico{background-color:#1a1a26;color:#7a7a90;font-weight:bold;font-size:13px}
             .ed-sb-tools{display:flex;flex-direction:column;gap:5px}
-            .ed-sb-tool{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:42px;border-radius:12px;background-color:#16161f;color:#c8c8da;font-size:9px;font-weight:bold;letter-spacing:0;cursor:pointer;touch-action:manipulation;padding:4px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:6px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-sb-tool{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:42px;border-radius:12px;background-color:#16161f;color:#c8c8da;font-size:9px;font-weight:bold;letter-spacing:0;cursor:pointer;touch-action:manipulation;padding:4px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:10px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
             .ed-sb-tool:hover,.ed-sb-tool.on{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
             .ed-sb-tool.on{color:#ffff00;box-shadow:0 0 10px rgba(255,255,0,.25)}
             .ed-sb-tool:active{transform:scale(.95)}
             .ed-sb-tool img{width:24px;height:24px;flex:none;object-fit:contain;image-rendering:pixelated}
             .ed-sb-tool img.red{filter:invert(8%) sepia(97%) saturate(7400%) hue-rotate(3deg) brightness(95%) contrast(115%)}
-            .ed-sb-add{margin-top:auto;flex:none;width:100%;min-height:52px;border-radius:13px;background:#16161f;color:#00ff21;font-size:28px;font-weight:bold;line-height:1;cursor:pointer;touch-action:manipulation;border:9px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-sb-add{margin-top:auto;flex:none;width:100%;min-height:52px;border-radius:13px;background-color:#16161f;color:#00ff21;font-size:28px;font-weight:bold;line-height:1;cursor:pointer;touch-action:manipulation;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
             .ed-sb-add:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png");color:#ffff00}
             .ed-sb-add:active{transform:scale(.95)}
             .ed-add-menu{position:fixed;z-index:3000;display:flex;flex-direction:column;gap:5px;min-width:150px;padding:7px;background:#0b0b11;border:2px solid #fff;border-radius:14px;box-shadow:0 0 0 2px #000,0 12px 34px rgba(0,0,0,.7);pointer-events:auto}
             .ed-add-hd{font-size:9px;letter-spacing:.5px;color:#8a8aa0;font-weight:bold;padding:0 4px 1px}
-            .ed-add-item{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 10px;border-radius:10px;background:#16161f;color:#e6e6ee;font-size:11px;font-weight:bold;letter-spacing:.4px;cursor:pointer;touch-action:manipulation;text-align:left;border:9px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-add-item{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 10px;border-radius:10px;background-color:#16161f;color:#e6e6ee;font-size:11px;font-weight:bold;letter-spacing:.4px;cursor:pointer;touch-action:manipulation;text-align:left;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
             .ed-add-item:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png");color:#ffff00}
             .ed-add-item:active{transform:scale(.97)}
             .ed-add-ico{flex:none;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font-size:17px;line-height:1;color:var(--pc,#fff);text-shadow:0 0 8px var(--pc,#fff)}
@@ -6299,7 +6303,7 @@ Promise.all([
             .ed-sb-btn.file .ico{color:#00ff21;text-shadow:0 0 8px #00ff21}
             /* ATTACKS view: big tap cards for phases, turns and attacks */
             .ed-atk-list{display:flex;flex-direction:column;gap:6px}
-            .ed-atk{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border-radius:14px;background:#16161f;color:#fff;cursor:pointer;text-align:left;touch-action:manipulation;border:9px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-atk{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border-radius:14px;background-color:#16161f;color:#fff;cursor:pointer;text-align:left;touch-action:manipulation;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
             .ed-atk:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
             .ed-atk:active{transform:scale(.98)}
             .ed-atk-ico{position:relative;flex:none;width:36px;height:36px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:#08080e;color:var(--c,#ffff00);font-size:20px;text-shadow:0 0 8px var(--c,#ffff00)}
@@ -6334,7 +6338,7 @@ Promise.all([
             .ed-pop .sub{font-size:10px;color:#99a;line-height:1.4;margin-bottom:9px}
             .ed-pop .sub b{color:#ddd}
             .ed-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-            .ed-soul-opt{display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 4px;border-radius:14px;background:#16161f;color:#fff;cursor:pointer;touch-action:manipulation;border:9px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-soul-opt{display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 4px;border-radius:14px;background-color:#16161f;color:#fff;cursor:pointer;touch-action:manipulation;border:14px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
             .ed-soul-opt:hover,.ed-soul-opt.on{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
             .ed-soul-opt .glyph{position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;font-size:26px;line-height:1;color:var(--c,#fff);text-shadow:0 0 10px var(--c,#fff)}
             .ed-soul-opt .glyph img{position:absolute;inset:1px;width:32px;height:32px;object-fit:contain;image-rendering:pixelated}
@@ -6343,7 +6347,7 @@ Promise.all([
             .ed-soul-opt.on{box-shadow:0 0 14px -2px var(--c,#ffff00)}
             .ed-soul-opt:active{transform:scale(.95)}
             .ed-bg-list{display:flex;flex-direction:column;gap:6px;max-height:min(280px,46vh);overflow-y:auto}
-            .ed-bg-opt{display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:5px 8px;border-radius:12px;background:#16161f;color:#fff;font-size:12px;font-weight:bold;cursor:pointer;touch-action:manipulation;text-align:left;border:9px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+            .ed-bg-opt{display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:5px 8px;border-radius:12px;background-color:#16161f;color:#fff;font-size:12px;font-weight:bold;cursor:pointer;touch-action:manipulation;text-align:left;border:18px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
             .ed-bg-opt:hover,.ed-bg-opt.on{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
             .ed-bg-opt .thumb{flex:none;width:58px;height:34px;border-radius:8px;background:#1c1c28 center/cover no-repeat;image-rendering:pixelated;border:1px solid #333}
             .ed-bg-opt .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -6354,7 +6358,7 @@ Promise.all([
             .en-pop{width:min(288px,calc(100vw - 16px))}
             .en-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
             .en-head b{font-size:13px;color:#ffff00;letter-spacing:.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-            .en-x{flex:none;width:34px;height:34px;border-radius:10px;background:#16161f;color:#ff6060;font-weight:bold;font-size:14px;cursor:pointer;touch-action:manipulation;border:6px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
+            .en-x{flex:none;width:34px;height:34px;border-radius:10px;background-color:#16161f;color:#ff6060;font-weight:bold;font-size:14px;cursor:pointer;touch-action:manipulation;border:10px solid transparent;border-image:url("GAME/ASSETS/ed_btn.png") 10 fill repeat;image-rendering:pixelated}
             .en-x:hover{border-image-source:url("GAME/ASSETS/ed_btn_hi.png")}
             .en-x:active{background:#ff4040;color:#000}
             .ep-row{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:10px;font-weight:bold;letter-spacing:.4px;color:#99a}
@@ -6577,11 +6581,10 @@ Promise.all([
         if (!enemyPopOpen()) return;
         const en = enemies[enPopIdx] || ensureConfig().enemies[enPopIdx];
         if (!en) return;
-        const dpr = window.devicePixelRatio || 1;
         const ew = en.asset ? en.asset.w * (en.scale || 2) : 44;
         const eh = en.asset ? en.asset.h * (en.scale || 2) : 44;
-        const cx = ((en.x + ew / 2) * scale + offsetX) / dpr;
-        const cy = ((en.y + eh / 2) * scale + offsetY) / dpr;
+        const cx = (en.x + ew / 2) * scale + offsetX;
+        const cy = (en.y + eh / 2) * scale + offsetY;
         const pw = enPop.offsetWidth, ph = enPop.offsetHeight;
         let left = cx + 24;
         if (left + pw > window.innerWidth - 8) left = cx - pw - 24;
@@ -6948,10 +6951,9 @@ Promise.all([
         if (!partyPopOpen()) return;
         const m = party && party[paPopIdx];
         if (!m) return;
-        const dpr = window.devicePixelRatio || 1;
         const { x: px, y: fy } = partyPos(m, paPopIdx);
-        const cx = (px * scale + offsetX) / dpr;
-        const cy = ((fy - 40) * scale + offsetY) / dpr;
+        const cx = px * scale + offsetX;
+        const cy = (fy - 40) * scale + offsetY;
         const pw = paPop.offsetWidth, ph = paPop.offsetHeight;
         let left = cx + 40;
         if (left + pw > window.innerWidth - 8) left = cx - pw - 40;
@@ -8294,7 +8296,7 @@ Promise.all([
     function kfStageDown(pt) {
         if (!bm.kf) return false;
         const o = kfObj();
-        const grab = isMobileMaker() ? Math.max(9, 18 * (window.devicePixelRatio || 1) / scale) : 9;
+        const grab = isMobileMaker() ? Math.max(9, 18 / scale) : 9;
         if (o) {
             for (let i = o.keys.length - 1; i >= 0; i--) {
                 const k = o.keys[i];
@@ -8588,10 +8590,9 @@ Promise.all([
 
     // --- Coordinate Helpers ---
     function screenToVirtual(clientX, clientY) {
-        const dpr = window.devicePixelRatio || 1;
         return {
-            x: (clientX * dpr - offsetX) / scale,
-            y: (clientY * dpr - offsetY) / scale
+            x: (clientX - offsetX) / scale,
+            y: (clientY - offsetY) / scale
         };
     }
     const snapVal = v => snapToGrid ? Math.round(v / 5) * 5 : Math.round(v);
@@ -9366,10 +9367,7 @@ Promise.all([
     // ------------------------------------------------------------------ 6. big, tappable menus (touch + controller)
     const uiTaps = [];
     const inRect = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
-    const toVirtual = e => {
-        const dpr = window.devicePixelRatio || 1;
-        return { x: (e.clientX * dpr - offsetX) / scale, y: (e.clientY * dpr - offsetY) / scale };
-    };
+    const toVirtual = e => ({ x: (e.clientX - offsetX) / scale, y: (e.clientY - offsetY) / scale });
     canvas.addEventListener('pointerdown', e => {
         if (!e.isTrusted || window.__makerMode || window.__appMode !== 'play' || e.button !== 0) return;
         const p = toVirtual(e);
@@ -10564,10 +10562,7 @@ const DFM = (function () {
         if (e.repeat && (a === 'ok' || a === 'back')) return;
         nav(a);
     });
-    const toV = e => {
-        const dpr = window.devicePixelRatio || 1;
-        return { x: (e.clientX * dpr - offsetX) / scale, y: (e.clientY * dpr - offsetY) / scale };
-    };
+    const toV = e => ({ x: (e.clientX - offsetX) / scale, y: (e.clientY - offsetY) / scale });
     const hitAt = p => {
         for (let i = hits.length - 1; i >= 0; i--) {
             const h = hits[i];
@@ -10737,8 +10732,8 @@ window.DFM = DFM;
     soul.id = 'pm-soul'; soul.alt = ''; soul.src = SOUL_SPRITE_BASE + 'red.png';
 
     function layout() {
-        const dpr = window.devicePixelRatio || 1, u = scale / dpr;
-        Object.assign(wrap.style, { left: `${offsetX / dpr}px`, top: `${offsetY / dpr}px`,
+        const u = scale;
+        Object.assign(wrap.style, { left: `${offsetX}px`, top: `${offsetY}px`,
             width: `${V_WIDTH * u}px`, height: `${V_HEIGHT * u}px` });
         const px = n => `${Math.max(1, Math.round(n * u))}px`, fs = n => `${Math.max(11, Math.round(n * u))}px`;
         side.style.width = `${SIDE_W * u}px`;
@@ -10756,7 +10751,7 @@ window.DFM = DFM;
         const b = list.querySelectorAll('.pm-item')[sel];
         if (!b) { soul.style.display = 'none'; return; }
         soul.style.display = 'block';
-        const u = scale / (window.devicePixelRatio || 1);
+        const u = scale;
         const ss = Math.max(10, Math.round(14 * u));
         const x = Math.max(2, Math.round(7 * u));
         const y = b.offsetTop + Math.round((b.offsetHeight - ss) / 2);
