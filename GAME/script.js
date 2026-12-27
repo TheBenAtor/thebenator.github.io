@@ -10058,6 +10058,7 @@ const DFM = (function () {
           onTap: () => toggleFull() },
         { id: 'back', label: 'BACK', value: null, onTap: () => back() }
     ];
+    const DISCORD_URL = 'https://discord.gg/DUsK7XzwkX';
     function settingActivate(i) {
         const r = SETTINGS_ROWS[i];
         if (!r) return;
@@ -10481,6 +10482,28 @@ const DFM = (function () {
     logo.img.onerror = () => console.warn('Title logo not found, using the text banner. Put DFM.png in', ASSET_BASE);
     logo.img.src = ASSET_BASE + 'DFM.png';
 
+    // Title icon buttons: 32x32 sprite sheets with 3 frames (normal, highlighted, pressed). 1 image pixel = 2 screen pixels.
+    const titleIcons = {};
+    [['settings', 'settingsbtn.png'], ['discord', 'discordbtn.png']].forEach(([k, f]) => {
+        const img = new Image();
+        img.src = ASSET_BASE + f;
+        titleIcons[k] = img;
+    });
+    function iconBtn(key, x, y, o = {}) {
+        const idx = o.disabled ? -1 : (o.idx != null ? o.idx : autoIdx++);
+        reg(x, y, 64, 64, o.disabled ? null : o.onTap, idx);
+        const sel = idx >= 0 && idx === ui.sel;
+        const pressed = sel && ui.press && ui.press.idx === idx && ui.t < ui.press.until;
+        const img = titleIcons[key];
+        if (img && img.complete && img.naturalWidth) {
+            ctx.save(); ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(img, (pressed ? 2 : sel ? 1 : 0) * 32, 0, 32, 32, x, y, 64, 64);
+            ctx.restore();
+        } else {
+            nine(x, y, 64, 64, sel ? 'y' : (o.disabled ? 'd' : 'n'), false);
+        }
+    }
+
     // Title screen splash texts: Deltarune lore, community shout-outs and meta jokes. One is picked at random each visit.
     // Community members can add their own lines in GAME/ASSETS/splashes.ini; this list is the fallback if that file can't load.
     const TITLE_SPLASHES_BUILTIN = [
@@ -10604,6 +10627,9 @@ const DFM = (function () {
             ctx.fillStyle = '#ffff00'; ctx.fillText(splash, 0, 0, 240);
             ctx.restore();
         }
+        // icon buttons: settings page (wrench) and the community Discord server
+        iconBtn('settings', 10, 10, { idx: 2, disabled: !!ex, onTap: () => openSettings('title') });
+        iconBtn('discord', 82, 10, { idx: 3, disabled: !!ex, onTap: () => window.open(DISCORD_URL, '_blank', 'noopener') });
         ctx.restore();
         // buttons live on a band along the bottom
         ctx.save();
@@ -10613,7 +10639,7 @@ const DFM = (function () {
         const bw = 170, bh = 40, gap = 40, x0 = (W - (bw * 2 + gap)) / 2, by = 400;
         btn(x0, by, bw, bh, '[ ▶ PLAY ]', { onTap: onPlay, disabled: !!ex, idx: 0 });
         btn(x0 + bw + gap, by, bw, bh, '[ ✎ MAKE ]', { onTap: onMake, disabled: !!ex, idx: 1 });
-        autoIdx = 2;
+        autoIdx = 4;
         if (ex) {   // keep the highlight on the chosen button while it slides away
             ctx.strokeStyle = '#ffff00'; ctx.lineWidth = 3; ctx.strokeRect(x0 + bw + gap + 1.5, by + 1.5, bw - 3, bh - 3);
         }
@@ -10771,7 +10797,7 @@ const DFM = (function () {
             else if (ui.scene === 'settings') drawSettings();
             else drawLevels();
         }
-        if (ui.scene === 'title') ui.fcount = 2;
+        if (ui.scene === 'title') ui.fcount = autoIdx || 2;
         drawToast();
         ctx.restore();
         canvas.style.cursor = ui.hover ? 'pointer' : '';
@@ -10812,7 +10838,7 @@ const DFM = (function () {
     canvas.addEventListener('pointerdown', e => {
         if (!ui.active || e.button !== 0 || ui.exit || ui.busy) return;
         const h = hitAt(toV(e));
-        if (h && h.onTap) { if (h.idx >= 0) ui.sel = h.idx; h.onTap(); }
+        if (h && h.onTap) { if (h.idx >= 0) { ui.sel = h.idx; ui.press = { idx: h.idx, until: ui.t + 8 }; } h.onTap(); }
     });
     canvas.addEventListener('wheel', e => {
         if (!ui.active || ui.scene !== 'levels') return;
