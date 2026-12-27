@@ -2158,21 +2158,32 @@ function resizeCanvas() {
     // 1. The drawing buffer is the game's 1x size: 640x480. No DPI factor.
     canvas.width = V_WIDTH;
     canvas.height = V_HEIGHT;
-    // 2. Fit the 640x480 buffer into the window with one uniform scale (letterbox bars stay black).
-    //    Nothing inside the buffer is scaled: 1 game unit = 1 buffer pixel.
-    //    The editor can reserve a "monitor" rectangle (CSS px) for the battlefield.
+    // 2. Letterbox the 640x480 buffer inside the window (or the editor's stage rect).
+    //    Pixel-perfect: when it fits, zoom in whole steps only (1x, 2x, 3x ...), so every buffer
+    //    pixel is the same square size. On screens smaller than 640x480, fit inside whole CSS
+    //    pixels instead, so a half pixel never blurs the frame. Nothing is scaled by DPI.
     const r = window.__stageRect || { x: 0, y: 0, w: cssW, h: cssH };
-    scale = Math.min(r.w / V_WIDTH, r.h / V_HEIGHT);
-    offsetX = r.x + (r.w - V_WIDTH * scale) / 2;
-    offsetY = r.y + (r.h - V_HEIGHT * scale) / 2;
+    const fit = Math.min(r.w / V_WIDTH, r.h / V_HEIGHT);
+    let cw, ch;
+    if (fit >= 1) {
+        scale = Math.floor(fit);
+        cw = V_WIDTH * scale;
+        ch = V_HEIGHT * scale;
+    } else {
+        cw = Math.max(1, Math.floor(V_WIDTH * fit));
+        ch = Math.max(1, Math.floor(V_HEIGHT * fit));
+        scale = cw / V_WIDTH;
+    }
+    offsetX = Math.round(r.x + (r.w - cw) / 2);
+    offsetY = Math.round(r.y + (r.h - ch) / 2);
 
-    // 3. CSS shows the buffer at exactly `scale` CSS px per pixel, centred. No DPI factor.
+    // 3. CSS shows the frame at whole pixels, centred, with hard pixel edges. No DPI factor.
     const cs = canvas.style;
     cs.position = 'fixed';
     cs.left = `${offsetX}px`;
     cs.top = `${offsetY}px`;
-    cs.width = `${V_WIDTH * scale}px`;
-    cs.height = `${V_HEIGHT * scale}px`;
+    cs.width = `${cw}px`;
+    cs.height = `${ch}px`;
     cs.imageRendering = 'pixelated';
 }
 window.addEventListener('resize', resizeCanvas);
@@ -6446,6 +6457,33 @@ Promise.all([
             }
         }, 480) };
     }
+    // Popup submenus grow out of the square toolbar button they come from and tween to their full box.
+    const POP_TWEEN_MS = 240;
+    function popTween(el, anchor) {
+        if (!el || !el.animate) return;
+        if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const a = anchor && anchor.left !== undefined ? anchor : (anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : null);
+        if (!a || !a.width || !a.height) return;
+        if (el._popTween) { try { el._popTween.cancel(); } catch (_) {} el._popTween = null; }
+        const fr = el.getBoundingClientRect();
+        if (!fr.width || !fr.height) return;
+        const side = Math.max(16, Math.round(Math.min(a.width, a.height)));
+        const ox = a.left + a.width / 2, oy = a.top + a.height / 2;
+        const prevOverflow = el.style.overflow;
+        el.style.overflow = 'hidden';
+        const anim = el.animate([
+            { left: `${ox - side / 2}px`, top: `${oy - side / 2}px`, width: `${side}px`, height: `${side}px` },
+            { left: `${fr.left}px`, top: `${fr.top}px`, width: `${fr.width}px`, height: `${fr.height}px` }
+        ], { duration: POP_TWEEN_MS, easing: 'cubic-bezier(.2,.8,.2,1)' });
+        el._popTween = anim;
+        const done = () => {
+            if (el._popTween !== anim) return;
+            el._popTween = null;
+            if (el.style.overflow === 'hidden') el.style.overflow = prevOverflow;
+        };
+        anim.onfinish = done;
+        anim.oncancel = done;
+    }
     function openEdPop(anchor, html, cls, forWhat) {
         edEnsureStyle();
         closeEnemyPop();
@@ -6466,6 +6504,7 @@ Promise.all([
         edPop.style.left = Math.round(left) + 'px';
         edPop.style.top = Math.round(top) + 'px';
         edPop.style.visibility = '';
+        popTween(edPop, r);
     }
 
     // SOUL MODE picker (left sidebar). Edits the selected attack only; an incompatible board is cleared.
@@ -6611,6 +6650,14 @@ Promise.all([
         renderEnemyPop();
         enPop.style.display = 'block';
         placeEnemyPop();
+        {
+            const en = cfg.enemies[i];
+            const ew = en.asset ? en.asset.w * (en.scale || 2) : 44;
+            const eh = en.asset ? en.asset.h * (en.scale || 2) : 44;
+            const cx = (en.x + ew / 2) * scale + offsetX, cy = (en.y + eh / 2) * scale + offsetY;
+            const side = Math.max(18, Math.min(ew, eh) * scale);
+            popTween(enPop, { left: cx - side / 2, top: cy - side / 2, width: side, height: side });
+        }
         playSfx('menu_select');
     }
     function renderEnemyPop() {
@@ -6745,6 +6792,7 @@ Promise.all([
         if (y < 6) y = 6;
         menu.style.left = Math.round(x) + 'px';
         menu.style.top = Math.round(y) + 'px';
+        popTween(menu, r);
         playSfx('menu_move');
     }
     // Close the menu on a press anywhere else. The + button itself toggles it in its own click handler.
@@ -6878,6 +6926,22 @@ Promise.all([
                 </div>
             </div>`;
         filesModal.classList.add('open');
+        {
+            const card = filesModal.querySelector('.ed-files-card');
+            const fbtn = document.querySelector('#ed-files-btn');
+            if (card && fbtn && card.animate && !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+                const fr = card.getBoundingClientRect(), ar = fbtn.getBoundingClientRect();
+                if (fr.width && fr.height && ar.width && ar.height) {
+                    const side = Math.min(ar.width, ar.height);
+                    const ox = ar.left + ar.width / 2, oy = ar.top + ar.height / 2;
+                    const fx = fr.left + fr.width / 2, fy = fr.top + fr.height / 2;
+                    card.animate([
+                        { transform: `translate(${ox - fx}px, ${oy - fy}px) scale(${side / fr.width}, ${side / fr.height})` },
+                        { transform: 'none' }
+                    ], { duration: POP_TWEEN_MS, easing: 'cubic-bezier(.2,.8,.2,1)' });
+                }
+            }
+        }
         const q = s => filesModal.querySelector(s);
         q('#ef-close').onclick = () => closeFilesModal();
         q('#t3-files').onchange = ev => {
@@ -6979,6 +7043,13 @@ Promise.all([
         renderPartyPop();
         paPop.style.display = 'block';
         placePartyPop();
+        {
+            const m2 = party[i];
+            const { x: px, y: fy } = partyPos(m2, i);
+            const cx = px * scale + offsetX, cy = (fy - 40) * scale + offsetY;
+            const side = Math.max(18, 48 * scale);
+            popTween(paPop, { left: cx - side / 2, top: cy - side / 2, width: side, height: side });
+        }
         playSfx('menu_select');
     }
     function renderPartyPop() {
