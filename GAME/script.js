@@ -10228,14 +10228,87 @@ const DFM = (function () {
         hits.push({ x, y, w, h, onTap, idx });
         if (idx >= 0) actions[idx] = onTap;
     }
+    // Universal UI texture (btn.png): 1 image pixel = 2 screen pixels.
+    // Canvas twin of the CSS 9-slice: slice 6 -> 12px border, slice 3 -> 6px for small controls.
+    const uiTex = { img: new Image(), ready: false, cache: {} };
+    uiTex.img.onload = () => { uiTex.ready = true; uiTex.cache = {}; };
+    uiTex.img.src = ASSET_BASE + 'btn.png';
+    function uiTint(mode) {
+        // 'n' = original (white edge), 'y' = yellow edge, 'd' = dim grey edge
+        if (mode === 'n') return uiTex.img;
+        if (uiTex.cache[mode]) return uiTex.cache[mode];
+        const c = document.createElement('canvas'); c.width = 32; c.height = 32;
+        const g = c.getContext('2d');
+        g.drawImage(uiTex.img, 0, 0);
+        const d = g.getImageData(0, 0, 32, 32), a = d.data;
+        for (let i = 0; i < a.length; i += 4) {
+            if (!a[i + 3]) continue;
+            const r = a[i], gg = a[i + 1], b = a[i + 2];
+            if (mode === 'y') {
+                if (r > 40 || gg > 40 || b > 40) { a[i] = 255; a[i + 1] = r > 180 ? 255 : 150; a[i + 2] = 0; }
+            } else if (mode === 'd') {
+                const lo = Math.round((r + gg + b) / 3 * 0.42);
+                a[i] = lo; a[i + 1] = lo; a[i + 2] = lo;
+            }
+        }
+        g.putImageData(d, 0, 0);
+        return (uiTex.cache[mode] = c);
+    }
+    function uiPatterns(src, S, mode) {
+        const key = 'p' + mode + S;
+        if (uiTex.cache[key]) return uiTex.cache[key];
+        const T = 32 - S * 2;
+        const mk = (sx, sy, sw, sh) => {
+            const c = document.createElement('canvas');
+            c.width = sw * 2; c.height = sh * 2;
+            const g = c.getContext('2d'); g.imageSmoothingEnabled = false;
+            g.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
+            return ctx.createPattern(c, 'repeat');
+        };
+        return (uiTex.cache[key] = {
+            top: mk(S, 0, T, S), bot: mk(S, 32 - S, T, S),
+            lef: mk(0, S, S, T), rig: mk(32 - S, S, S, T),
+            mid: mk(S, S, T, T)
+        });
+    }
+    function nine(x, y, w, h, mode = 'n', small = false) {
+        x = Math.round(x); y = Math.round(y); w = Math.round(w); h = Math.round(h);
+        if (!uiTex.ready) { ctx.fillStyle = '#000'; ctx.fillRect(x, y, w, h); return; }
+        const src = uiTint(mode);
+        const S = small ? 3 : 6, B = S * 2;
+        const bx = Math.min(B, Math.floor(w / 2)), by = Math.min(B, Math.floor(h / 2));
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(src, 0, 0, S, S, x, y, bx, by);
+        ctx.drawImage(src, 32 - S, 0, S, S, x + w - bx, y, bx, by);
+        ctx.drawImage(src, 0, 32 - S, S, S, x, y + h - by, bx, by);
+        ctx.drawImage(src, 32 - S, 32 - S, S, S, x + w - bx, y + h - by, bx, by);
+        const P = uiPatterns(src, S, mode);
+        const mw = w - bx * 2, mh = h - by * 2;
+        if (mw > 0) {
+            for (const [py, pat] of [[y, P.top], [y + h - by, P.bot]]) {
+                ctx.save(); ctx.beginPath(); ctx.rect(x + bx, py, mw, by); ctx.clip();
+                ctx.translate(x + bx, py); ctx.fillStyle = pat; ctx.fillRect(0, 0, mw, by); ctx.restore();
+            }
+        }
+        if (mh > 0) {
+            for (const [px, pat] of [[x, P.lef], [x + w - bx, P.rig]]) {
+                ctx.save(); ctx.beginPath(); ctx.rect(px, y + by, bx, mh); ctx.clip();
+                ctx.translate(px, y + by); ctx.fillStyle = pat; ctx.fillRect(0, 0, bx, mh); ctx.restore();
+            }
+        }
+        if (mw > 0 && mh > 0) {
+            ctx.save(); ctx.beginPath(); ctx.rect(x + bx, y + by, mw, mh); ctx.clip();
+            ctx.translate(x + bx, y + by); ctx.fillStyle = P.mid; ctx.fillRect(0, 0, mw, mh); ctx.restore();
+        }
+        ctx.restore();
+    }
     function btn(x, y, w, h, label, o = {}) {
         const idx = o.disabled ? -1 : (o.idx != null ? o.idx : autoIdx++);
         reg(x, y, w, h, o.disabled ? null : o.onTap, idx);
         const sel = idx >= 0 && idx === ui.sel;
         const size = o.size || 20;
-        ctx.fillStyle = sel ? '#331100' : '#0a0a0a'; ctx.fillRect(x, y, w, h);
-        ctx.strokeStyle = o.disabled ? '#333' : sel ? '#ffff00' : (o.border || '#d16000');
-        ctx.lineWidth = 3; ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
+        nine(x, y, w, h, sel ? 'y' : (o.disabled ? 'd' : 'n'), h < 32);
         text(label, x + w / 2, y + h / 2 + size * 0.35, size, o.disabled ? '#555' : sel ? '#ffff00' : (o.color || '#ff9900'), 'center');
         if (sel) drawMenuSoul('btn:' + ui.scene, x - 16, y + h / 2, 14);
     }
@@ -10253,8 +10326,7 @@ const DFM = (function () {
         });
     }
     function panel(x, y, w, h) {
-        ctx.fillStyle = 'rgba(0,0,0,0.94)'; ctx.fillRect(x, y, w, h);
-        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 4; ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
+        nine(x, y, w, h, 'n', false);
     }
 
     // Title logo (DFM.png). Falls back to the old text banner if the file can't be loaded.
@@ -10456,8 +10528,7 @@ const DFM = (function () {
     function drawRow(r, i, x, y, w, h) {
         const sel = i === ui.sel;
         reg(x, y, w, h, r.onTap, i);
-        ctx.fillStyle = sel ? '#1a1000' : '#080808'; ctx.fillRect(x, y, w, h);
-        ctx.strokeStyle = sel ? '#ffff00' : '#2a2a2a'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+        nine(x, y, w, h, sel ? 'y' : 'n', true);
         if (sel) drawMenuSoul('row:' + ui.tab, x + 14, y + h / 2, 12);
         const tx = x + 30, right = x + w - 12;
         if (r.level) {
@@ -10492,8 +10563,7 @@ const DFM = (function () {
         }
         ['BUILT-IN', 'COMMUNITY', 'TOP BUILDERS'].forEach((lab, i) => {
             const x = 44 + i * 136, on = ui.tab === i;
-            ctx.fillStyle = on ? '#2a2200' : '#0a0a0a'; ctx.fillRect(x, 76, 130, 26);
-            ctx.strokeStyle = on ? '#ffff00' : '#444444'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, 77, 128, 24);
+            nine(x, 76, 130, 26, on ? 'y' : 'n', true);
             text(lab, x + 65, 95, 14, on ? '#ffff00' : '#888888', 'center');
             reg(x, 76, 130, 26, () => { sfx('menu_move'); setTab(i); }, -1);
         });
@@ -10523,8 +10593,7 @@ const DFM = (function () {
         if (!ui.toast) return;
         setFont(14);
         const w = Math.min(600, ctx.measureText(ui.toast.msg).width + 28), x = (W - w) / 2;
-        ctx.fillStyle = 'rgba(0,0,0,0.92)'; ctx.fillRect(x, 440, w, 28);
-        ctx.strokeStyle = '#ffff00'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, 441, w - 2, 26);
+        nine(x, 440, w, 28, 'n', true);
         text(ui.toast.msg, W / 2, 459, 14, '#ffff00', 'center');
     }
     function drawFrontEnd() {
@@ -10703,15 +10772,16 @@ window.DFM = DFM;
         border-left:2px solid #000;transform:translateX(100%);
         transition:transform .32s cubic-bezier(.2,.8,.2,1);font-family:${FONT_FAMILY};color:#fff;user-select:none}
     #pm-wrap.open #pm-side{transform:none}
-    #pm-title{text-align:center;background:#000;border:2px solid #fff;letter-spacing:.2em}
+    #pm-title{text-align:center;background:#000;border:6px solid transparent;border-image:url("GAME/ASSETS/btn.png") 3 fill repeat;image-rendering:pixelated;box-sizing:border-box;letter-spacing:.2em}
     #pm-list{display:flex;flex-direction:column;overflow-y:auto;flex:1 1 auto;min-height:0;position:relative}
     .pm-item{display:block;width:100%;text-align:left;font-family:inherit;color:#fff;background:#000;
-        border:2px solid #fff;cursor:pointer;touch-action:manipulation;box-sizing:border-box}
-    .pm-item.sel{color:#ffff00;border-color:#ffff00}
+        border:6px solid transparent;border-image:url("GAME/ASSETS/btn.png") 3 fill repeat;image-rendering:pixelated;
+        cursor:pointer;touch-action:manipulation;box-sizing:border-box}
+    .pm-item.sel{color:#ffff00;filter:sepia(1) saturate(20)}
     #pm-soul{position:absolute;left:0;top:0;pointer-events:none;image-rendering:pixelated;z-index:2;
         transition:transform .14s cubic-bezier(.45,0,.55,1);will-change:transform}
     #pm-body:empty{display:none}
-    #pm-body{background:#000;border:2px solid #fff}
+    #pm-body{background:#000;border:6px solid transparent;border-image:url("GAME/ASSETS/btn.png") 3 fill repeat;image-rendering:pixelated;box-sizing:border-box}
     #pm-title{text-shadow:0 0 3px #000}
     #pm-hint{color:#9fe;text-align:center;text-shadow:0 0 3px #000,0 0 3px #000}
     `;
